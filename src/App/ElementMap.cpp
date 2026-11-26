@@ -425,6 +425,7 @@ ElementMapPtr ElementMap::restore(::App::StringHasherRef hasherRef,
                         ref->name = MappedName(
                             IndexedName::fromConst(postfixes[elementNameIndex - 1].c_str(),
                                                    static_cast<int>(elementIndex)));
+                        ref->name.compact();
                         break;
                     }
                     case '$':
