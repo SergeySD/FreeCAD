@@ -40,6 +40,7 @@
 # include <boost/date_time/posix_time/posix_time.hpp>
 # include <boost/scope_exit.hpp>
 # include <chrono>
+# include <filesystem>
 #include <format>
 # include <optional>
 # include <memory>
@@ -3130,11 +3131,24 @@ std::list<std::string> Application::getCmdLineFiles()
     return files;
 }
 
+namespace {
+bool isPathName(const std::string& str)
+{
+    std::error_code ec;
+    std::ignore = std::filesystem::status(Base::FileInfo::stringToPath(str), ec);
+    return ec != std::errc::filename_too_long;
+}
+}
+
 std::list<std::string> Application::processFiles(const std::list<std::string>& files)
 {
     std::list<std::string> processed;
     Base::Console().log("Init: Processing command line files\n");
     for (const auto & it : files) {
+        if (!isPathName(it)) {
+            continue;
+        }
+
         Base::FileInfo file(it);
         // Can we safely remove the isSymlink check and directly query the canonical
         // path for every string? The reason for avoiding it currently is that
@@ -3216,9 +3230,9 @@ void Application::processCmdLineFiles()
     else if (processed.empty() && files.size() == 1 && mConfig["RunMode"] == "Cmd") {
         // In case we are in console mode and the argument is not a file but Python code
         // then execute it. This is to behave like the standard Python executable.
-        const Base::FileInfo file(files.front());
-        if (!file.exists()) {
-            Base::Interpreter().runString(files.front().c_str());
+        const auto& arg = files.front();
+        if (!isPathName(arg) || !Base::FileInfo(arg).exists()) {
+            Base::Interpreter().runString(arg.c_str());
             mConfig["RunMode"] = "Exit";
         }
     }
