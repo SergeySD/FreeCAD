@@ -150,6 +150,33 @@ class TestCore(AssemblyTestBase):
         self.doc.recompute()
         self.assertFalse(local_array.ElementList[1].Suppressed)
 
+    def test_undo_redo_component_added_to_linked_assembly(self):
+        parent = self.doc.addObject("Assembly::AssemblyObject", "ParentAssembly")
+        instance = parent.newObject("Assembly::AssemblyLink", "Instance")
+        instance.LinkedObject = self.assembly
+        self.doc.recompute()
+        self.doc.UndoMode = 1
+
+        self.doc.openTransaction("Add component")
+        source = self.doc.addObject("Part::Box", "Source")
+        link = self.assembly.newObject("App::Link", "Component")
+        link.LinkedObject = source
+        self.doc.commitTransaction()
+        self.doc.recompute()
+        self.assertEqual(self._link_count(instance), 1)
+
+        self.doc.undo()
+        self.doc.recompute()
+        self.assertEqual(self._link_count(instance), 0)
+
+        self.doc.redo()
+        self.doc.recompute()
+        self.assertEqual(self._link_count(instance), 1)
+
+    @staticmethod
+    def _link_count(instance):
+        return sum(1 for obj in instance.Group if obj.TypeId == "App::Link")
+
     def test_assembly_link_maps_generated_array_joint(self):
         self._check_generated_array_joint("Face1")
 

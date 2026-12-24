@@ -116,6 +116,20 @@ void AssemblyLink::onChanged(const App::Property* prop)
         return;
     }
 
+    // Undo/redo restores the dependent objects itself. Creating or deleting objects here
+    // clashes with it and leaves dangling objects, so defer the sync to the next recompute.
+    if (getDocument() && getDocument()->isPerformingTransaction()) {
+        if (prop == &Group) {
+            for (auto* obj : getInList()) {
+                if (auto* assemblyLink = freecad_cast<AssemblyLink*>(obj)) {
+                    assemblyLink->touch();
+                }
+            }
+        }
+        App::Part::onChanged(prop);
+        return;
+    }
+
     if (prop == &Group) {
         for (auto* obj : getInList()) {
             if (auto* assemblyLink = freecad_cast<AssemblyLink*>(obj)) {
