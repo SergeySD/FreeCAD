@@ -300,9 +300,16 @@ App::DocumentObjectExecReturn* AssemblyObject::execute()
 void AssemblyObject::onChanged(const App::Property* prop)
 {
     if (prop == &Group) {
+        // During undo/redo only mark the links: see AssemblyLink::onChanged
+        bool inTransaction = getDocument() && getDocument()->isPerformingTransaction();
         for (auto* obj : getInList()) {
             if (auto* assemblyLink = freecad_cast<AssemblyLink*>(obj)) {
-                assemblyLink->updateContents();
+                if (inTransaction) {
+                    assemblyLink->touch();
+                }
+                else {
+                    assemblyLink->updateContents();
+                }
             }
         }
         updateSolveStatus();
