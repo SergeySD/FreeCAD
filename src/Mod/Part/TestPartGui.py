@@ -87,6 +87,65 @@ class PartGuiViewProviderTestCases(unittest.TestCase):
         FreeCAD.closeDocument("PartGuiTest")
 
 
+class AttachmentDialogTestCases(unittest.TestCase):
+    """The attachment dialog must not create a dependency loop."""
+
+    def setUp(self):
+        self.Doc = FreeCAD.newDocument("AttachmentDialog")
+        self.box = self.Doc.addObject("Part::Box", "Box")
+        self.plane = self.Doc.addObject("Part::DatumPlane", "Plane")
+        self.plane.AttachmentSupport = [(self.box, "Face5")]
+        self.plane.MapMode = "FlatFace"
+        sketch = self.Doc.addObject("Sketcher::SketchObject", "Sketch")
+        sketch.addGeometry(Part.Circle(FreeCAD.Vector(), FreeCAD.Vector(0, 0, 1), 5))
+        sketch.AttachmentSupport = [(self.plane, "")]
+        sketch.MapMode = "FlatFace"
+        self.extrusion = self.Doc.addObject("Part::Extrusion", "Extrusion")
+        self.extrusion.Base = sketch
+        self.extrusion.Dir = FreeCAD.Vector(0, 0, 10)
+        self.extrusion.Solid = True
+        self.Doc.recompute()
+        FreeCADGui.Selection.clearSelection()
+        self.plane.ViewObject.doubleClicked()
+
+    def widget(self, kind, name):
+        for content in FreeCADGui.Control.activeTaskDialog().getDialogContent():
+            found = content.findChild(kind, name)
+            if found:
+                return found
+        self.fail(f"No widget {name}")
+
+    def support(self):
+        return [(obj.Name, subs) for obj, subs in self.plane.AttachmentSupport]
+
+    def assertRefused(self):
+        self.assertEqual(self.support(), [("Box", ("Face5",))])
+        self.assertEqual(self.plane.MapMode, "FlatFace")
+        self.assertIn("Extrusion", self.widget(QtWidgets.QLabel, "message").text())
+
+    def testSelectDependentObject(self):
+        self.widget(QtWidgets.QPushButton, "buttonRef1").click()
+        FreeCADGui.Selection.addSelection(self.extrusion, "Face1")
+        self.assertRefused()
+
+        # The dialog stays usable after the refusal
+        FreeCADGui.Selection.clearSelection()
+        FreeCADGui.Selection.addSelection(self.box, "Face6")
+        self.assertEqual(self.support(), [("Box", ("Face6",))])
+        self.assertNotIn("Extrusion", self.widget(QtWidgets.QLabel, "message").text())
+
+    def testTypeDependentObject(self):
+        line = self.widget(QtWidgets.QLineEdit, "lineRef1")
+        line.textEdited.emit("Extrusion:Face1")
+        self.assertRefused()
+        line.textEdited.emit("Box:Face6")
+        self.assertEqual(self.support(), [("Box", ("Face6",))])
+
+    def tearDown(self):
+        FreeCADGui.Control.closeDialog()
+        FreeCAD.closeDocument("AttachmentDialog")
+
+
 class ProjectionOnSurfaceTestCases(unittest.TestCase):
     def setUp(self):
         self.Doc = FreeCAD.newDocument("ProjectionOnSurface")
