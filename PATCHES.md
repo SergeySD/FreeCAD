@@ -431,14 +431,15 @@ contains them.
 
 ## 15. patch/assembly-insert-from-group
 
-**Intent.** An assembly in a group could not insert the other objects of that group. The
+**Intent.** An assembly in a group or a Part could not insert the other objects beside it. The
 part list of Insert Component skipped each parent of the active assembly with all its children.
 
 **Implementation.** `buildPartList` in `src/Mod/Assembly/CommandInsertLink.py`: a parent that is a
-group stays in the list as a container. Each child is still checked, so a dependency loop stays
-impossible. A group without an entry is removed. An assembly in an `App::Part` still has the limit.
+group or an `App::Part` stays in the list as a container that cannot be inserted. Each child is
+still checked, so a dependency loop stays impossible. A container without an entry is removed.
+A parent assembly stays hidden, as upstream intends.
 
-**Tests.** `bin/FreeCAD -t TestAssemblyWorkbench` (3 tests in `TestCommandInsertLink.py`). The 2
+**Tests.** `bin/FreeCAD -t TestAssemblyWorkbench` (6 tests in `TestCommandInsertLink.py`). The 2
 errors in `TestCommandCreateView` are known (missing `Label` in the test).
 
 ---
