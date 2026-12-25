@@ -13,3 +13,4 @@ patch/macos-quit-unsaved
 patch/undefined-behavior
 patch/startup-lock-race
 patch/backport-workbench-fixes
+patch/assembly-insert-from-group

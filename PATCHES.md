@@ -4,7 +4,7 @@ This file records why each patch exists and how it was made, so a patch can be
 recreated by hand if a rebase becomes too hard. The patches are applied in the
 order of `patches.txt` on top of `origin/releases/FreeCAD-26-3`.
 
-Status: patches 1-5 and 7-13 are not merged upstream (2026-12-25). Patches 6 and
+Status: patches 1-5, 7-13 and 15 are not merged upstream (2026-12-25). Patches 6 and
 14 hold fixes from upstream `main`.
 
 ## Update workflow
@@ -426,6 +426,20 @@ contains them.
   or on the animation setting (`src/Mod/Test/Workbench.py`).
 
 **Tests.** `bin/FreeCAD -t Workbench`.
+
+---
+
+## 15. patch/assembly-insert-from-group
+
+**Intent.** An assembly in a group could not insert the other objects of that group. The
+part list of Insert Component skipped each parent of the active assembly with all its children.
+
+**Implementation.** `buildPartList` in `src/Mod/Assembly/CommandInsertLink.py`: a parent that is a
+group stays in the list as a container. Each child is still checked, so a dependency loop stays
+impossible. A group without an entry is removed. An assembly in an `App::Part` still has the limit.
+
+**Tests.** `bin/FreeCAD -t TestAssemblyWorkbench` (3 tests in `TestCommandInsertLink.py`). The 2
+errors in `TestCommandCreateView` are known (missing `Label` in the test).
 
 ---
 
