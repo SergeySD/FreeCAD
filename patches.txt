@@ -5,3 +5,6 @@ patch/occt-signal-guards
 patch/assembly-link-undo
 patch/qt-6.12
 patch/backport-crash-fixes
+patch/recompute-deleted-objects
+patch/draft-tracker-points
+patch/camera-missing

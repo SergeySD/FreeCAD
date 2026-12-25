@@ -4,7 +4,8 @@ This file records why each patch exists and how it was made, so a patch can be
 recreated by hand if a rebase becomes too hard. The patches are applied in the
 order of `patches.txt` on top of `origin/releases/FreeCAD-26-3`.
 
-Status: patches 1-5 are not merged upstream (2026-12-25). Patch 6 holds fixes from upstream `main`.
+Status: patches 1-5 and 7-9 are not merged upstream (2026-12-25). Patch 6 holds fixes from
+upstream `main`.
 
 ## Update workflow
 
@@ -251,3 +252,64 @@ release that contains them, the rebase drops the commit or reports a conflict. U
 
 **Tests.** `tests/App_tests_run`, `tests/TechDraw_tests_run`. The undo tests in
 `TDTest/DrawViewPartTest.py` need the GUI: `bin/FreeCAD -t TestTechDrawGui`.
+
+---
+
+## 7. patch/recompute-deleted-objects
+
+**Intent.** Issue #27781. An observer of `signalRecomputed` can delete an object that
+is still in the object list of the running recompute (the CAM tool bit observer does
+this). The tree view then reads freed memory in `DocumentItem::slotRecomputed`.
+
+**Implementation.** Cherry-pick of commit `06ea3538f8a9` by paddle from
+https://github.com/AstoCAD/FreeCAD (not in upstream `main`). `Document::recompute`
+defers the destruction of removed objects until it no longer needs the list
+(`src/App/Document.cpp`, `src/App/private/DocumentP.h`).
+
+**Recreate.** `git fetch https://github.com/AstoCAD/FreeCAD.git 06ea3538f8a9cfc7a4e201f44c0bb71d8ca5cefc`,
+then cherry-pick it.
+
+**Tests.** `bin/FreeCADCmd -t Document`, and `bin/FreeCAD -t CAMTests.TestPathHelix` in
+the sanitizer build.
+
+---
+
+## 8. patch/draft-tracker-points
+
+**Intent.** The rectangle and polygon trackers passed 5 and 4 points to Coin3D but gave
+a count of 50, so Coin3D read past the end of the array.
+
+**Implementation.** `src/Mod/Draft/draftguitools/gui_trackers.py`: the rectangle uses a
+count of 5. The polygon keeps 50 points, filled with zeros, because `setNumVertices` can
+raise the vertex count before the next `_drawPolygon`.
+
+**Tests.** `bin/FreeCAD -t drafttests.test_pivy` (2 new tests).
+
+---
+
+## 9. patch/camera-missing
+
+**Intent.** `View3DInventor::deleteSelf` removes the scene and its camera, but Qt deletes
+the view later. If the command timer runs in between, `getCamera()` threw an exception
+that nothing caught, and FreeCAD stopped.
+
+**Implementation.** `src/Gui/View3DInventor.cpp`: `getCamera()` returns an empty string
+when there is no camera, like the Python `getCamera()`. The file has CRLF line endings.
+
+**Tests.** `bin/FreeCAD -t TestMDIView` (1 new test).
+
+---
+
+## Sanitizer build
+
+`build/asan` in `FreeCAD-mine` (ASan and UBSan). Configure it with the preset
+`conda-macos-rel-with-deb-info` and these options:
+
+    -B build/asan -DFREECAD_USE_SANITIZER_ASAN=ON
+    -DCMAKE_CXX_FLAGS="-fsanitize=undefined -fno-sanitize=vptr" -DCMAKE_C_FLAGS="-fsanitize=undefined"
+    -DCMAKE_C_FLAGS_RELWITHDEBINFO="-O1 -gline-tables-only -DNDEBUG"
+    -DCMAKE_CXX_FLAGS_RELWITHDEBINFO="-O1 -gline-tables-only -DNDEBUG"
+
+Build with `CCACHE_DISABLE=1 pixi run -- cmake --build build/asan`. Run tests with
+`ASAN_OPTIONS=detect_container_overflow=0:detect_leaks=0`. Do not set `handle_segv=2` for
+Part tests: it disables the OCCT fault guard of patch 3.
