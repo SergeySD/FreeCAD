@@ -173,6 +173,48 @@ class TestCore(AssemblyTestBase):
         self.doc.recompute()
         self.assertEqual(self._link_count(instance), 1)
 
+    def test_undo_redo_rigid_toggle_with_grounded_assembly_link(self):
+        for i in range(2):
+            source = self.doc.addObject("Part::Box", f"Source{i}")
+            link = self.assembly.newObject("App::Link", f"Component{i}")
+            link.LinkedObject = source
+        parent = self.doc.addObject("Assembly::AssemblyObject", "ParentAssembly")
+        parent_joints = parent.newObject("Assembly::JointGroup", "ParentJoints")
+        instance = parent.newObject("Assembly::AssemblyLink", "Instance")
+        instance.LinkedObject = self.assembly
+        ground = parent_joints.newObject("App::FeaturePython", "GroundedInstance")
+        JointObject.GroundedJoint(ground, instance)
+        self.doc.recompute()
+        self.doc.UndoMode = 1
+
+        def state():
+            joint_groups = [o for o in instance.Group if o.TypeId == "Assembly::JointGroup"]
+            return (
+                len(parent_joints.Group),
+                instance.Rigid,
+                self._link_count(instance),
+                len(joint_groups),
+            )
+
+        rigid = state()
+        self.assertEqual(rigid, (1, True, 2, 0))
+
+        self.doc.openTransaction("Make flexible")
+        instance.Rigid = False
+        self.doc.commitTransaction()
+        self.doc.recompute()
+        # A flexible sub-assembly cannot be grounded, so the grounded joint is removed
+        flexible = state()
+        self.assertEqual(flexible, (0, False, 2, 1))
+
+        for _ in range(2):
+            self.doc.undo()
+            self.doc.recompute()
+            self.assertEqual(state(), rigid)
+            self.doc.redo()
+            self.doc.recompute()
+            self.assertEqual(state(), flexible)
+
     @staticmethod
     def _link_count(instance):
         return sum(1 for obj in instance.Group if obj.TypeId == "App::Link")
