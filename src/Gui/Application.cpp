@@ -2541,6 +2541,42 @@ void setAppNameAndIcon()
 #endif
 }
 
+// Another instance that starts now locks this file for a moment to look for crashes, and may
+// delete it (see DocumentRecoveryHandler), so try again before giving up.
+bool acquireInstanceLock(
+    const Base::FileInfo& fi,
+    Base::ofstream& stream,
+    boost::interprocess::file_lock& flock
+)
+{
+#if !defined(FC_OS_WIN32) || (BOOST_VERSION < 107600)
+    std::string filename = fi.filePath();
+#else
+    std::wstring filename = fi.toStdWString();
+#endif
+    constexpr int maxAttempts = 40;
+    for (int attempt = 1;; ++attempt) {
+        stream.close();
+        stream.clear();
+        stream.open(fi);
+        try {
+            flock = boost::interprocess::file_lock(filename.c_str());
+            if (flock.try_lock() && fi.exists()) {
+                return true;
+            }
+        }
+        catch (const boost::interprocess::interprocess_exception&) {
+            if (attempt == maxAttempts) {
+                throw;
+            }
+        }
+        if (attempt == maxAttempts) {
+            return false;
+        }
+        QThread::msleep(50);
+    }
+}
+
 void tryRunEventLoop(GUISingleApplication& mainApp)
 {
     std::stringstream out;
@@ -2549,16 +2585,11 @@ void tryRunEventLoop(GUISingleApplication& mainApp)
 
     // open a lock file with the PID
     Base::FileInfo fi(out.str());
-    Base::ofstream lock(fi);
+    Base::ofstream lock;
 
-#if !defined(FC_OS_WIN32) || (BOOST_VERSION < 107600)
-    std::string filename = out.str();
-#else
-    std::wstring filename = fi.toStdWString();
-#endif
     try {
-        boost::interprocess::file_lock flock(filename.c_str());
-        if (flock.try_lock()) {
+        boost::interprocess::file_lock flock;
+        if (acquireInstanceLock(fi, lock, flock)) {
             Base::Console().log("Init: Executing event loop…\n");
             QApplication::exec();
 
