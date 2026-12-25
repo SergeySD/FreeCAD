@@ -23,15 +23,33 @@ upstream `main`.
 ## Crash workflow
 
 Crash folders go to `~/FreeCAD/crashes/<YYYYMMDD-HHMMSS>/` (outside git). Each has
-`summary.md`, `report.ips`, the matching `.fcrash` if found, and `run.log` from `run`.
+`summary.md`, `report.ips`, the matching `.fcrash` if found, and from `run` also `run.log`
+(terminal output) and `freecad.log` (`--log-file`, with level prefixes). A run with errors
+but without a crash gets a folder too. The logs of a run without errors are deleted.
 Run all commands below from `~/FreeCAD/fork-tools` (`cd ~/FreeCAD/fork-tools`).
 
-1. `./fc-crash run` starts `pixi run freecad` in `FreeCAD-mine`. On a crash it
-   collects a folder, then asks "Start Claude to fix it? [y/N]".
-2. `./fc-crash collect` collects the newest `FreeCAD-*.ips` that is not collected yet,
-   for a crash outside `run`. Collected names are in `~/FreeCAD/crashes/.collected`.
-3. `./fc-crash fix <folder>` starts an interactive Claude session in `FreeCAD-mine`
+1. `./fc-crash run` starts `build/relWithDebInfo/bin/FreeCAD` through pixi in `FreeCAD-mine`.
+   After the exit (also after Ctrl+C) it files the crash and the log errors. After a crash it then asks
+   "Start Claude to fix it? [y/N]".
+2. `./fc-crash collect` collects and files the newest `FreeCAD-*.ips` that is not collected
+   yet, for a crash outside `run`. It also searches `DiagnosticReports/Retired/`, which can
+   have reports from test and sanitizer runs. Collected names are in
+   `~/FreeCAD/crashes/.collected`.
+3. `./fc-crash report <folder>` files the problems of a folder again. Use it after a network,
+   `gh` or model failure.
+4. `./fc-crash fix <folder>` starts an interactive Claude session in `FreeCAD-mine`
    with the folder and the patch-stack rules of this file as its first message.
+
+**Issues.** They go only to the private repository `SergeySD/freecad-crashes`, without a
+question. The tool stops if that repository is not private. Labels: `crash-report`, `log-error`.
+- Only `Err:` and `Critical:` messages and tracebacks from `freecad.log` count. At most 20
+  new ones are filed at a time; `report <folder>` continues with the next ones. Claude Haiku (`claude -p`, no tools) marks them as bug or noise
+  and writes the title and summary. A crash is always filed, also when the model fails.
+- The first line of an issue body, `<!-- fc-sig:<hash> -->`, identifies the problem. Do not
+  remove it. The same problem adds a comment, and reopens a closed issue, without a model call.
+- Home path, user name, temp paths, email addresses and document names are removed first.
+  `.ips`, `.fcrash` and full logs stay on this machine.
+- A crash without a macOS report gets no issue. Run `collect` when the report is there.
 
 Tests: `python3 -I -m unittest discover -p 'test_*.py'`.
 
