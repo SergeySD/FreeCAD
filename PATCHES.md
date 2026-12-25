@@ -1,0 +1,205 @@
+# Personal FreeCAD patch stack
+
+This file records why each patch exists and how it was made, so a patch can be
+recreated by hand if a rebase becomes too hard. The patches are applied in the
+order of `patches.txt` on top of `origin/releases/FreeCAD-26-3`.
+
+Status of all patches: not merged upstream (2026-12-25).
+
+## Update workflow
+
+1. Run `./rebuild-mine.sh`. It fetches upstream, rebases every `patch/*` branch,
+   and rebuilds `my/freecad` = base + patches.
+2. On a conflict: resolve it, run `git rebase --continue`, then run the script again.
+   `rerere` is on, so a resolution recorded once is replayed automatically.
+3. If the script reports an empty patch, upstream probably merged the fix.
+   Remove the branch from `patches.txt`.
+4. Move to a new release: `BASE=origin/releases/FreeCAD-27-0 ./rebuild-mine.sh`.
+5. Build: `pixi run configure && pixi run build` in `FreeCAD-mine`. Run the tests
+   of each patch (listed below). Push:
+   `git push --force-with-lease fork my/freecad $(grep -v '^#' patches.txt)`.
+
+---
+
+## 1. patch/gh-26144-macos-sleep
+
+**Intent.** On macOS with the lid closed and an external monitor, the FreeCAD
+main window stops updating after wake (issue #26144). Input, menus and popups
+still work. macOS removes the monitor during wake and briefly makes a phantom
+display primary. Qt does not attach the main window's NSOpenGLContext to its
+NSView again: `QCocoaGLContext::setDrawable` returns early when the view is the
+same, so the old AppKit GL surface stays stale. This code is the same in Qt 6.11.3
+and 6.12.1, so Qt 6.12 does not fix it.
+
+**Implementation** (macOS only, `#if defined(Q_OS_MACOS)`):
+- `src/Gui/MacDisplayRecovery.h` (new, header only): class `MacDisplayRecovery`.
+  - `observe(window)`: connects `QGuiApplication::screenRemoved` and `screenAdded`
+    to a 1000 ms single-shot `QTimer` (debounce). `screenRemoved` sets `pending`.
+    The timer calls `window.update()`.
+  - `afterEvent(window, type)`: runs after `QMainWindow::event` for
+    `UpdateRequest` and `Show`. If `pending`, the timer is idle, and the current
+    `QOpenGLContext` belongs to the top-level window surface, it makes the context
+    current on a temporary `QOffscreenSurface` and then on the window surface again.
+    `QCocoaGLContext` clears the drawable for an offscreen surface, so switching
+    back attaches the same NSView again. Then it clears `pending` and calls
+    `update()`. It never switches surfaces on a viewport's own context.
+- `src/Gui/MainWindow.cpp`: member `MacDisplayRecovery displayRecovery` in
+  `MainWindowP`. Constructor calls `observe(*this)`. `MainWindow::event` calls
+  `afterEvent` for `UpdateRequest` and `Show`, and logs
+  "Reattached the main window OpenGL drawable after display removal".
+- `src/Gui/CMakeLists.txt`: adds the header.
+- `tests/src/Gui/MacDisplayRecovery.cpp` + `tests/src/Gui/CMakeLists.txt`: Qt test
+  `TestMacDisplayRecovery` (`setup_qt_test(MacDisplayRecovery)`).
+
+**Recreate.** Write the header as described, hook it into `MainWindow::event`, and
+add the Qt test. Source branch: `fix/gh-26144-macos-window-after-sleep` in
+`FreeCAD-git`. Plan: `_bmad-output/initiative-occt-crash-protection/plan-gh-26144-macos-window-after-sleep.md`
+(the plan describes an earlier approach that recreated the window; the final code
+uses the context rebind above).
+
+**Tests.** `build/relWithDebInfo/tests/MacDisplayRecovery_Tests_run` (5 tests).
+Manual: sleep and wake with the lid closed and the external monitor connected.
+Results: Qt 6.11.3 2 of 2 wakes good, Qt 6.12.1 1 of 1 good. A sleep longer than
+1 h is not tested. Qt 6.12.1 without this patch is not tested.
+
+---
+
+## 2. patch/dressup-outside-body
+
+**Intent.** Issue #34989. A Fillet, Chamfer or other dress-up feature pasted
+outside a PartDesign Body crashes FreeCAD when the user clicks "Select" in its
+task panel. `TaskDressUpParameters::setSelectionMode` dereferences
+`getBodyViewProvider()`, which is null without a Body. The patch also fixes the
+visibility of the feature and its base outside a Body.
+
+**Implementation:**
+- `src/Mod/PartDesign/Gui/TaskDressUpParameters.cpp`: null check for the Body view
+  provider. Without a Body, remember the dress-up itself as the shown view
+  provider, and leave selection mode with `showPreviousFeature(false)`.
+- `src/Mod/PartDesign/Gui/ViewProvider.cpp/.h`: without a Body and a
+  `BaseFeature`, `showPreviousFeature` uses `getBaseObject()` (inside a Body it is
+  not used, because it can return another object for the first feature).
+  New `rememberVisibility()` / `restoreVisibility()` with member
+  `visibilityBeforeEdit`: `setEdit` saves the visibility of the feature, its base,
+  the base's Body and the Body group. `unsetEdit` restores it, first hides, then
+  shows. `showPreviousFeature(true)` also shows the Body of the base.
+- `src/Mod/PartDesign/Gui/TaskFeatureParameters.cpp`: outside a Body, `accept()`
+  shows the feature and hides the base after `resetEdit()` (keeps the OK convention).
+  For a new dialog it saves the visibility again.
+- `src/Mod/PartDesign/TestPartDesignGui.py`: test classes `TestDressUpOutsideBody`
+  and `TestEditOutsideBody`.
+
+**Recreate.** Plan with full design notes:
+`_bmad-output/initiative-occt-crash-protection/plan-gh-34989-dressup-outside-body.md`.
+Source branch: `fix/dressup-pasted-outside-body` (pushed to `fork`).
+
+**Tests.** GUI tests, run one class at a time (the full module crashes at shutdown
+on the unpatched build too):
+`bin/FreeCAD -t TestPartDesignGui.TestDressUpOutsideBody` and
+`bin/FreeCAD -t TestPartDesignGui.TestEditOutsideBody`.
+
+---
+
+## 3. patch/occt-signal-guards
+
+**Intent.** On macOS, a segfault inside OCCT (for example the oversized fillet of
+FreeCAD #25134 / OCCT #1822) kills FreeCAD. The old guards (`Base::SignalException`,
+`Part::SignalException`) throw a C++ exception from a SIGSEGV handler, which works
+only with GCC on Linux. The patch uses OCCT's own signal conversion on Linux and
+macOS, so the fault becomes a `Standard_Failure` and the feature goes into error.
+
+**Implementation:**
+- `src/Mod/Part/App/OcctFaultHandler.{h,cpp}` (new):
+  `Part::installOcctFaultHandlers()` installs one process-wide SIGSEGV/SIGBUS
+  handler (`SA_SIGINFO | SA_ONSTACK`, once only). Inside an OCCT try block it
+  unblocks the signal and calls `Standard_ErrorHandler::Abort`. Otherwise it
+  restores the previous action (FreeCAD's crash reporter) and re-raises.
+  `Part::catchOcctFaults(fn)` runs `fn` inside `OCC_CATCH_SIGNALS`.
+- `src/Mod/Part/App/CMakeLists.txt`: `OCC_CONVERT_SIGNALS` for Part on Apple and
+  Linux (without it `OCC_CATCH_SIGNALS` sets no jump target). Adds
+  `OcctFaultHandler.*`, removes `SignalException.*`.
+- `src/Mod/Part/App/AppPart.cpp`: calls the installer (replaces the commented
+  `OSD::SetSignal` block).
+- `src/Mod/Part/App/PartFeature.cpp`: `OCC_CATCH_SIGNALS` in `Feature::recompute()`.
+  On `OSD_SIGSEGV`/`OSD_SIGBUS` it restores `App::Recompute` and logs a warning to
+  save the document under a new name.
+- The old guard sites now call `Part::catchOcctFaults` around the OCCT call only:
+  `FCBRepAlgoAPI_BooleanOperation.cpp` (`Build`), `FeatureFillet.cpp`,
+  `FeatureChamfer.cpp`, `ExtrusionHelper.cpp`, `TopoShape.cpp`,
+  `TopoShapeExpansion.cpp` (offset, chamfer, fillet), Sketcher
+  `DrawSketchHandlerOffset.h`. Guards that a guarded callee already covers are
+  deleted (`FeaturePartBoolean.cpp`, `FeatureExtrusion.cpp`, PartDesign
+  `FeatureFillet.cpp`, `FeatureChamfer.cpp`).
+- Removed: `Base::SignalException` (`src/Base/Exception.{h,cpp}`),
+  `src/Mod/Part/App/SignalException.{h,cpp}`, `tests/src/Mod/Part/App/SignalException.cpp`.
+- Tests: `tests/src/Mod/Part/App/OcctFaultHandler.cpp`, `TestFillet.py` with
+  fixture `PartDesignTests/Fixtures/oversized-fillet-25134.brep`.
+
+**26.3 specific.** 26.3 still supports OCCT < 7.6. In
+`FCBRepAlgoAPI_BooleanOperation::Build` keep the `#if OCC_VERSION_HEX >= 0x070600`
+check and wrap both calls (`Build(progressRange)` and `Build()`) in
+`catchOcctFaults`. `main` dropped the old branch.
+
+**Recreate.** Plan: `_bmad-output/initiative-occt-crash-protection/plan-occt-recompute-guard.md`
+(Code Map lists every guard site). Source branch: `occt-signal-guards` (pushed
+to `fork`).
+
+**Tests.** `tests/Part_tests_run` (354 tests, includes the 11 `OcctFault*` tests,
+filter `--gtest_filter='*OcctFault*'`) and `bin/FreeCADCmd -t PartDesignTests.TestFillet` (6).
+
+---
+
+## 4. patch/assembly-link-undo
+
+**Intent.** Undo (or redo) segfaults when an `AssemblyLink` depends on the
+assembly that the undo changes. Undo restores the assembly's `Group`;
+`onChanged(Group)` then called `AssemblyLink::updateContents()` on the dependent
+links. That creates and deletes objects while the transaction is still applied,
+so the same undo later removes an object that no longer exists
+(`Document::_removeObject` with a null name) or uses a freed one. Found by a crash
+in the GUI on 2026-12-25. The same code is in `main`.
+
+**Implementation:**
+- `src/Mod/Assembly/App/AssemblyLink.cpp`, `onChanged`: after the `isRestoring()`
+  check, if `getDocument()->isPerformingTransaction()`, then for `Group` only call
+  `touch()` on the `AssemblyLink`s in `getInList()`, call `App::Part::onChanged`,
+  and return. This also skips the `Rigid` branch, which deleted joints during undo.
+- `src/Mod/Assembly/App/AssemblyObject.cpp`, `onChanged(Group)`: in a transaction
+  call `touch()` on the dependent links instead of `updateContents()`.
+- The next recompute runs `AssemblyLink::execute()` → `updateContents()`.
+
+**Recreate.** About 20 lines in the two `onChanged` functions as described.
+
+**Tests.** `AssemblyTests/TestCore.py::test_undo_redo_component_added_to_linked_assembly`
+(segfault before the fix). Run `bin/FreeCADCmd -t TestAssemblyWorkbench`.
+Not covered by a test: undo of a Rigid/Flexible change.
+
+---
+
+## 5. patch/qt-6.12
+
+**Intent.** Use Qt 6.12.1. It fixes a macOS crash in `QMacAccessibilityElement`
+when an accessibility client (for example Grammarly) reads the Model tree while
+its rows change (QTBUG-149612, qtbase 8148c48deb). Qt did not backport the fix to
+6.11. Upstream `main` made the same change in `ed540d761b`.
+
+**Implementation** (2 commits):
+1. Cherry-pick of upstream `2c123c56cb` "Dynamic .ui loading: fallback to PATH for
+   Qt 6.12" (`src/Gui/UiLoader.cpp`). Upstream `60ffc051f7` (CMake fixes for Qt
+   6.12) is already in 26.3. `a9d6ccba7c` (Q_OS_MAC → Q_OS_MACOS) only removes
+   warnings and is not included.
+2. `pixi.toml`: `qt6-main = ">=6.12.1,<6.13"` and `qt6-wayland = ">=6.12.1,<6.13"`
+   (2 lines). Then `pixi lock` regenerates `pixi.lock`. Do not cherry-pick the
+   upstream lock: it belongs to the `main` dependencies.
+
+**Rebase conflicts.** When upstream changes the 26.3 lock, this patch conflicts on
+`pixi.lock`. Resolution: take the upstream lock (during a rebase `--ours` is the
+upstream side: `git checkout --ours pixi.lock`), run `pixi lock`, `git add pixi.lock`,
+`git rebase --continue`.
+
+**Lock side effects.** On macOS arm64 only `qt6-main` and `pyside6` changed. On
+Linux `pixi lock` also changed other packages (graphviz 14 → 12, gtk3 → gtk2,
+libpq 18 → 19, and more).
+
+**Tests.** After `pixi run configure`, the configure log must show
+`Qt version: 6.12.1`. All tests of the other patches. Help > About shows Qt 6.12.1.

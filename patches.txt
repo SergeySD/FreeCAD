@@ -1,0 +1,6 @@
+# Applied in this order on top of the base. One branch per line.
+patch/gh-26144-macos-sleep
+patch/dressup-outside-body
+patch/occt-signal-guards
+patch/assembly-link-undo
+patch/qt-6.12
