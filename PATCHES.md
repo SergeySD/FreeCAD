@@ -4,7 +4,7 @@ This file records why each patch exists and how it was made, so a patch can be
 recreated by hand if a rebase becomes too hard. The patches are applied in the
 order of `patches.txt` on top of `origin/releases/FreeCAD-26-3`.
 
-Status: patches 1-5, 7-13 and 15 are not merged upstream (2026-12-25). Patches 6 and
+Status: patches 1-5, 7-13 and 15-17 are not merged upstream (2026-12-25). Patches 6 and
 14 hold fixes from upstream `main`.
 
 ## Update workflow
@@ -442,6 +442,32 @@ still checked, so a dependency loop stays impossible. A container without an ent
 A parent assembly stays hidden, as upstream intends.
 
 **Tests.** `bin/FreeCAD -t TestAssemblyWorkbench` (6 tests in `TestCommandInsertLink.py`).
+
+---
+
+## 16. patch/attachment-loop
+
+**Intent.** Edit Attachment in the tree menu accepted a face of an object that depends on the
+sketch, for example the pad made from it. This created a dependency loop ("The graph must be a
+DAG"). The dialog of the Part menu (Python) and Attach Sketch already refuse this.
+
+**Implementation.** `src/Mod/Part/Gui/TaskAttacher.cpp`: `canUseAsReference()` uses
+`testIfLinkDAGCompatible()` and shows a message. `addToReference()` (selection) and
+`onRefName()` (typed text) call it. A Python script can still create a loop.
+
+**Tests.** `bin/FreeCAD -t TestPartGui` (`AttachmentDialogTestCases`).
+
+---
+
+## 17. patch/joint-error-label
+
+**Intent.** The error of a joint with a broken reference showed the joint name twice.
+
+**Implementation.** `execute` in `src/Mod/Assembly/JointObject.py` does not add the label. The
+document adds it to each recompute error.
+
+**Tests.** `bin/FreeCADCmd -t TestAssemblyWorkbench`
+(`test_broken_joint_reference_message_has_no_label`).
 
 ---
 
