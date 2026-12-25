@@ -4,7 +4,7 @@ This file records why each patch exists and how it was made, so a patch can be
 recreated by hand if a rebase becomes too hard. The patches are applied in the
 order of `patches.txt` on top of `origin/releases/FreeCAD-26-3`.
 
-Status of all patches: not merged upstream (2026-12-25).
+Status: patches 1-5 are not merged upstream (2026-12-25). Patch 6 holds fixes from upstream `main`.
 
 ## Update workflow
 
@@ -220,3 +220,34 @@ libpq 18 → 19, and more).
 
 **Tests.** After `pixi run configure`, the configure log must show
 `Qt version: 6.12.1`. All tests of the other patches. Help > About shows Qt 6.12.1.
+
+---
+
+## 6. patch/backport-crash-fixes
+
+**Intent.** Crash fixes that upstream merged to `main` but not to
+`releases/FreeCAD-26-3` (checked 2026-12-25). Found by a comparison of the two
+branches (`git cherry` plus crash words in the commit titles), so the list may be
+incomplete.
+
+**Implementation** (6 commits, `git cherry-pick -x` from `main`, no conflicts):
+1. `0cafef1e58` App: dangling pointer from `getUserParameterTemplatePath()`.
+2. `7741ec4581` TechDraw: crash on cancel in line decoration.
+3. `232e983da8` TechDraw: crash on undo after removal of a cosmetic edge, vertex
+   or centerline.
+4. `54157d9119` App: dangling name in `ElementMap::restore` with zero index.
+5. `b56b89e88c` App: use after free in `ElementMap::getElementHistory`.
+6. `5a3cbbb9ca` App: crash on `-c` with an invalid file name.
+
+Not included: `6d7ecc400c` (Sketcher `setDatum`). 26.3 already has it as
+`3829586022` (backport #34576).
+
+**Recreate.** `git switch -c patch/backport-crash-fixes <base>`, then
+`git cherry-pick -x` the commits above in this order.
+
+**Drop.** These are upstream commits. When 26.3 gets a backport, or on a move to a
+release that contains them, the rebase drops the commit or reports a conflict. Use
+`git rebase --skip` for a commit that the base already has.
+
+**Tests.** `tests/App_tests_run`, `tests/TechDraw_tests_run`. The undo tests in
+`TDTest/DrawViewPartTest.py` need the GUI: `bin/FreeCAD -t TestTechDrawGui`.

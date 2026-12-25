@@ -4,3 +4,4 @@ patch/dressup-outside-body
 patch/occt-signal-guards
 patch/assembly-link-undo
 patch/qt-6.12
+patch/backport-crash-fixes
