@@ -260,6 +260,8 @@ std::list<gp_Trsf> CircularPatternExtension::calculateTransformations() const
     transformations.emplace_back();
 
     const double fullCircle = 2.0 * std::acos(-1.0);
+    // Keeps the conversion to int defined, the check of MaximumOccurrences rejects such counts
+    constexpr double maxCount = std::numeric_limits<int>::max();
 
     for (int circle = startCircle; circle <= endCircle; ++circle) {
         const double ringRadius = circle * radialDistance;
@@ -270,7 +272,7 @@ std::list<gp_Trsf> CircularPatternExtension::calculateTransformations() const
             // to maintain angular alignment across the whole pattern.
             double circle1Radius = 1.0 * radialDistance;
             double circle1Requested = std::floor(fullCircle * circle1Radius / tangentialDistance);
-            elementCount = static_cast<int>(circle1Requested);
+            elementCount = static_cast<int>(std::min(circle1Requested, maxCount));
             elementCount = (elementCount / symmetry) * symmetry;
             if (elementCount == 0) {
                 elementCount = 1;  // Ensure at least the identity exists
@@ -281,7 +283,7 @@ std::list<gp_Trsf> CircularPatternExtension::calculateTransformations() const
             if (!std::isfinite(requestedCount)) {
                 throw Base::ValueError("Invalid number of occurrences");
             }
-            elementCount = static_cast<int>(requestedCount);
+            elementCount = static_cast<int>(std::min(requestedCount, maxCount));
             elementCount = (elementCount / symmetry) * symmetry;
         }
 
