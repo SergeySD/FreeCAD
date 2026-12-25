@@ -4,7 +4,7 @@ This file records why each patch exists and how it was made, so a patch can be
 recreated by hand if a rebase becomes too hard. The patches are applied in the
 order of `patches.txt` on top of `origin/releases/FreeCAD-26-3`.
 
-Status: patches 1-5 and 7-12 are not merged upstream (2026-12-25). Patch 6 holds fixes from
+Status: patches 1-5 and 7-13 are not merged upstream (2026-12-25). Patch 6 holds fixes from
 upstream `main`.
 
 ## Update workflow
@@ -360,6 +360,23 @@ and needs its own fork. `tests/.../OcctFaultHandler.cpp:50` crashes on purpose.
 
 **Tests.** `bin/FreeCAD -t TestMDIView` (far points). For the other places, run the
 sanitizer build and look for `runtime error` in the output.
+
+---
+
+## 13. patch/startup-lock-race
+
+**Intent.** FreeCAD sometimes closed immediately when two instances started at almost the
+same time ("Failed to create a file lock for the IPC"). A starting instance locks the lock
+files of the other instances for a moment to look for crashes
+(`DocumentRecoveryHandler::checkForPreviousCrashes`), and can delete them. Before the fix,
+2 of 24 real starts failed with 4 instances at a time. After the fix, 0 of 40 failed.
+
+**Implementation.** `src/Gui/Application.cpp`: `acquireInstanceLock` creates and locks the
+file again, up to 40 times with 50 ms between the attempts. It also checks that the file
+still exists after the lock, because crash recovery needs it.
+
+**Tests.** `bin/FreeCAD -t TestStartupLock` (not on Windows). The test simulates the scan of
+another instance. It is skipped if the simulated scan never locks the file first.
 
 ---
 
