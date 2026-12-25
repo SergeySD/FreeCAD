@@ -211,3 +211,42 @@ class TestCommandInsertLink(AssemblyTestBase):
 
         self.assertIn(("Group", "GroupedBox"), listed)
         self.assertNotIn(parent, listed.values())
+
+    def test_assembly_in_part_lists_objects_of_the_part(self):
+        """An assembly in a Part can use the other objects of that Part, but not the Part."""
+        group = self.doc.addObject("App::DocumentObjectGroup", "Group")
+        part = group.newObject("App::Part", "Part")
+        box = part.newObject("Part::Box", "BoxInPart")
+        empty = part.newObject("App::Part", "EmptyPart")
+        part.addObject(self.assembly)
+        self.doc.recompute()
+
+        listed = self._listed(self.assembly)
+
+        self.assertEqual(listed.get(("Group", "Part", "BoxInPart")), box)
+        self.assertEqual(listed.get(("Group", "Part", "EmptyPart")), empty)
+        self.assertNotIn(part, listed.values())
+        self.assertNotIn(self.assembly, listed.values())
+
+        link = self.assembly.newObject("App::Link", "Link")
+        link.LinkedObject = box
+        self.doc.recompute()
+        self.assertTrue(link.isValid())
+        self.assertNotIn(self.assembly, box.OutListRecursive)
+
+    def test_part_with_only_the_active_assembly_is_not_listed(self):
+        """A Part that contains the assembly and no usable component does not appear."""
+        part = self.doc.addObject("App::Part", "Part")
+        part.addObject(self.assembly)
+        self.doc.recompute()
+
+        self.assertNotIn(("Part",), self._listed(self.assembly))
+
+    def test_parent_assembly_is_not_listed(self):
+        """A parent assembly stays hidden with its components."""
+        parent = self.doc.addObject("Assembly::AssemblyObject", "ParentAssembly")
+        parent.newObject("Part::Box", "BoxInParent")
+        parent.addObject(self.assembly)
+        self.doc.recompute()
+
+        self.assertNotIn(("ParentAssembly",), self._listed(self.assembly))
