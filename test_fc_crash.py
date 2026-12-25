@@ -532,6 +532,37 @@ class FixTest(unittest.TestCase):
         self.assertEqual(popen.call_args.kwargs["cwd"], Path(d))
         self.assertEqual(run.call_args.args[0][:3], ["git", "-C", d])
 
+    def app(self, run, dialog_answer=""):
+        with mock.patch.object(fc_crash, "cmd_run", side_effect=run), contextlib.redirect_stderr(io.StringIO()), \
+                mock.patch.object(fc_crash, "dialog", return_value=dialog_answer) as dialog, \
+                mock.patch.object(fc_crash.subprocess, "run") as tool:
+            tool.return_value.returncode = 0
+            return fc_crash.cmd_app(None), dialog, tool
+
+    def test_app_crash_opens_terminal_only_on_yes(self):
+        with tempfile.TemporaryDirectory(prefix="with space ") as d:
+            crash = lambda _args, offer: 1 if offer(Path(d)) is None else 0
+            code, dialog, tool = self.app(crash, "Not Now")
+            self.assertEqual(code, 1)
+            dialog.assert_called_once()
+            tool.assert_not_called()
+
+            code, dialog, tool = self.app(crash, "Start Claude")
+            self.assertEqual(code, 0)
+            dialog.assert_called_once()
+            script = Path(d) / "fix.command"
+            self.assertEqual(tool.call_args.args[0], ["open", "-a", "Terminal", str(script)])
+            self.assertTrue(os.access(script, os.X_OK))
+            self.assertIn(f"fix '{d}'", script.read_text())
+
+    def test_app_shows_failures(self):
+        _, dialog, _ = self.app(lambda _args, offer: 0)
+        dialog.assert_not_called()
+        for run in (lambda _args, offer: 127, FileNotFoundError("pixi")):
+            code, dialog, _ = self.app(run)
+            self.assertNotEqual(code, 0)
+            dialog.assert_called_once()
+
     def test_starts_claude_in_mine(self):
         with tempfile.TemporaryDirectory() as d:
             folder = Path(d).resolve()

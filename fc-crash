@@ -2,6 +2,7 @@
 """Run the personal FreeCAD build, collect crash and error evidence, file issues, start Claude.
 
   fc-crash run              start FreeCAD; file crashes and log errors; on a crash offer Claude
+  fc-crash app              the same for FreeCAD Mine.app: dialogs in place of terminal questions
   fc-crash collect          collect and file the newest FreeCAD-*.ips that is not collected yet
   fc-crash report <folder>  file the issues for a folder again, for example after a network failure
   fc-crash fix <folder>     start Claude in FreeCAD-mine with the crash folder as its task
@@ -11,6 +12,7 @@ import argparse
 import hashlib
 import json
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -477,7 +479,52 @@ def report(folder):
     return code
 
 
-def cmd_run(_args):
+def dialog(text, *buttons):
+    """Show a macOS dialog and return the selected button. The last button is the default."""
+    names = ", ".join(f'"{b}"' for b in buttons)
+    script = f'activate\ndisplay dialog "{text}" with title "FreeCAD Mine" buttons {{{names}}} default button {len(buttons)}'
+    r = subprocess.run(["osascript", "-e", script], capture_output=True, text=True)
+    return r.stdout.strip().removeprefix("button returned:")
+
+
+def offer_fix(folder):
+    """Return the exit code of the fix, or None when the user does not want it."""
+    try:
+        answer = input("Start Claude to fix it? [y/N] ")
+    except (KeyboardInterrupt, EOFError):
+        answer = ""
+    return fix(folder) if answer.strip().lower() == "y" else None
+
+
+def offer_fix_dialog(folder):
+    if dialog("FreeCAD crashed. Start Claude to fix it?", "Not Now", "Start Claude") != "Start Claude":
+        return None
+    # Claude needs a terminal, and `open` can start a .command file there without extra permissions
+    script = folder / "fix.command"
+    script.write_text(f"#!/bin/sh\nexec {shlex.quote(str(TOOLS / 'fc-crash'))} fix {shlex.quote(str(folder))}\n")
+    script.chmod(0o755)
+    return subprocess.run(["open", "-a", "Terminal", str(script)]).returncode
+
+
+def cmd_app(args):
+    asked = []
+
+    def offer(folder):
+        asked.append(folder)
+        return offer_fix_dialog(folder)
+
+    try:
+        code = cmd_run(args, offer)
+    except OSError as e:
+        print(e, file=sys.stderr)
+        code = 1
+    # Without a terminal a failed start is invisible
+    if code and not asked:
+        dialog(f"FreeCAD or its crash report failed (code {code}). See ~/Library/Logs/fc-crash.log.", "OK")
+    return code
+
+
+def cmd_run(_args, offer=offer_fix):
     build_hash = git_head()
     start = time.time()
     log_dir = Path(tempfile.mkdtemp(prefix="fc-run-"))
@@ -529,11 +576,8 @@ def cmd_run(_args):
         print(f"No new FreeCAD-*.ips report appeared within {IPS_WAIT_S} s, so there is no issue "
               "for the crash. Run `fc-crash collect` when the report is there.", file=sys.stderr)
         return 1
-    try:
-        answer = input("Start Claude to fix it? [y/N] ")
-    except (KeyboardInterrupt, EOFError):
-        answer = ""
-    return fix(folder) or report_code if answer.strip().lower() == "y" else 1
+    fix_code = offer(folder)
+    return 1 if fix_code is None else fix_code or report_code
 
 
 def cmd_collect(_args):
@@ -571,6 +615,7 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("run").set_defaults(func=cmd_run)
+    sub.add_parser("app").set_defaults(func=cmd_app)
     sub.add_parser("collect").set_defaults(func=cmd_collect)
     for name, func in (("report", report), ("fix", fix)):
         f = sub.add_parser(name)

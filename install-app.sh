@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Create ~/Applications/FreeCAD Mine.app, which starts `fc-crash run` in Terminal.
+# Create ~/Applications/FreeCAD Mine.app, which starts `fc-crash app` without a terminal.
 set -euo pipefail
 
 TOOLS="$(cd "$(dirname "$0")" && pwd)"
@@ -21,12 +21,25 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 </dict></plist>
 PLIST
 
-# Terminal gives fc-crash the login PATH and a place for its "Start Claude?" question
+# macOS ends the child processes of an app when its launcher ends, so Runner.app stays open
+# without an icon. `open -n` starts a new one for each click.
+RUN="$RES/Runner.app/Contents"
+mkdir -p "$RUN/MacOS"
+cp "$APP/Contents/Info.plist" "$RUN/"
+plutil -replace CFBundleIdentifier -string local.freecad-mine.runner "$RUN/Info.plist"
+plutil -insert LSUIElement -bool true "$RUN/Info.plist"
+
 cat > "$APP/Contents/MacOS/launch" <<'SH'
 #!/bin/sh
-exec open -a Terminal "$(dirname "$0")/../Resources/FreeCAD Mine.command"
+exec open -n "$(dirname "$0")/../Resources/Runner.app"
 SH
-printf '#!/bin/sh\nexec %q run\n' "$TOOLS/fc-crash" > "$RES/FreeCAD Mine.command"
-chmod +x "$APP/Contents/MacOS/launch" "$RES/FreeCAD Mine.command"
+# The Dock gives a short PATH, so add the folders of pixi, gh, python3 and claude
+cat > "$RUN/MacOS/launch" <<SH
+#!/bin/sh
+export PATH="/opt/homebrew/bin:\$HOME/.local/bin:\$PATH" PYTHONUNBUFFERED=1
+exec $(printf %q "$TOOLS/fc-crash") app </dev/null >>"\$HOME/Library/Logs/fc-crash.log" 2>&1
+SH
+chmod +x "$APP/Contents/MacOS/launch" "$RUN/MacOS/launch"
+rm -f "$RES/FreeCAD Mine.command"
 
 echo "Created: $APP"

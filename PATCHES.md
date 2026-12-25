@@ -63,7 +63,9 @@ question. The tool stops if that repository is not private. Labels: `crash-repor
 - A crash without a macOS report gets no issue. Run `collect` when the report is there.
 
 **Dock icon.** `./install-app.sh` creates `~/Applications/FreeCAD Mine.app`, which starts
-`fc-crash run` in Terminal. Drag it to the Dock. Run the script again if `fork-tools` moves.
+`fc-crash app` without a terminal. Drag it to the Dock. Run the script again if `fork-tools` moves.
+After a crash a dialog offers Claude, and only then Terminal opens. Output:
+`~/Library/Logs/fc-crash.log`.
 
 Tests: `python3 -I -m unittest discover -p 'test_*.py'`.
 
