@@ -58,7 +58,6 @@
 #include <Gui/PreferencePages/DlgSettingsPDF.h>
 
 #include "View3DInventor.h"
-#include "Base/Exception.h"
 #include "View3DSettings.h"
 #include "Application.h"
 #include "BitmapFactory.h"
@@ -559,7 +558,9 @@ const std::string& View3DInventor::getCamera() const
 {
     SoCamera* Cam = _viewer->getSoRenderManager()->getCamera();
     if (!Cam) {
-        throw Base::RuntimeError("Could not find reference to 3D View camera");
+        // A closing view has no camera, but command updates can still reach it
+        static const std::string noCamera;
+        return noCamera;
     }
     return SoFCDB::writeNodesToString(Cam);
 }
