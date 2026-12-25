@@ -93,6 +93,7 @@
 #include "DockWindowManager.h"
 #include "DownloadManager.h"
 #include "FileDialog.h"
+#include "GuiApplication.h"
 #include "InputHintWidget.h"
 #include "MenuManager.h"
 #include "ModuleIO.h"
@@ -1809,7 +1810,8 @@ void MainWindow::closeEvent(QCloseEvent* e)
         if (this->property("QuitOnClosed").isValid()) {
             QApplication::closeAllWindows();
             qApp->processEvents();  // flush all pending deferredDelete events
-            qApp->quit();           // stop the event loop
+            // quit() inside a macOS quit request makes AppKit call exit() without our cleanup
+            qApp->exit();
         }
     }
 }
@@ -1850,6 +1852,15 @@ void MainWindow::processMessages(const QList<QString>& msg)
     }
 }
 
+// On macOS exceptions cannot pass through Qt, so the event loop rethrows it after it ends
+static void quitWithException(const Base::SystemExitException& e)
+{
+    if (auto app = qobject_cast<GUIApplication*>(qApp)) {
+        app->caughtException = std::make_shared<Base::SystemExitException>(e);
+    }
+    QApplication::quit();
+}
+
 void MainWindow::delayedStartup()
 {
     // automatically run unit tests in Gui
@@ -1868,15 +1879,12 @@ void MainWindow::delayedStartup()
                 );
             }
         }
-        catch (const Base::SystemExitException&) {
-            // Properly quit the Qt event loop before propagating the exception
-            QApplication::quit();
-            throw;
+        catch (const Base::SystemExitException& e) {
+            quitWithException(e);
         }
         catch (const Base::Exception& e) {
             e.reportException();
-            QApplication::quit();
-            throw;
+            quitWithException(Base::SystemExitException());
         }
         return;
     }
