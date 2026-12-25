@@ -95,6 +95,7 @@ Gui.addWorkbench(TestWorkbench())
 FreeCAD.__unit_test__ += [
     "Workbench",
     "Menu",
+    "TestStartupLock",
     "GuiDocument",
     "TestGroupVisibilityRestoreGui",
     "TestGraphicsViewWrapping",
