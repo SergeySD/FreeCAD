@@ -162,7 +162,13 @@ bool GUIApplication::notify(QObject* receiver, QEvent* event)
 
 void GUIApplication::commitData(QSessionManager& manager)
 {
-    if (manager.allowsInteraction()) {
+    bool askUser = manager.allowsInteraction();
+#ifdef Q_OS_MACOS
+    // Qt never allows interaction here, but this is also the normal quit request of the Dock.
+    // Nobody can answer in a test run or with a hidden main window.
+    askUser = !caughtException && !Application::hiddenMainWindow();
+#endif
+    if (askUser) {
         if (!Gui::getMainWindow()->close()) {
             // cancel the shutdown
             manager.release();
