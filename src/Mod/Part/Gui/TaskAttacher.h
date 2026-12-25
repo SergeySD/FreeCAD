@@ -166,6 +166,7 @@ private:
         std::string objName;
         std::string subName;
     };
+    bool canUseAsReference(App::DocumentObject* reference);
     void addToReference(SubAndObjName pair);
     void addToReference(const std::vector<SubAndObjName>& pairs);
 
