@@ -957,7 +957,9 @@ void DlgAddProperty::recordMacroAdd(
         return;
     }
     command << ".addProperty('" << type << "', '" << name << "', '" << group << "', '" << doc + "')";
-    Application::Instance->macroManager()->addLine(Gui::MacroManager::App, command.str().c_str());
+    if (auto macroManager = Application::Instance->macroManager()) {
+        macroManager->addLine(Gui::MacroManager::App, command.str().c_str());
+    }
 }
 
 App::Property* DlgAddProperty::createProperty()

@@ -25,6 +25,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <format>
 
 #include <Inventor/SoFCPlacementIndicatorKit.h>
@@ -3950,10 +3951,15 @@ SbVec2s View3DInventorViewer::getPointOnViewport(const SbVec3f& pnt) const
     SbVec3f pt(pnt);
     vv.projectToScreen(pt, pt);
 
-    auto xpos = short(std::roundf(pt[0] * sp[0]));  // NOLINT
-    auto ypos = short(std::roundf(pt[1] * sp[1]));  // NOLINT
+    // Far points can exceed the range of short, and must not wrap back into the viewport
+    auto toPixel = [](float value) {
+        using Limits = std::numeric_limits<short>;
+        return static_cast<short>(
+            std::fmax(float(Limits::min()), std::fmin(float(Limits::max()), std::roundf(value)))
+        );
+    };
 
-    return {xpos, ypos};
+    return {toPixel(pt[0] * sp[0]), toPixel(pt[1] * sp[1])};
 }
 
 QPoint View3DInventorViewer::toQPoint(const SbVec2s& pnt) const
