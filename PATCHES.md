@@ -4,8 +4,8 @@ This file records why each patch exists and how it was made, so a patch can be
 recreated by hand if a rebase becomes too hard. The patches are applied in the
 order of `patches.txt` on top of `origin/releases/FreeCAD-26-3`.
 
-Status: patches 1-5 and 7-13 are not merged upstream (2026-12-25). Patch 6 holds fixes from
-upstream `main`.
+Status: patches 1-5 and 7-13 are not merged upstream (2026-12-25). Patches 6 and
+14 hold fixes from upstream `main`.
 
 ## Update workflow
 
@@ -398,6 +398,21 @@ still exists after the lock, because crash recovery needs it.
 
 **Tests.** `bin/FreeCAD -t TestStartupLock` (not on Windows). The test simulates the scan of
 another instance. It is skipped if the simulated scan never locks the file first.
+
+---
+
+## 14. patch/backport-workbench-fixes
+
+**Intent.** Two tests of the `Workbench` module failed, also in release 26.3.0. One showed
+a real error: each call of the Python function `isSpinning()` of the 3D viewer failed.
+
+**Implementation.** Two commits from `main`, without changes. Drop the patch when the base
+contains them.
+- `80686ab746`: `isSpinning()` is a varargs method (`View3DViewerPy.cpp`, `.h`).
+- `e84c86b2d6`: the orientation test does not depend on the start orientation of the camera
+  or on the animation setting (`src/Mod/Test/Workbench.py`).
+
+**Tests.** `bin/FreeCAD -t Workbench`.
 
 ---
 
