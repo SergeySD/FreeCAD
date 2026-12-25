@@ -8,3 +8,5 @@ patch/backport-crash-fixes
 patch/recompute-deleted-objects
 patch/draft-tracker-points
 patch/camera-missing
+patch/macos-quit-cleanup
+patch/macos-quit-unsaved

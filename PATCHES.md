@@ -4,7 +4,7 @@ This file records why each patch exists and how it was made, so a patch can be
 recreated by hand if a rebase becomes too hard. The patches are applied in the
 order of `patches.txt` on top of `origin/releases/FreeCAD-26-3`.
 
-Status: patches 1-5 and 7-9 are not merged upstream (2026-12-25). Patch 6 holds fixes from
+Status: patches 1-5 and 7-11 are not merged upstream (2026-12-25). Patch 6 holds fixes from
 upstream `main`.
 
 ## Update workflow
@@ -297,6 +297,45 @@ that nothing caught, and FreeCAD stopped.
 when there is no camera, like the Python `getCamera()`. The file has CRLF line endings.
 
 **Tests.** `bin/FreeCAD -t TestMDIView` (1 new test).
+
+---
+
+## 10. patch/macos-quit-cleanup
+
+**Intent.** On macOS a system quit request (Dock > Quit, `QApplication.quit()`) skipped
+the FreeCAD cleanup, so settings changed since the last save were lost. Qt calls
+`[NSApp terminate:]`, FreeCAD closes the main window inside that request
+(`GUIApplication::commitData`), and `MainWindow::closeEvent` called `qApp->quit()` again.
+AppKit answers the nested request with `exit()`, so `main()` never reached
+`App::Application::destruct()`. The same early exit replaced the exit code of GUI test
+runs and could crash in PySide (`recursive_mutex lock failed`).
+
+**Implementation.** `src/Gui/MainWindow.cpp`, `closeEvent`: `qApp->exit()` instead of
+`qApp->quit()`. It stops the event loop without a second macOS request.
+`delayedStartup` stores the exit request of a GUI test run in
+`GUIApplication::caughtException` and does not throw, because exceptions cannot pass
+through Qt on macOS.
+
+Unsaved documents at a system quit: see patch 11.
+
+**Tests.** `bin/FreeCAD -t TestApplicationQuit` (new module, registered in
+`src/Mod/Test/CMakeLists.txt` and `InitGui.py`). It starts FreeCAD as a subprocess with
+temporary settings files.
+
+---
+
+## 11. patch/macos-quit-unsaved
+
+**Intent.** A system quit request on macOS (Dock > Quit) discarded unsaved documents
+without a question. `QCocoaSessionManager::allowsInteraction()` is always false, so
+`GUIApplication::commitData` closed all documents. Release 26.3.0 does the same.
+
+**Implementation.** `src/Gui/GuiApplication.cpp`, `commitData`: on macOS it closes the main
+window as the window button does, so the save question appears and Cancel stops the quit.
+GUI test runs (`caughtException`, set by patch 10) and hidden starts do not ask.
+
+**Tests.** `bin/FreeCAD -t TestQuitUnsaved` (Cancel, then Save, and a test run that leaves
+a modified document). Apply patch 10 first.
 
 ---
 
