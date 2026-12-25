@@ -455,8 +455,9 @@ void ViewProviderDocumentObject::update(const App::Property* prop)
 {
     // bypass view provider update to always allow changing visibility from
     // document object
-    if (prop == &getObject()->Visibility) {
-        if (!isRestoring() && Visibility.getValue() != getObject()->Visibility.getValue()) {
+    auto object = getObject();
+    if (object && prop == &object->Visibility) {
+        if (!isRestoring() && Visibility.getValue() != object->Visibility.getValue()) {
             Visibility.setValue(!Visibility.getValue());
         }
     }
