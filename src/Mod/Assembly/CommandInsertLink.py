@@ -240,7 +240,10 @@ class TaskAssemblyInsertLink(QtCore.QObject):
                     if obj == self.assembly:
                         continue  # Skip current assembly
 
-                    if obj in self.assembly.InListRecursive:
+                    # A group is only a container in the list, so its other objects stay usable.
+                    if obj in self.assembly.InListRecursive and not obj.isDerivedFrom(
+                        "App::DocumentObjectGroup"
+                    ):
                         continue  # Prevent dependency loop.
                         # For instance if asm1/asm2 with asm2 active, we don't want to have asm1 in the list
 
@@ -281,6 +284,12 @@ class TaskAssemblyInsertLink(QtCore.QObject):
                             "App::DocumentObjectGroup"
                         ):
                             process_objects(obj.ViewObject.claimChildren(), objItem)
+
+                        if (
+                            obj.isDerivedFrom("App::DocumentObjectGroup")
+                            and objItem.childCount() == 0
+                        ):
+                            item.removeChild(objItem)
 
             guiDoc = Gui.getDocument(doc.Name)
             process_objects(guiDoc.TreeRootObjects, docItem)

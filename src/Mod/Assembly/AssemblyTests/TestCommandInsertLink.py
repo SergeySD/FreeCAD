@@ -147,3 +147,67 @@ class TestCommandInsertLink(AssemblyTestBase):
         result = task.accept()
         self.assertTrue(result, "accept() should return True even with empty insertion stack")
         _msg("  Successfully handled empty insertion stack")
+
+    def _listed(self, assembly):
+        """Return the part list of the task as {path of labels: object}."""
+        view = MagicMock()
+        task = CommandInsertLink.TaskAssemblyInsertLink(assembly, view)
+        # The tests with a mocked form can leave this preference on
+        task.form.CheckBox_ShowOnlyParts.setChecked(False)
+        listed = {}
+
+        def collect(item, path):
+            for i in range(item.childCount()):
+                child = item.child(i)
+                child_path = path + (child.text(0),)
+                listed[child_path] = child.data(0, CommandInsertLink.QtCore.Qt.UserRole)
+                collect(child, child_path)
+
+        for item, doc in task.doc_item_map.items():
+            if doc == self.doc:
+                collect(item, ())
+        task.reject()
+        return listed
+
+    def test_assembly_in_group_lists_objects_of_the_group(self):
+        """An assembly in a group can use the other objects of that group."""
+        outer = self.doc.addObject("App::DocumentObjectGroup", "Outer")
+        group = outer.newObject("App::DocumentObjectGroup", "Group")
+        box = group.newObject("Part::Box", "GroupedBox")
+        group.addObject(self.assembly)
+        self.doc.recompute()
+
+        listed = self._listed(self.assembly)
+
+        self.assertEqual(listed.get(("Outer", "Group", "GroupedBox")), box)
+        self.assertIsNone(listed[("Outer", "Group")], "A group is not a component")
+        self.assertNotIn(self.assembly, listed.values())
+
+        link = self.assembly.newObject("App::Link", "Link")
+        link.LinkedObject = box
+        self.doc.recompute()
+        self.assertTrue(link.isValid())
+        self.assertNotIn(self.assembly, box.OutListRecursive)
+
+    def test_group_with_only_the_active_assembly_is_not_listed(self):
+        """A group without a usable component does not appear."""
+        group = self.doc.addObject("App::DocumentObjectGroup", "Group")
+        group.addObject(self.assembly)
+        self.doc.recompute()
+
+        self.assertNotIn(("Group",), self._listed(self.assembly))
+
+    def test_objects_that_depend_on_the_assembly_are_not_listed(self):
+        """A dependency loop stays impossible inside a group."""
+        group = self.doc.addObject("App::DocumentObjectGroup", "Group")
+        group.newObject("Part::Box", "GroupedBox")
+        group.addObject(self.assembly)
+        parent = group.newObject("Assembly::AssemblyObject", "ParentAssembly")
+        link = parent.newObject("App::Link", "Link")
+        link.LinkedObject = self.assembly
+        self.doc.recompute()
+
+        listed = self._listed(self.assembly)
+
+        self.assertIn(("Group", "GroupedBox"), listed)
+        self.assertNotIn(parent, listed.values())
