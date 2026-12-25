@@ -41,6 +41,7 @@ SET(Test_SRCS
     TestCornerAxisCrossVisual.py
     TestViewProviderLink.py
     TestTaskDialogGate.py
+    TestQuitUnsaved.py
 )
 
 SET(TestData_SRCS
