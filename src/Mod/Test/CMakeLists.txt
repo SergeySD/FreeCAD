@@ -32,6 +32,7 @@ SET(Test_SRCS
     TestPerf.py
     TestTreeSelection.py
     TestGraphicsViewWrapping.py
+    TestApplicationQuit.py
     TestMDIView.py
     TestRubberbandSelection.py
     TestCoinNodeSnapshots.py
