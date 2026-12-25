@@ -171,8 +171,10 @@ in the GUI on 2026-12-25. The same code is in `main`.
 **Recreate.** About 20 lines in the two `onChanged` functions as described.
 
 **Tests.** `AssemblyTests/TestCore.py::test_undo_redo_component_added_to_linked_assembly`
-(segfault before the fix). Run `bin/FreeCADCmd -t TestAssemblyWorkbench`.
-Not covered by a test: undo of a Rigid/Flexible change.
+(segfault before the fix) and
+`test_undo_redo_rigid_toggle_with_grounded_assembly_link` (Rigid/Flexible undo with a
+grounded link; passes with and without the fix, guards the skipped Rigid branch).
+Run `bin/FreeCADCmd -t TestAssemblyWorkbench`.
 
 ---
 
