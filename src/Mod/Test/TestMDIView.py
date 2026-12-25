@@ -12,6 +12,7 @@ import unittest
 
 import FreeCAD
 import FreeCADGui
+from pivy import coin  # noqa: F401  (getSoRenderManager needs the loaded module)
 from PySide6 import QtWidgets
 
 
@@ -35,6 +36,14 @@ class TestMDIView(unittest.TestCase):
         view = FreeCADGui.ActiveDocument.ActiveView
 
         self.assertEqual(view.getTypeId(), "Gui::View3DInventor")
+
+    def test_camera_commands_accept_view_without_camera(self):
+        view = FreeCADGui.ActiveDocument.ActiveView
+        view.getViewer().getSoRenderManager().setCamera(None)
+
+        for name in ("Std_OrthographicCamera", "Std_PerspectiveCamera"):
+            with self.subTest(command=name):
+                self.assertTrue(FreeCADGui.Command.get(name).isActive())
 
     def test_python_view_type_id(self):
         main_window = FreeCADGui.getMainWindow()
