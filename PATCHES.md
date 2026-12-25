@@ -418,14 +418,16 @@ another instance. It is skipped if the simulated scan never locks the file first
 
 **Intent.** Two tests of the `Workbench` module failed, also in release 26.3.0. One showed
 a real error: each call of the Python function `isSpinning()` of the 3D viewer failed.
+Two tests of `TestAssemblyWorkbench` failed too, because a mocked object had no `Label`.
 
-**Implementation.** Two commits from `main`, without changes. Drop the patch when the base
-contains them.
+**Implementation.** Three commits from `main`. Drop the patch when the base contains them.
 - `80686ab746`: `isSpinning()` is a varargs method (`View3DViewerPy.cpp`, `.h`).
 - `e84c86b2d6`: the orientation test does not depend on the start orientation of the camera
   or on the animation setting (`src/Mod/Test/Workbench.py`).
+- `3bc8b7d2e0`, only the `Label` line in `AssemblyTests/TestCommandCreateView.py`. The commit
+  also splits `TestAssemblyWorkbench` into `TestAssemblyApp` and `TestAssemblyGui`.
 
-**Tests.** `bin/FreeCAD -t Workbench`.
+**Tests.** `bin/FreeCAD -t Workbench` and `bin/FreeCAD -t TestAssemblyWorkbench`.
 
 ---
 
@@ -439,8 +441,7 @@ group or an `App::Part` stays in the list as a container that cannot be inserted
 still checked, so a dependency loop stays impossible. A container without an entry is removed.
 A parent assembly stays hidden, as upstream intends.
 
-**Tests.** `bin/FreeCAD -t TestAssemblyWorkbench` (6 tests in `TestCommandInsertLink.py`). The 2
-errors in `TestCommandCreateView` are known (missing `Label` in the test).
+**Tests.** `bin/FreeCAD -t TestAssemblyWorkbench` (6 tests in `TestCommandInsertLink.py`).
 
 ---
 
