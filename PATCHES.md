@@ -20,6 +20,17 @@ Status: patches 1-5 and 7-13 are not merged upstream (2026-12-25). Patches 6 and
    of each patch (listed below). Push:
    `git push --force-with-lease fork my/freecad $(grep -v '^#' patches.txt)`.
 
+## Stable version
+
+`FreeCAD-stable` (branch `my/stable`, local only) is the version for daily use. It has its
+own source, pixi environment and build, so work in `FreeCAD-mine` does not change it.
+`~/Applications/FreeCAD Mine.app` and `./fc-crash run` start it.
+
+- Update it to the tested `my/freecad`: close FreeCAD, then run `./update-stable.sh`.
+- Go back to the previous version: `./update-stable.sh 'my/stable@{1}'`.
+
+Do not edit or build in `FreeCAD-stable` by hand.
+
 ## Crash workflow
 
 Crash folders go to `~/FreeCAD/crashes/<YYYYMMDD-HHMMSS>/` (outside git). Each has
@@ -28,7 +39,7 @@ Crash folders go to `~/FreeCAD/crashes/<YYYYMMDD-HHMMSS>/` (outside git). Each h
 but without a crash gets a folder too. The logs of a run without errors are deleted.
 Run all commands below from `~/FreeCAD/fork-tools` (`cd ~/FreeCAD/fork-tools`).
 
-1. `./fc-crash run` starts `build/relWithDebInfo/bin/FreeCAD` through pixi in `FreeCAD-mine`.
+1. `./fc-crash run` starts `build/relWithDebInfo/bin/FreeCAD` through pixi in `FreeCAD-stable`.
    After the exit (also after Ctrl+C) it files the crash and the log errors. After a crash it then asks
    "Start Claude to fix it? [y/N]".
 2. `./fc-crash collect` collects and files the newest `FreeCAD-*.ips` that is not collected

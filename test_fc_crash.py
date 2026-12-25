@@ -127,7 +127,7 @@ class FlowTest(unittest.TestCase):
         self.tmpdir = root / "tmp"
         for d in (self.reports, self.fcrash / "archive", self.tmpdir):
             d.mkdir(parents=True)
-        for name, value in {"MINE": root, "CRASHES": self.crashes, "COLLECTED": self.crashes / ".collected",
+        for name, value in {"MINE": root, "STABLE": root, "CRASHES": self.crashes, "COLLECTED": self.crashes / ".collected",
                             "REPORTS": self.reports, "FCRASH": self.fcrash, "IPS_WAIT_S": 1}.items():
             patcher = mock.patch.object(fc_crash, name, value)
             patcher.start()
@@ -521,6 +521,16 @@ class FixTest(unittest.TestCase):
                 mock.patch.object(fc_crash.subprocess, "run") as run:
             self.assertEqual(fc_crash.fix(d), 2)
         run.assert_not_called()
+
+    def test_runs_the_stable_build(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(fc_crash, "STABLE", Path(d)), \
+                mock.patch.object(fc_crash.subprocess, "run") as run, \
+                mock.patch.object(fc_crash.subprocess, "Popen", side_effect=KeyError) as popen:
+            run.return_value.stdout = "abc\n"
+            with self.assertRaises(KeyError):
+                fc_crash.cmd_run(None)
+        self.assertEqual(popen.call_args.kwargs["cwd"], Path(d))
+        self.assertEqual(run.call_args.args[0][:3], ["git", "-C", d])
 
     def test_starts_claude_in_mine(self):
         with tempfile.TemporaryDirectory() as d:

@@ -22,13 +22,15 @@ from pathlib import Path
 
 HOME = Path.home()
 TOOLS = Path(__file__).resolve().parent
+# Development happens in MINE, and the user works with STABLE (see update-stable.sh)
 MINE = HOME / "FreeCAD" / "FreeCAD-mine"
+STABLE = HOME / "FreeCAD" / "FreeCAD-stable"
 CRASHES = HOME / "FreeCAD" / "crashes"
 COLLECTED = CRASHES / ".collected"
 REPORTS = HOME / "Library" / "Logs" / "DiagnosticReports"
 FCRASH = HOME / "Library" / "Application Support" / "FreeCAD" / "v26-3" / "CrashReports"
 # `pixi run freecad` drops extra arguments, and --log-file is necessary
-FREECAD_CMD = ["pixi", "run", "build/relWithDebInfo/bin/FreeCAD"]
+FREECAD_CMD = ["pixi", "run", "-q", "build/relWithDebInfo/bin/FreeCAD"]
 IPS_WAIT_S = 30
 MAX_FRAMES = 25
 LOG_LINES = 100
@@ -104,7 +106,7 @@ def summarize(ips_name, ips_text, build_hash, patches, log_tail, crashed=True):
                     f"## Crashed thread (top {MAX_FRAMES} frames)", ""]
             frames = crashed_frames(body)
             out += ["```", *frames, "```", ""] if frames else ["No frames in the report.", ""]
-    out += ["## Build", "", f"FreeCAD-mine HEAD: `{build_hash}`", "", "Patches (patches.txt):", ""]
+    out += ["## Build", "", f"FreeCAD-stable HEAD: `{build_hash}`", "", "Patches (patches.txt):", ""]
     out += [f"- {p}" for p in patches] or ["- (none)"]
     out += ["", f"## Log (last {LOG_LINES} lines)", ""]
     if log_tail is None:
@@ -115,7 +117,7 @@ def summarize(ips_name, ips_text, build_hash, patches, log_tail, crashed=True):
 
 
 def git_head():
-    r = subprocess.run(["git", "-C", str(MINE), "rev-parse", "HEAD"], capture_output=True, text=True)
+    r = subprocess.run(["git", "-C", str(STABLE), "rev-parse", "HEAD"], capture_output=True, text=True)
     return r.stdout.strip() or "unknown"
 
 
@@ -397,7 +399,7 @@ def update_issue(issue, problem, build):
     number = str(issue["number"])
     if issue["state"] == "CLOSED":
         gh("issue", "reopen", number, "-R", REPO)
-    head = re.search(r"FreeCAD-mine HEAD: .*", build)
+    head = re.search(r"FreeCAD-(?:mine|stable) HEAD: .*", build)
     # Crashes with few symbols can share a signature, so show the frames of this one
     text = ["", "```", problem_text(problem), "```"] if problem["label"] == "crash-report" else []
     body = "\n".join([f"Seen again: {clean(problem['when'])}", *seen_count(problem), "",
@@ -483,7 +485,7 @@ def cmd_run(_args):
     # The log file has level prefixes, which the terminal output does not have
     freecad_log = log_dir / "freecad.log"
     with log_path.open("w") as log:
-        proc = subprocess.Popen([*FREECAD_CMD, "--log-file", str(freecad_log)], cwd=MINE,
+        proc = subprocess.Popen([*FREECAD_CMD, "--log-file", str(freecad_log)], cwd=STABLE,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
         try:
             for line in proc.stdout:
@@ -547,7 +549,8 @@ Read {folder}/summary.md first. The folder can also have report.ips (macOS crash
 run.log (terminal output) and freecad.log (log with `Err:` and `Critical:` prefixes).
 
 Find the cause and fix it. Follow the patch-stack rules:
-- Work in this repository (FreeCAD-mine). Do not touch FreeCAD-git.
+- Work in this repository (FreeCAD-mine). Do not touch FreeCAD-git or FreeCAD-stable. The crash happened in
+  FreeCAD-stable, at the commit in summary.md.
 - Create a new branch patch/<short-name> from refs/mine/base.
 - Write a failing test that reproduces the problem first. Run it and show that it fails. Then fix the bug and show that the test passes.
 - Add the branch to {tools}/patches.txt and add a section to {tools}/PATCHES.md (intent, implementation, how to recreate, tests).
