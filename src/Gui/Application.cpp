@@ -1771,7 +1771,9 @@ void Application::updateActive()
 
 void Application::updateActions(bool delay)
 {
-    getMainWindow()->updateActions(delay);
+    if (auto mainWindow = getMainWindow()) {
+        mainWindow->updateActions(delay);
+    }
 }
 
 void Application::tryClose(QCloseEvent* e)

@@ -1179,7 +1179,9 @@ void Document::slotChangedObject(const App::DocumentObject& Obj, const App::Prop
         setModified(true);
     }
 
-    getMainWindow()->updateActions(true);
+    if (auto mainWindow = getMainWindow()) {
+        mainWindow->updateActions(true);
+    }
 }
 
 void Document::slotRelabelObject(const App::DocumentObject& Obj)

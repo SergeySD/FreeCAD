@@ -53,3 +53,11 @@ class TestMDIView(unittest.TestCase):
             self.assertEqual(view.getTypeId(), "Gui::MDIViewPyWrap")
         finally:
             main_window.removeWindow(view)
+
+    def test_point_on_viewport_does_not_wrap_for_far_points(self):
+        view = FreeCADGui.ActiveDocument.ActiveView
+        view.setCameraOrientation((0, 0, 0, 1))
+
+        x_values = [view.getPointOnViewport(10.0**i, 0, 0)[0] for i in range(10)]
+
+        self.assertEqual(x_values, sorted(x_values))

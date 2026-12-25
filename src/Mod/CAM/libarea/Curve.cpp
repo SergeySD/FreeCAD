@@ -5,6 +5,7 @@
 
 #include "Curve.h"
 #include "Area.h"
+#include <algorithm>
 #include <stdexcept>
 
 namespace heeks
@@ -120,7 +121,7 @@ void CCurve::Discretize()
 
                 // what is the delta phi to get an accuracy of aber
                 double radius = sqrt(dx * dx + dy * dy);
-                dphi = 2 * acos((radius - CArea::m_accuracy) / radius);
+                dphi = 2 * acos(std::max(-1.0, (radius - CArea::m_accuracy) / radius));
 
                 // set the number of segments
                 if (phit > 0) {
