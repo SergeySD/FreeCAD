@@ -19,6 +19,21 @@ Status of all patches: not merged upstream (2026-12-25).
    of each patch (listed below). Push:
    `git push --force-with-lease fork my/freecad $(grep -v '^#' patches.txt)`.
 
+## Crash workflow
+
+Crash folders go to `~/FreeCAD/crashes/<YYYYMMDD-HHMMSS>/` (outside git). Each has
+`summary.md`, `report.ips`, the matching `.fcrash` if found, and `run.log` from `run`.
+Run all commands below from `~/FreeCAD/fork-tools` (`cd ~/FreeCAD/fork-tools`).
+
+1. `./fc-crash run` starts `pixi run freecad` in `FreeCAD-mine`. On a crash it
+   collects a folder, then asks "Start Claude to fix it? [y/N]".
+2. `./fc-crash collect` collects the newest `FreeCAD-*.ips` that is not collected yet,
+   for a crash outside `run`. Collected names are in `~/FreeCAD/crashes/.collected`.
+3. `./fc-crash fix <folder>` starts an interactive Claude session in `FreeCAD-mine`
+   with the folder and the patch-stack rules of this file as its first message.
+
+Tests: `python3 -I -m unittest discover -p 'test_*.py'`.
+
 ---
 
 ## 1. patch/gh-26144-macos-sleep

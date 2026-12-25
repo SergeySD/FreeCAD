@@ -1,0 +1,245 @@
+#!/usr/bin/env -S python3 -I
+"""Run the personal FreeCAD build, collect crash evidence, and start Claude to fix it.
+
+  fc-crash run            start FreeCAD; on a crash collect a folder, then offer Claude
+  fc-crash collect        collect the newest FreeCAD-*.ips that is not collected yet
+  fc-crash fix <folder>   start Claude in FreeCAD-mine with the crash folder as its task
+"""
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from collections import deque
+from datetime import datetime
+from pathlib import Path
+
+HOME = Path.home()
+TOOLS = Path(__file__).resolve().parent
+MINE = HOME / "FreeCAD" / "FreeCAD-mine"
+CRASHES = HOME / "FreeCAD" / "crashes"
+COLLECTED = CRASHES / ".collected"
+REPORTS = HOME / "Library" / "Logs" / "DiagnosticReports"
+FCRASH = HOME / "Library" / "Application Support" / "FreeCAD" / "v26-3" / "CrashReports"
+FREECAD_CMD = ["pixi", "run", "freecad"]
+IPS_WAIT_S = 30
+MAX_FRAMES = 25
+LOG_LINES = 100
+FCRASH_WINDOW_S = 120
+
+
+def parse_ips(text):
+    """Return (header_line, body dict or None, error or None)."""
+    header, _, rest = text.partition("\n")
+    try:
+        body = json.loads(rest)
+        if not isinstance(body, dict):
+            raise ValueError("report body is not a JSON object")
+        return header, body, None
+    except ValueError as e:
+        return header, None, f"{type(e).__name__}: {e}"
+
+
+def crashed_frames(body):
+    """Return the crashed thread frames as 'module  symbol  file:line' lines."""
+    images = body.get("usedImages") or []
+    threads = body.get("threads") or []
+    idx = body.get("faultingThread")
+    if not isinstance(idx, int) or not 0 <= idx < len(threads):
+        idx = next((i for i, t in enumerate(threads) if t.get("triggered")), None)
+    if idx is None:
+        return []
+    lines = []
+    for f in (threads[idx].get("frames") or [])[:MAX_FRAMES]:
+        i = f.get("imageIndex")
+        module = images[i].get("name") or "?" if isinstance(i, int) and 0 <= i < len(images) else "?"
+        symbol = f.get("symbol") or f"+{f.get('imageOffset', '?')}"
+        where = f"{f['sourceFile']}:{f.get('sourceLine', '?')}" if f.get("sourceFile") else ""
+        lines.append(f"{module}  {symbol}  {where}".rstrip())
+    return lines
+
+
+def summarize(ips_name, ips_text, build_hash, patches, log_tail):
+    out = ["# FreeCAD crash", ""]
+    if ips_text is None:
+        out += ["**The macOS crash report is missing.** No new `FreeCAD-*.ips` appeared.", ""]
+    else:
+        header, body, error = parse_ips(ips_text)
+        out += [f"Report: `{ips_name}`", ""]
+        if error:
+            out += ["**The report is not valid JSON.** " + error, "", "Raw header line:", "",
+                    "```", header, "```", ""]
+        else:
+            exc = body.get("exception") or {}
+            out += ["## Exception", "",
+                    f"{exc.get('type', '?')} {exc.get('signal', '?')}", "",
+                    f"Subtype: {exc.get('subtype', '-')}", "",
+                    f"PID: {body.get('pid', '?')}", "",
+                    f"## Crashed thread (top {MAX_FRAMES} frames)", ""]
+            frames = crashed_frames(body)
+            out += ["```", *frames, "```", ""] if frames else ["No frames in the report.", ""]
+    out += ["## Build", "", f"FreeCAD-mine HEAD: `{build_hash}`", "", "Patches (patches.txt):", ""]
+    out += [f"- {p}" for p in patches] or ["- (none)"]
+    out += ["", f"## Log (last {LOG_LINES} lines)", ""]
+    if log_tail is None:
+        out += ["No run.log.", ""]
+    else:
+        out += ["```", *log_tail, "```", ""] if log_tail else ["run.log is empty.", ""]
+    return "\n".join(out)
+
+
+def git_head():
+    r = subprocess.run(["git", "-C", str(MINE), "rev-parse", "HEAD"], capture_output=True, text=True)
+    return r.stdout.strip() or "unknown"
+
+
+def read_patches():
+    try:
+        lines = (TOOLS / "patches.txt").read_text().splitlines()
+    except OSError:
+        return []
+    return [l.strip() for l in lines if l.strip() and not l.strip().startswith("#")]
+
+
+def collected_names():
+    try:
+        return set(COLLECTED.read_text().split())
+    except OSError:
+        return set()
+
+
+def newest_ips(since=None):
+    done = collected_names()
+    found = [p for p in REPORTS.glob("FreeCAD-*.ips")
+             if p.name not in done and (since is None or p.stat().st_mtime >= since)]
+    return max(found, key=lambda p: p.stat().st_mtime, default=None)
+
+
+def find_fcrash(pid, ips_mtime):
+    # pids are reused, so only a file written near the report belongs to this crash
+    found = [p for d in (FCRASH, FCRASH / "archive") for p in d.glob(f"crash-*-{pid}.fcrash")
+             if abs(p.stat().st_mtime - ips_mtime) <= FCRASH_WINDOW_S]
+    return max(found, key=lambda p: p.stat().st_mtime, default=None)
+
+
+def collect(ips, log_path, build_hash):
+    """Create a crash folder from the report and log (each may be None). Return the folder."""
+    folder = CRASHES / datetime.now().strftime("%Y%m%d-%H%M%S")
+    folder.mkdir(parents=True)
+    ips_text = None
+    if ips:
+        shutil.copy2(ips, folder / "report.ips")
+        ips_text = ips.read_text(errors="replace")
+        _, body, _ = parse_ips(ips_text)
+        fcrash = find_fcrash(body.get("pid"), ips.stat().st_mtime) if body and body.get("pid") else None
+        if fcrash:
+            shutil.copy2(fcrash, folder / fcrash.name)
+        with COLLECTED.open("a") as f:
+            f.write(ips.name + "\n")
+    log_tail = None
+    if log_path:
+        shutil.move(str(log_path), folder / "run.log")
+        with (folder / "run.log").open(errors="replace") as f:
+            log_tail = [l.rstrip("\n") for l in deque(f, LOG_LINES)]
+    summary = summarize(ips.name if ips else None, ips_text, build_hash, read_patches(), log_tail)
+    (folder / "summary.md").write_text(summary)
+    print(f"Crash folder: {folder}")
+    return folder
+
+
+def cmd_run(_args):
+    build_hash = git_head()
+    start = time.time()
+    fd, log_name = tempfile.mkstemp(prefix="fc-run-", suffix=".log")
+    log_path = Path(log_name)
+    with os.fdopen(fd, "w") as log:
+        proc = subprocess.Popen(FREECAD_CMD, cwd=MINE, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True, errors="replace")
+        try:
+            for line in proc.stdout:
+                sys.stdout.write(line)
+                log.write(line)
+            code = proc.wait()
+        except KeyboardInterrupt:
+            proc.terminate()
+            proc.wait()
+            proc.stdout.close()
+            print(f"\nInterrupted. Log: {log_path}")
+            return 130
+    if code == 0:
+        log_path.unlink()
+        return 0
+    if 0 < code < 128:
+        print(f"FreeCAD exited with code {code}, not a signal. Log: {log_path}")
+        return code
+    print(f"FreeCAD crashed (exit code {code}). Waiting up to {IPS_WAIT_S} s for the macOS report...")
+    ips = None
+    try:
+        for _ in range(IPS_WAIT_S):
+            # mtime has 1 s granularity on some files, so allow 1 s before the start
+            ips = newest_ips(since=start - 1)
+            if ips:
+                break
+            time.sleep(1)
+    except KeyboardInterrupt:
+        print("\nStopped waiting.")
+    folder = collect(ips, log_path, build_hash)
+    if not ips:
+        print(f"No new FreeCAD-*.ips report appeared within {IPS_WAIT_S} s.", file=sys.stderr)
+        return 1
+    try:
+        answer = input("Start Claude to fix it? [y/N] ")
+    except (KeyboardInterrupt, EOFError):
+        answer = ""
+    return fix(folder) if answer.strip().lower() == "y" else 1
+
+
+def cmd_collect(_args):
+    ips = newest_ips()
+    if not ips:
+        print("No new crash report.")
+        return 1
+    collect(ips, None, git_head() + " (at collect time, not at crash time)")
+    return 0
+
+
+PROMPT = """FreeCAD crashed. The crash folder is {folder}
+Read {folder}/summary.md first. The folder also has report.ips (macOS report), maybe run.log and a .fcrash file.
+
+Find the cause and fix it. Follow the patch-stack rules:
+- Work in this repository (FreeCAD-mine). Do not touch FreeCAD-git.
+- Create a new branch patch/<short-name> from refs/mine/base.
+- Write a failing test that reproduces the crash first. Run it and show that it fails. Then fix the bug and show that the test passes.
+- Add the branch to {tools}/patches.txt and add a section to {tools}/PATCHES.md (intent, implementation, how to recreate, tests).
+- Show me the commit message and wait for my approval before you commit.
+- Never push. Never post anything to GitHub. Do not upload crash data anywhere.
+Ask me before each step that changes files."""
+
+
+def fix(folder):
+    folder = Path(folder).expanduser().resolve()
+    if not (folder / "summary.md").is_file():
+        print(f"Not a crash folder (no summary.md): {folder}", file=sys.stderr)
+        return 2
+    claude = shutil.which("claude") or str(HOME / ".local" / "bin" / "claude")
+    return subprocess.run([claude, PROMPT.format(folder=folder, tools=TOOLS)], cwd=MINE).returncode
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("run").set_defaults(func=cmd_run)
+    sub.add_parser("collect").set_defaults(func=cmd_collect)
+    f = sub.add_parser("fix")
+    f.add_argument("folder")
+    f.set_defaults(func=lambda a: fix(a.folder))
+    args = p.parse_args(argv)
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
