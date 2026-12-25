@@ -240,10 +240,13 @@ class TaskAssemblyInsertLink(QtCore.QObject):
                     if obj == self.assembly:
                         continue  # Skip current assembly
 
-                    # A group is only a container in the list, so its other objects stay usable.
-                    if obj in self.assembly.InListRecursive and not obj.isDerivedFrom(
-                        "App::DocumentObjectGroup"
-                    ):
+                    isGroup = obj.isDerivedFrom("App::DocumentObjectGroup")
+                    isParent = obj in self.assembly.InListRecursive
+                    isPart = obj.isDerivedFrom("App::Part") and not obj.isDerivedFrom(
+                        "Assembly::AssemblyObject"
+                    )
+                    # A parent group or Part is only a container, so its other objects stay usable.
+                    if isParent and not (isGroup or isPart):
                         continue  # Prevent dependency loop.
                         # For instance if asm1/asm2 with asm2 active, we don't want to have asm1 in the list
 
@@ -277,7 +280,7 @@ class TaskAssemblyInsertLink(QtCore.QObject):
                             0, obj.ViewObject.Icon if hasattr(obj, "ViewObject") else QtGui.QIcon()
                         )  # Use object's icon if available
 
-                        if not obj.isDerivedFrom("App::DocumentObjectGroup"):
+                        if not (isGroup or isParent):
                             objItem.setData(0, QtCore.Qt.UserRole, obj)
 
                         if obj.isDerivedFrom("App::Part") or obj.isDerivedFrom(
@@ -285,10 +288,7 @@ class TaskAssemblyInsertLink(QtCore.QObject):
                         ):
                             process_objects(obj.ViewObject.claimChildren(), objItem)
 
-                        if (
-                            obj.isDerivedFrom("App::DocumentObjectGroup")
-                            and objItem.childCount() == 0
-                        ):
+                        if (isGroup or isParent) and objItem.childCount() == 0:
                             item.removeChild(objItem)
 
             guiDoc = Gui.getDocument(doc.Name)
