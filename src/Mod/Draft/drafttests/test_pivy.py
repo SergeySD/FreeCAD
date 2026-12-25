@@ -59,5 +59,23 @@ class DraftPivy(test_base.DraftTestCaseDoc):
         _msg("  Adding cube to the active view scene")
         self.assertTrue(cube, "Pivy is not working properly.")
 
+    def test_rectangle_tracker_has_only_its_own_points(self):
+        """The initial points must not include memory past the given list."""
+        from draftguitools import gui_trackers
+
+        tracker = gui_trackers.rectangleTracker()
+        self.addCleanup(tracker.finalize)
+        self.assertEqual(tracker.coords.point.getNum(), 5)
+
+    def test_polygon_tracker_points_are_all_defined(self):
+        """The points reserved for more sides must be zero, not random memory."""
+        from draftguitools import gui_trackers
+
+        tracker = gui_trackers.polygonTracker(sides=8)
+        self.addCleanup(tracker.finalize)
+        points = [p.getValue() for p in tracker.coords.point.getValues()]
+        self.assertGreater(len(points), 8)
+        self.assertEqual(set(points[4:]), {(0.0, 0.0, 0.0)})
+
 
 ## @}
