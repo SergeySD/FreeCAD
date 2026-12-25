@@ -653,13 +653,23 @@ void TaskAttacher::onSelectionChanged(const Gui::SelectionChanges& msg)
     }
 }
 
+bool TaskAttacher::canUseAsReference(App::DocumentObject* reference)
+{
+    if (ViewProvider->getObject()->testIfLinkDAGCompatible(reference)) {
+        return true;
+    }
+    ui->message->setText(tr("%1 depends on the object to attach and cannot be a reference")
+                             .arg(QString::fromUtf8(reference->Label.getValue())));
+    ui->message->setStyleSheet(QStringLiteral("QLabel{color: red;}"));
+    return false;
+}
+
 void TaskAttacher::addToReference(const std::vector<SubAndObjName>& pairs)
 {
     if (iActiveRef < 0) {
         return;
     }
 
-    // Note: The validity checking has already been done in ReferenceSelection.cpp
     App::DocumentObject* obj = ViewProvider->getObject();
     Part::AttachExtension* pcAttach = obj->getExtensionByType<Part::AttachExtension>();
 
@@ -670,7 +680,7 @@ void TaskAttacher::addToReference(const std::vector<SubAndObjName>& pairs)
         App::DocumentObject* selObj = obj->getDocument()->getObject(pair.objName.c_str());
         std::string subname = pair.subName;
         findCorrectObjAndSubInThisContext(selObj, subname);
-        if (!selObj) {
+        if (!selObj || !canUseAsReference(selObj)) {
             return;
         }
 
@@ -950,7 +960,7 @@ void TaskAttacher::onRefName(const QString& text, unsigned idx)
     }
     // Check whether this is the name of an App::Plane or Part::Datum feature
     App::DocumentObject* obj = ViewProvider->getObject()->getDocument()->getObject(parts[0].toUtf8());
-    if (!obj) {
+    if (!obj || !canUseAsReference(obj)) {
         return;
     }
 
