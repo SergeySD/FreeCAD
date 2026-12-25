@@ -98,6 +98,7 @@ FreeCAD.__unit_test__ += [
     "GuiDocument",
     "TestGroupVisibilityRestoreGui",
     "TestGraphicsViewWrapping",
+    "TestApplicationQuit",
     "TestMDIView",
     "TestRubberbandSelection",
     "TestSelectionVisual",
