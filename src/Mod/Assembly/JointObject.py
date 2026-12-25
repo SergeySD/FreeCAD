@@ -821,7 +821,7 @@ class Joint:
             solveIfAllowed(self.getAssembly(joint))
 
     def execute(self, joint):
-        errStr = joint.Label + ": " + QT_TRANSLATE_NOOP("Assembly", "Broken link in: ")
+        errStr = QT_TRANSLATE_NOOP("Assembly", "Broken link in: ")
         if (
             hasattr(joint, "Reference1")
             and joint.Reference1 is not None

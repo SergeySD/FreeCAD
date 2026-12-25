@@ -89,6 +89,14 @@ class AssemblyTestBase(unittest.TestCase):
 
 
 class TestCore(AssemblyTestBase):
+    def test_broken_joint_reference_message_has_no_label(self):
+        """The document adds the label of the object to each recompute error."""
+        for name in ("Reference1", "Reference2"):
+            joint = type("FakeJoint", (), {"Label": "Fixed061", name: [None, ["?Edge1", ""]]})()
+            with self.assertRaises(Exception) as error:
+                JointObject.Joint.execute(None, joint)
+            self.assertEqual(str(error.exception), f"Broken link in: {name}")
+
     def test_component_count_for_link_array(self):
         source = self.doc.addObject("Part::Box", "ArraySource")
         array = self.assembly.newObject("App::Link", "Array")
