@@ -4,7 +4,7 @@ This file records why each patch exists and how it was made, so a patch can be
 recreated by hand if a rebase becomes too hard. The patches are applied in the
 order of `patches.txt` on top of `origin/releases/FreeCAD-26-3`.
 
-Status: patches 1-5 and 7-11 are not merged upstream (2026-12-25). Patch 6 holds fixes from
+Status: patches 1-5 and 7-12 are not merged upstream (2026-12-25). Patch 6 holds fixes from
 upstream `main`.
 
 ## Update workflow
@@ -336,6 +336,30 @@ GUI test runs (`caughtException`, set by patch 10) and hidden starts do not ask.
 
 **Tests.** `bin/FreeCAD -t TestQuitUnsaved` (Cancel, then Save, and a test run that leaves
 a modified document). Apply patch 10 first.
+
+---
+
+## 12. patch/undefined-behavior
+
+**Intent.** Remove the undefined behavior that UBSan reported in the FreeCAD code
+(2026-12-25). Two reports had a visible effect: far points wrapped to a wrong screen
+position, and the Part progress bar jumped between 0 and 100.
+
+**Implementation.** Two commits.
+- Backport of `4fe2b64cc0` from `main` (`ProgressIndicator::Show`). Drop it when the base
+  contains it.
+- `View3DInventorViewer::getPointOnViewport` limits the pixels to the range of `short`.
+  `CircularPatternExtension` limits the count before the conversion to `int`.
+  `AreaClipper.cpp` and `Curve.cpp` (libarea) keep the `acos()` argument at -1 or more.
+  `eDXFGroupCode_t` has the underlying type `int`. `ViewProviderDocumentObject::update`,
+  `Gui::Document::slotChangedObject`, `Gui::Application::updateActions` and
+  `DlgAddProperty::recordMacroAdd` check for null.
+
+**Not fixed.** Coin (`SoCallbackList.cpp:156`, `SoNonIndexedShape.cpp:170`) is a submodule
+and needs its own fork. `tests/.../OcctFaultHandler.cpp:50` crashes on purpose.
+
+**Tests.** `bin/FreeCAD -t TestMDIView` (far points). For the other places, run the
+sanitizer build and look for `runtime error` in the output.
 
 ---
 

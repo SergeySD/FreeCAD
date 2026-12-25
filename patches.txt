@@ -10,3 +10,4 @@ patch/draft-tracker-points
 patch/camera-missing
 patch/macos-quit-cleanup
 patch/macos-quit-unsaved
+patch/undefined-behavior
