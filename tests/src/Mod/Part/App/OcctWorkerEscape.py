@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 
@@ -85,6 +86,20 @@ class TestWorkerEscape(unittest.TestCase):
                     button.click()
                 else:
                     dialog.reject()
+
+        # Warm workers can finish a whole batch before the first 100 ms
+        # progress update. Make one feature span that interval in this test.
+        class SlowFirstFeature:
+            delayed = False
+
+            def slotRecomputedObject(self, obj):
+                if not self.delayed and obj == features[0]:
+                    self.delayed = True
+                    time.sleep(0.15)
+
+        observer = SlowFirstFeature()
+        App.addDocumentObserver(observer)
+        self.addCleanup(App.removeDocumentObserver, observer)
 
         # Dispatch the key from the first progress update that pumps Qt events.
         key = QtCore.QTimer()

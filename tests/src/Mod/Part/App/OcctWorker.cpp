@@ -389,6 +389,139 @@ TEST_F(Worker, offsetSolidAndOpenFace)
     EXPECT_EQ(client.exchange(input).metadata.at("status"), "INVALID_REQUEST");
 }
 
+TEST_F(Worker, persistentReusesThenRetires)
+{
+    Session session;
+    auto worker = client;
+    worker.session = &session;
+    pid_t first = 0;
+    for (unsigned i = 1; i <= maxRequests; ++i) {
+        auto result = worker.fillet(box, edges(box, {1}), 1);
+        ASSERT_TRUE(BRepCheck_Analyzer(result.shape).IsValid());
+        if (i == 1) {
+            first = static_cast<pid_t>(session.pid());
+            ASSERT_GT(first, 0);
+        }
+        EXPECT_EQ(session.pid(), i == maxRequests ? 0 : first);
+    }
+    EXPECT_TRUE(OcctWorker::Test::waitForExit(first));
+    worker.fillet(box, edges(box, {1}), 1);
+    const auto next = static_cast<pid_t>(session.pid());
+    ASSERT_GT(next, 0);
+    EXPECT_NE(first, next);
+    expectFailure(Failure::Model, [&] { worker.fillet(box, edges(box, {1}), 100); });
+    EXPECT_EQ(session.pid(), 0);
+    EXPECT_TRUE(OcctWorker::Test::waitForExit(next));
+    EXPECT_TRUE(BRepCheck_Analyzer(worker.fillet(box, edges(box, {1}), 1).shape).IsValid());
+}
+
+TEST_F(Worker, persistentFailureDiscardsWarmProcess)
+{
+    Session session;
+    auto worker = fixture;
+    worker.session = &session;
+    worker.timeoutMs = 1000;
+    auto input = sample();
+    const std::pair<const char*, Failure> cases[] = {
+        {"crash", Failure::Crash},
+        {"late-crash", Failure::Crash},
+        {"hang", Failure::Timeout},
+        {"wrong-id", Failure::Invalid},
+        {"trailing", Failure::Invalid},
+    };
+    for (const auto& [mode, expected] : cases) {
+        SCOPED_TRACE(mode);
+        input.metadata["test"] = "warm";
+        ++input.id;
+        worker.exchange(input);
+        const auto pid = static_cast<pid_t>(session.pid());
+        ASSERT_GT(pid, 0);
+        input.metadata["test"] = mode;
+        ++input.id;
+        expectFailure(expected, [&] { worker.exchange(input); });
+        EXPECT_EQ(session.pid(), 0);
+        EXPECT_TRUE(OcctWorker::Test::waitForExit(pid));
+    }
+}
+
+TEST_F(Worker, persistentCrashThenFreshProcess)
+{
+    Session session;
+    auto worker = fixture;
+    worker.session = &session;
+    auto input = sample();
+    input.metadata["test"] = "warm";
+    worker.exchange(input);
+    const auto pid = static_cast<pid_t>(session.pid());
+    ASSERT_GT(pid, 0);
+    input.metadata["test"] = "late-crash";
+    ++input.id;
+    expectFailure(Failure::Crash, [&] { worker.exchange(input); });
+    EXPECT_TRUE(OcctWorker::Test::waitForExit(pid));
+    worker.executable = client.executable;
+    auto result = worker.fillet(box, edges(box, {1}), 1);
+    ASSERT_TRUE(BRepCheck_Analyzer(result.shape).IsValid());
+    ASSERT_GT(session.pid(), 0);
+    EXPECT_NE(session.pid(), pid);
+}
+
+TEST_F(Worker, persistentCommitMarker)
+{
+    const auto input = sample();
+    const auto bytes = encode(execute(input), Kind::Reply);
+    ReplyReader reader(input.id, true);
+    reader.append(bytes);
+    EXPECT_FALSE(reader.reusable());
+    expectFailure(Failure::Invalid, [&] { reader.finish(); });
+    reader.append("R");
+    ASSERT_TRUE(reader.reusable());
+    EXPECT_FALSE(decode(reader.finish(), input).shape.IsNull());
+
+    ReplyReader retiring(input.id, true);
+    retiring.append(bytes + "D");
+    EXPECT_FALSE(retiring.reusable());
+    expectFailure(Failure::Invalid, [&] { retiring.append("R"); });
+    ReplyReader single(input.id);
+    expectFailure(Failure::Invalid, [&] { single.append(bytes + "R"); });
+}
+
+TEST_F(Worker, persistentCancelDuringSecondRequest)
+{
+    Session session;
+    std::atomic_bool cancel {false};
+    Client worker {fixture.executable, 5000, &cancel};
+    worker.session = &session;
+    auto input = sample();
+    input.metadata["test"] = "warm";
+    worker.exchange(input);
+    const auto pid = static_cast<pid_t>(session.pid());
+    ASSERT_GT(pid, 0);
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const auto ready = dir.filePath(QStringLiteral("ready")).toStdString();
+    ++input.id;
+    input.metadata["test"] = "hang";
+    input.metadata["ready"] = ready;
+    pid_t active = 0;
+    std::jthread trigger([&] {
+        for (int i = 0; i < 500; ++i) {
+            if (std::ifstream(ready) >> active && active > 0) {
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        cancel.store(true);
+    });
+    expectFailure(Failure::Cancelled, [&] { worker.exchange(input); });
+    trigger.join();
+    EXPECT_EQ(active, pid);
+    EXPECT_EQ(session.pid(), 0);
+    EXPECT_TRUE(OcctWorker::Test::waitForExit(pid));
+    cancel.store(false);
+    worker.executable = client.executable;
+    EXPECT_TRUE(BRepCheck_Analyzer(worker.fillet(box, edges(box, {1}), 1).shape).IsValid());
+}
+
 TEST_F(Worker, crashThenFreshProcess)
 {
     simulate("crash", Failure::Crash);

@@ -97,21 +97,33 @@ if(TARGET FreeCADOcctWorker)
                 "$<TARGET_FILE:FreeCADOcctWorker>" "$<TARGET_FILE:OcctWorkerWatchdogFixture>"
                 "$<TARGET_FILE:OcctWorkerFaultFixture>")
     set_tests_properties(OcctWorkerWatchdog PROPERTIES TIMEOUT 80 LABELS "Slow")
+    add_test(NAME OcctWorkerIdle
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/OcctWorkerWatchdog.py"
+                --idle "$<TARGET_FILE:FreeCADOcctWorker>" "$<TARGET_FILE:OcctWorkerFaultFixture>")
+    set_tests_properties(OcctWorkerIdle PROPERTIES TIMEOUT 55 LABELS "Slow")
     if(BUILD_PART_DESIGN)
         add_library(OcctWorkerCancel MODULE OcctWorkerCancel.cpp)
         target_link_libraries(OcctWorkerCancel PRIVATE FreeCADBase Python3::Python)
         set_target_properties(OcctWorkerCancel PROPERTIES PREFIX "")
         add_dependencies(OcctWorker_tests_run OcctWorkerCancel)
-        add_test(NAME OcctWorkerIntegration
-            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/OcctWorkerIntegration.py"
-                    "$<TARGET_FILE:FreeCADMainCmd>" "$<TARGET_FILE:OcctWorkerFaultFixture>"
-                    "$<TARGET_FILE:OcctWorkerCancel>")
-        set_tests_properties(OcctWorkerIntegration PROPERTIES TIMEOUT 120)
-        if(BUILD_GUI)
-            add_test(NAME OcctWorkerEscape
-                COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/OcctWorkerEscape.py"
-                        "$<TARGET_FILE:FreeCADMain>")
-            set_tests_properties(OcctWorkerEscape PROPERTIES TIMEOUT 90)
-        endif()
+        foreach(policy IN ITEMS 0 1)
+            set(suffix "")
+            if(policy)
+                set(suffix Persistent)
+            endif()
+            add_test(NAME OcctWorkerIntegration${suffix}
+                COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/OcctWorkerIntegration.py"
+                        "$<TARGET_FILE:FreeCADMainCmd>" "$<TARGET_FILE:OcctWorkerFaultFixture>"
+                        "$<TARGET_FILE:OcctWorkerCancel>")
+            set_tests_properties(OcctWorkerIntegration${suffix} PROPERTIES TIMEOUT 120
+                ENVIRONMENT "FREECAD_OCCT_WORKER_PERSISTENT=${policy}")
+            if(BUILD_GUI)
+                add_test(NAME OcctWorkerEscape${suffix}
+                    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/OcctWorkerEscape.py"
+                            "$<TARGET_FILE:FreeCADMain>")
+                set_tests_properties(OcctWorkerEscape${suffix} PROPERTIES TIMEOUT 90
+                    ENVIRONMENT "FREECAD_OCCT_WORKER_PERSISTENT=${policy}")
+            endif()
+        endforeach()
     endif()
 endif()

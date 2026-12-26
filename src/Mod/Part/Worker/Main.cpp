@@ -4,13 +4,48 @@
 #include <cerrno>
 #include <csignal>
 #include <iostream>
+#include <sys/resource.h>
 #include <unistd.h>
 
-int main()
+namespace
+{
+bool belowMemoryLimit()
+{
+    // A high-water mark for recycling between calls, not an allocation limit.
+    rusage usage {};
+    if (getrusage(RUSAGE_SELF, &usage) != 0) {
+        return false;
+    }
+#ifdef __APPLE__
+    return usage.ru_maxrss < 256L * 1024 * 1024;
+#else
+    return usage.ru_maxrss < 256L * 1024;
+#endif
+}
+
+bool sendBytes(int output, std::string_view remaining)
+{
+    while (!remaining.empty()) {
+        const auto n = write(output, remaining.data(), remaining.size());
+        if (n < 0 && errno == EINTR) {
+            continue;
+        }
+        if (n <= 0) {
+            return false;
+        }
+        remaining.remove_prefix(n);
+    }
+    return true;
+}
+}
+
+int main(int argc, char** argv)
 {
     using namespace OcctWorker;
-    // Independent upper bound if the parent disappears during a kernel call.
-    // An embedding application can ignore or block SIGALRM before exec.
+    const bool persistent = argc == 2 && std::string_view(argv[1]) == "--persistent";
+    if (argc != 1 && !persistent) {
+        return 1;
+    }
     sigset_t signals;
     sigemptyset(&signals);
     sigaddset(&signals, SIGALRM);
@@ -20,33 +55,48 @@ int main()
     }
     alarm(60);
 
-    // Reserve the original pipe for frames. Libraries may write diagnostics
-    // through either std::cout or printf, including on a successful operation.
+    // Keep library diagnostics out of the reply stream.
     const int output = dup(STDOUT_FILENO);
     if (output < 0 || dup2(STDERR_FILENO, STDOUT_FILENO) < 0) {
         return 1;
     }
-    std::uint64_t id = 0;
     try {
-        std::string bytes;
-        try {
-            bytes = encode(execute(read(std::cin, Kind::Request, id)), Kind::Reply);
-        }
-        catch (const Error& error) {
-            bytes = encode(failure(id, error.code), Kind::Reply);
-        }
-        std::string_view remaining(bytes);
-        while (!remaining.empty()) {
-            const auto n = write(output, remaining.data(), remaining.size());
-            if (n < 0 && errno == EINTR) {
-                continue;
+        for (unsigned count = 1; ; ++count) {
+            if (count > 1) {
+                if (std::cin.peek() == std::char_traits<char>::eof()) {
+                    return std::cin.bad() ? 1 : 0;
+                }
+                alarm(60);  // Independent watchdog for each computation.
             }
-            if (n <= 0) {
+            std::uint64_t id = 0;
+            bool success = false;
+            {
+                std::string bytes;
+                try {
+                    auto reply = execute(read(std::cin, Kind::Request, id, persistent));
+                    bytes = encode(reply, Kind::Reply);
+                    success = reply.metadata.at("status") == "OK";
+                }
+                catch (const Error& error) {
+                    bytes = encode(failure(id, error.code), Kind::Reply);
+                }
+                if (!sendBytes(output, bytes)) {
+                    return 1;
+                }
+            }
+            if (!persistent) {
+                return 0;
+            }
+            // Commit only after request-local objects have been destroyed.
+            const bool reuse = success && count < maxRequests && belowMemoryLimit();
+            if (!sendBytes(output, reuse ? "R" : "D")) {
                 return 1;
             }
-            remaining.remove_prefix(n);
+            if (!reuse) {
+                return 0;
+            }
+            alarm(35);  // Client expires its idle slot earlier.
         }
-        return 0;
     }
     catch (...) {
         return 1;

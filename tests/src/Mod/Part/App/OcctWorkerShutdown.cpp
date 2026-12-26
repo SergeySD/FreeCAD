@@ -119,6 +119,11 @@ int main(int argc, char** argv)
     if (!dir.isValid()) {
         return 3;
     }
+    Session idle;
+    auto warm = client;
+    warm.session = &idle;
+    warm.exchange({2, {{"test", "warm"}}, {}});
+    const auto idlePid = static_cast<pid_t>(idle.pid());
     bool exitCleanup = false;
     QObject::connect(&app, &QCoreApplication::aboutToQuit, [&] {
         exitCleanup = checkCleanup(client.executable);
@@ -149,6 +154,7 @@ int main(int argc, char** argv)
     app.exec();
     computation.join();
     return stopped && exitCleanup && delay.isValid() && delay.elapsed() < 1500
+            && idle.pid() == 0 && OcctWorker::Test::waitForExit(idlePid)
             && OcctWorker::Test::waitForExit(pid)
         ? 0 : 4;
 }

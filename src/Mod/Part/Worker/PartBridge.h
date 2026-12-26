@@ -17,10 +17,13 @@ enum class Operation { Fillet, Chamfer, Boolean, Offset };
 // One policy for both Part and PartDesign, fixed when Part is loaded.
 PartExport bool enabled(Operation operation);
 
+PartExport Session* applicationSession();
+
 inline Client applicationClient()
 {
     const QDir home(QString::fromStdString(App::Application::getHomePath()));
     Client client {home.filePath(QStringLiteral("bin/FreeCADOcctWorker"))};
+    client.session = applicationSession();
     client.cancelRequested = [] { return Base::Sequencer().wasCanceled(); };
     return client;
 }

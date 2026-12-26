@@ -25,7 +25,13 @@ int main(int argc, char** argv)
     // sends a request larger than a pipe, so sequential I/O would deadlock.
     std::cerr << std::string(256 * 1024, 'd') << std::flush;
     std::uint64_t id = 0;
-    auto input = read(std::cin, Kind::Request, id);
+    const bool persistent = argc == 2 && std::string_view(argv[1]) == "--persistent";
+    auto input = read(std::cin, Kind::Request, id, persistent);
+    if (persistent && input.metadata.value("test", "") == "warm") {
+        Frame ready {id, {{"status", "OK"}}, {}};
+        std::cout << encode(ready, Kind::Reply) << 'R' << std::flush;
+        input = read(std::cin, Kind::Request, id, true);
+    }
     // The document test substitutes this executable for a single normal request.
     // Crash only after the entire frame has reached the child.
     if (!input.metadata.contains("test")) {
