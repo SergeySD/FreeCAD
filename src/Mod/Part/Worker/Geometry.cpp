@@ -27,6 +27,7 @@
 #include <TopoDS.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
 #include <TopTools_ListOfShape.hxx>
+#include <TopTools_MapOfShape.hxx>
 
 namespace OcctWorker
 {
@@ -95,6 +96,11 @@ struct Table
     TopTools_IndexedMapOfShape items;
 
     explicit Table(const TopoDS_Shape& root)
+    {
+        append(root);
+    }
+
+    void append(const TopoDS_Shape& root)
     {
         for (auto type : {TopAbs_VERTEX, TopAbs_EDGE, TopAbs_FACE}) {
             TopExp::MapShapes(root, type, items);
@@ -219,15 +225,24 @@ void verifyGeometry(const Frame& input, const Table& returned)
     }
 }
 
-Json operandRefs(BinTools_ShapeSet& set, const TopoDS_Shape& group)
+Json operandRefs(BinTools_ShapeSet& set, const TopoDS_Shape& group, MetadataBudget& budget)
 {
-    MetadataBudget budget;
     budget.charge(9ULL * group.NbChildren());
     Json refs = Json::array();
     for (TopoDS_Iterator it(group); it.More(); it.Next()) {
         refs.push_back(reference(set, it.Value()));
     }
     return refs;
+}
+
+// Validate in place instead of constructing a second array of operand references.
+void verifyOperands(BinTools_ShapeSet& set, const TopoDS_Shape& group, const Json& refs)
+{
+    require(refs.is_array() && refs.size() == std::size_t(group.NbChildren()));
+    std::size_t i = 0;
+    for (TopoDS_Iterator it(group); it.More(); it.Next()) {
+        require(refs[i++] == reference(set, it.Value()));
+    }
 }
 
 template<class Maker>
@@ -249,7 +264,7 @@ Frame finish(const Frame& input, const TopoDS_Shape& base, const Table& sources,
         reply["base"] = reference(shared, base);
         reply["sources"] = sources.encode(shared, budget);
         if (input.metadata.contains("operands")) {
-            reply["operands"] = operandRefs(shared, base);
+            reply["operands"] = operandRefs(shared, base, budget);
         }
         reply["result"] = reference(shared, result);
         reply["outputs"] = outputs.encode(shared, budget);
@@ -286,7 +301,7 @@ class BooleanBuilder final: public BRepAlgoAPI_BooleanOperation
     TopTools_IndexedMapOfShape removed;
     bool compoundCut = false;
 
-    void collect(const Table& sources)
+    void collect(const TopTools_ListOfShape& originalTools)
     {
         // Fuse precedes each cut. Sibling cuts are independent and their
         // images must be unioned, never composed with one another.
@@ -295,8 +310,14 @@ class BooleanBuilder final: public BRepAlgoAPI_BooleanOperation
             branch.Merge(fused);
         }
         branch.Merge(History());
-        for (int i = 1; i <= sources.items.Extent(); ++i) {
-            const auto& source = sources.items(i);
+        // Visit only this leaf and the original tools. After a fuse, myTools
+        // contains intermediate shapes that have no IDs in the request.
+        Table inputs(myArguments.First());
+        for (const auto& tool : originalTools) {
+            inputs.append(tool);
+        }
+        for (int i = 1; i <= inputs.items.Extent(); ++i) {
+            const auto& source = inputs.items(i);
             for (const auto& image : branch.Modified(source)) {
                 if (!combined.Modified(source).Contains(image)) {
                     combined.AddModified(source, image);
@@ -342,7 +363,7 @@ public:
                            : BRepAlgoAPI_BooleanOperation::IsDeleted(source);
     }
 
-    void perform(const Table& sources)
+    void perform(const TopTools_ListOfShape& originalTools)
     {
         if (myOperation != BOPAlgo_CUT) {
             Build();
@@ -376,7 +397,7 @@ public:
                 appendTools(myShape);
             }
             require(!myTools.IsEmpty());
-            perform(sources);
+            perform(originalTools);
             myTools = tools;
         }
         else if (original.First().ShapeType() == TopAbs_COMPOUND) {
@@ -387,7 +408,7 @@ public:
             for (TopoDS_Iterator it(original.First()); it.More(); it.Next()) {
                 myArguments.Clear();
                 myArguments.Append(it.Value());
-                perform(sources);
+                perform(originalTools);
                 if (!IsDone()) {
                     return;
                 }
@@ -400,7 +421,7 @@ public:
             Build();
             if (compoundCut && IsDone()) {
                 try {
-                    collect(sources);
+                    collect(originalTools);
                 }
                 catch (const Standard_Failure&) {
                     throw Error(Failure::History, "OCCT history extraction failed");
@@ -452,7 +473,7 @@ Frame construct(const Frame& input, const TopoDS_Shape& base, const Table& sourc
         if (fuzzy > 0) {
             maker.SetFuzzyValue(fuzzy);
         }
-        maker.perform(sources);
+        maker.perform(tools);
         if (!maker.IsDone()) {
             return failure(input.id, Failure::Model);
         }
@@ -519,7 +540,7 @@ Frame build(const Frame& input)
     sources.verify(set, data.at("sources"));
     const auto& op = data.at("operation");
     if (op == "cut" || op == "common" || op == "fuse") {
-        require(data.at("operands") == operandRefs(set, base));
+        verifyOperands(set, base, data.at("operands"));
     }
     try {
         return construct(input, base, sources);
@@ -539,7 +560,7 @@ Frame encodeSource(std::uint64_t id, const TopoDS_Shape& base, Json data,
     MetadataBudget budget;
     data["sources"] = sources.encode(set, budget);
     if (data.contains("operands")) {
-        data["operands"] = operandRefs(set, base);
+        data["operands"] = operandRefs(set, base, budget);
     }
     auto select = [&](const Shapes& shapes, TopAbs_ShapeEnum kind) {
         Json refs = Json::array();
@@ -571,10 +592,17 @@ Frame booleanRequest(std::uint64_t id, const Shapes& operands, BooleanOp op, dou
     for (const auto& shape : operands) {
         require(!shape.IsNull());
         // Adding a child freezes its shared TShape. Preserve the caller's flag.
-        auto child = shape;
-        const bool wasFree = child.Free();
-        builder.Add(group, child);
-        child.Free(wasFree);
+        struct RestoreFree
+        {
+            TopoDS_Shape child;
+            bool wasFree;
+            ~RestoreFree()
+            {
+                child.Free(wasFree);
+            }
+        };
+        RestoreFree guard {shape, shape.Free()};
+        builder.Add(group, guard.child);
     }
     const char* name = op == BooleanOp::Cut ? "cut" : op == BooleanOp::Fuse ? "fuse" : "common";
     return encodeSource(id, group, {{"operation", name}, {"fuzzyMm", fuzzy}, {"operands", nullptr}});
@@ -661,7 +689,7 @@ try {
     if (input.metadata.contains("operands")) {
         // Operand order determines both the cut argument and the FreeCAD tags.
         require(data.at("operands") == input.metadata.at("operands"));
-        require(data.at("operands") == operandRefs(set, result.source));
+        verifyOperands(set, result.source, data.at("operands"));
     }
     Table sources(result.source);
     verifyGeometry(input, sources);
@@ -686,10 +714,25 @@ try {
                 require(image.ShapeType() == TopAbs_EDGE);
             }
         }
+        auto modified = outputs.targets(row.at("modified"));
+        auto generated = outputs.targets(row.at("generated"));
+        if (input.metadata.contains("operands") && !modified.empty()) {
+            // BRepTools_History allows generation from a removed source, but
+            // modification excludes removal and the two image sets are disjoint.
+            require(!row.at("deleted").get<bool>());
+            TopTools_MapOfShape modifiedSet;
+            for (const auto& image : modified) {
+                require(image.ShapeType() == source.ShapeType());
+                modifiedSet.Add(image);
+            }
+            for (const auto& image : generated) {
+                require(!modifiedSet.Contains(image));
+            }
+        }
         result.history.push_back({
             source,
-            outputs.targets(row.at("modified")),
-            outputs.targets(row.at("generated")),
+            std::move(modified),
+            std::move(generated),
             row.at("unchanged").get<bool>(),
             row.at("deleted").get<bool>(),
             std::move(images)
