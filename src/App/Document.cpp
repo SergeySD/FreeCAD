@@ -2957,6 +2957,12 @@ int Document::recompute(const std::vector<DocumentObject*>& objs,
                 // ask the object if it should be recomputed
                 bool doRecompute = false;
                 if (obj->mustRecompute()) {
+                    // next() can dispatch Escape while updating the progress bar.
+                    // Resolve the pending prompt before the next feature observes
+                    // the flag and mistakes a cancellation for a modelling error.
+                    if (seq && seq->wasCanceled()) {
+                        Base::Sequencer().checkAbort();
+                    }
                     doRecompute = true;
                     ++objectCount;
                     int res = _recomputeFeature(obj);

@@ -169,7 +169,7 @@ App::DocumentObjectExecReturn* Fillet::execute()
         shape = getSolid(shape);
         if (isolated) {
             if (Base::Sequencer().wasCanceled()) {
-                throw Base::RuntimeError("User aborted");
+                throw Base::AbortException("User aborted");
             }
             positionByBaseFeature();
         }
@@ -178,6 +178,9 @@ App::DocumentObjectExecReturn* Fillet::execute()
             rawShape = candidate;
         }
         return App::DocumentObject::StdReturn;
+    }
+    catch (const Base::AbortException&) {
+        throw;
     }
     catch (Base::Exception& e) {
         return new App::DocumentObjectExecReturn(e.what());

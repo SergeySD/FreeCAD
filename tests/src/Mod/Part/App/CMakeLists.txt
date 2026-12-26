@@ -87,5 +87,11 @@ if(TARGET FreeCADOcctWorker)
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/OcctWorkerIntegration.py"
                     "$<TARGET_FILE:FreeCADMainCmd>")
         set_tests_properties(OcctWorkerIntegration PROPERTIES TIMEOUT 120)
+        if(BUILD_GUI)
+            add_test(NAME OcctWorkerEscape
+                COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/OcctWorkerEscape.py"
+                        "$<TARGET_FILE:FreeCADMain>")
+            set_tests_properties(OcctWorkerEscape PROPERTIES TIMEOUT 90)
+        endif()
     endif()
 endif()
