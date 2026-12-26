@@ -21,7 +21,9 @@
 # *                                                                         *
 # ***************************************************************************
 
+import tempfile
 import unittest
+from pathlib import Path
 
 import FreeCAD
 import Part
@@ -153,7 +155,66 @@ class TestChamfer(unittest.TestCase):
             self.assertEqual(chamfer.Placement, box.Placement)
         self.assertEqual(chamfer.Shape.ElementMap, names)
 
+    def testUnknownChamferTypeAfterReopen(self):
+        body = self.Doc.addObject("PartDesign::Body", "Body")
+        box = body.newObject("PartDesign::AdditiveBox", "Box")
+        box.Length = box.Width = box.Height = 10
+        self.Doc.recompute()
+        feature = body.newObject("PartDesign::Chamfer", "Chamfer")
+        feature.Base = (box, ["Edge1"])
+        feature.Size, feature.Size2 = 1, 2
+        feature.ChamferType = 1
+        self.Doc.recompute()
+        self.assertTrue(feature.isValid())
+        # A custom enumeration can arrive in an FCStd even though the task
+        # panel offers only the three built-in options.
+        feature.ChamferType = list(feature.getEnumerationsOfProperty("ChamferType")) + ["Other"]
+        feature.ChamferType = 3
+        feature.Size2 = 3
+        with tempfile.TemporaryDirectory() as folder:
+            path = str(Path(folder) / "custom.FCStd")
+            self.Doc.saveAs(path)
+            FreeCAD.closeDocument(self.Doc.Name)
+            self.Doc = FreeCAD.openDocument(path)
+            feature = self.Doc.Chamfer
+            self.assertEqual(feature.ChamferType, "Other")
+            previous = feature.Shape
+            feature.touch()
+            self.Doc.recompute()
+            self.assertFalse(feature.isValid())
+            self.assertIn("Unsupported chamfer type", feature.getStatusString())
+            self.assertTrue(feature.Shape.isSame(previous))
+            feature.ChamferType = 1
+            self.Doc.recompute()
+            self.assertTrue(feature.isValid())
+            self.assertAlmostEqual(feature.Shape.Volume, 985)
+            feature.ChamferType = 2
+            feature.Angle = 45
+            self.Doc.recompute()
+            self.assertTrue(feature.isValid())
+            self.assertAlmostEqual(feature.Shape.Volume, 995)
+
+    def testUseAllEdgesReportsGeometryErrors(self):
+        wire = Part.makeLine(FreeCAD.Vector(20, 0, 0), FreeCAD.Vector(30, 0, 0))
+        pair = Part.makeCompound([Part.makeBox(10, 10, 10), wire])
+        for shape, message in ((Part.makeSphere(10), "chamfer edge is degenerated"),
+                               (pair, "chamfer edge has no adjacent face")):
+            base = self.Doc.addObject("Part::Feature", "Base")
+            base.Shape = shape
+            body = self.Doc.addObject("PartDesign::Body", "Body")
+            body.AllowCompound = True
+            body.BaseFeature = base
+            self.Doc.recompute()
+            feature = body.newObject("PartDesign::Chamfer", "Chamfer")
+            feature.Base = (body.Group[0], ["Edge1"])
+            feature.UseAllEdges = True
+            for flip in (False, True):
+                feature.FlipDirection = flip
+                self.Doc.recompute()
+                self.assertFalse(feature.isValid())
+                self.assertIn(message, feature.getStatusString())
+
     def tearDown(self):
         # closing doc
-        FreeCAD.closeDocument("PartDesignTestChamfer")
+        FreeCAD.closeDocument(self.Doc.Name)
         # print ("omit closing document for debugging")

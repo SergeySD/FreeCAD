@@ -291,6 +291,9 @@ class TestFillet(unittest.TestCase):
             self.assertEqual(marker.Length.Value, 42)
             self.assertFalse(other.FileName)
 
+            failed = pathlib.Path(folder) / "failed.FCStd"
+            self.Doc.saveCopy(str(failed))
+
             # Refine must not turn the last good cached shape into a success.
             fillet.Refine = not fillet.Refine
             self.Doc.recompute()
@@ -304,6 +307,18 @@ class TestFillet(unittest.TestCase):
             self.Doc.redo()
             self.Doc.recompute()
             self.assertFalse(fillet.isValid())
+
+            # Reopen the failed state, not just a copy repaired in memory.
+            self._reopen(failed)
+            fillet = self.Doc.Fillet
+            self.assertEqual(fillet.Radius.Value, 35)
+            self.assertFalse(fillet.isValid())
+            self.assertAlmostEqual(fillet.Shape.Volume, initial.Volume)
+            self.assertEqual(fillet.Placement, placement)
+            fillet.Refine = not fillet.Refine
+            self.Doc.recompute()
+            self.assertFalse(fillet.isValid())
+            self.assertAlmostEqual(fillet.Shape.Volume, initial.Volume)
 
             fillet.Radius = 1.0
             self.Doc.recompute()

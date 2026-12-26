@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 #include "IsolatedFillet.h"
 
+#include <BRep_Tool.hxx>
+#include <TopoDS.hxx>
 #include <Base/Console.h>
 #include <Base/Exception.h>
 #include <Base/Tools.h>
@@ -35,7 +37,7 @@ Part::TopoShape isolatedDressUp(
         Part::TopoShape result;
         const auto op = chamfer ? Part::OpCodes::Chamfer : Part::OpCodes::Fillet;
         result.makeShapeWithElementMap(reply.shape, history, {source}, op);
-        Base::Console().log("OCCT worker: {} completed\n", chamfer ? "chamfer" : "fillet");
+        Base::Console().log("OCCT worker: {} reply received\n", chamfer ? "chamfer" : "fillet");
         return result;
     }
     catch (const OcctWorker::Error& error) {
@@ -83,6 +85,9 @@ Part::TopoShape isolatedChamfer(
     OcctWorker::Chamfer params {{}, size, byAngle ? Base::toRadians(second) : second, byAngle};
     for (const auto& edge : edges) {
         // Match TopoShape::makeElementChamfer before crossing the process boundary.
+        if (BRep_Tool::Degenerated(TopoDS::Edge(edge.getShape()))) {
+            throw Base::CADKernelError("chamfer edge is degenerated");
+        }
         if (flip) {
             const auto faces = source.findAncestorsShapes(edge.getShape(), TopAbs_FACE);
             if (faces.empty()) {
@@ -92,6 +97,9 @@ Part::TopoShape isolatedChamfer(
         }
         else {
             params.faces.push_back(source.findAncestorShape(edge.getShape(), TopAbs_FACE));
+        }
+        if (params.faces.back().IsNull()) {
+            throw Base::CADKernelError("chamfer edge has no adjacent face");
         }
     }
     return isolatedDressUp(source, edges, size, &params);

@@ -36,6 +36,7 @@
 #include <Standard_Version.hxx>
 
 
+#include <Base/Console.h>
 #include <Base/Exception.h>
 #include <Base/Reader.h>
 #include <Base/Sequencer.h>
@@ -233,6 +234,7 @@ App::DocumentObjectExecReturn* Chamfer::execute()
         Shape.setValue(shape);
         if (isolated) {
             rawShape = candidate;
+            Base::Console().log("OCCT worker: chamfer completed\n");
         }
         return App::DocumentObject::StdReturn;
     }
@@ -360,6 +362,10 @@ static App::DocumentObjectExecReturn* validateParameters(
                 );
             }
             break;
+        default:
+            return new App::DocumentObjectExecReturn(
+                QT_TRANSLATE_NOOP("Exception", "Unsupported chamfer type")
+            );
     }
 
     return App::DocumentObject::StdReturn;
