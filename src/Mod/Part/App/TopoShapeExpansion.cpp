@@ -133,8 +133,23 @@ namespace OcctWorker
 {
 namespace
 {
-const auto mode = qgetenv("FREECAD_OCCT_WORKER");
-const bool persistent = qgetenv("FREECAD_OCCT_WORKER_PERSISTENT") == "1";
+// FreeCAD Mine on macOS defaults to all supported operations and reuse.
+// An explicit override (including "off" or "0") always wins.
+QByteArray workerSetting(const char* name, const char* macDefault)
+{
+    auto value = qgetenv(name);
+#ifdef Q_OS_MACOS
+    if (value.isNull()) {
+        return macDefault;
+    }
+#else
+    Q_UNUSED(macDefault);
+#endif
+    return value;
+}
+
+const auto mode = workerSetting("FREECAD_OCCT_WORKER", "all");
+const bool persistent = workerSetting("FREECAD_OCCT_WORKER_PERSISTENT", "1") == "1";
 }
 
 Session* applicationSession()

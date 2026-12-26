@@ -4,6 +4,7 @@ import json
 import math
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -401,7 +402,10 @@ def run(command, fixture, cancel):
             target = command.parent.parent / name
             if target.exists():
                 (root / name).symlink_to(target, target_is_directory=True)
-        for case in ("off", "all", "missing", "crash"):
+        cases = ["off", "all", "missing", "crash"]
+        if sys.platform == "darwin":
+            cases.insert(1, "default")
+        for case in cases:
             home = root / case
             home.mkdir()
             log = home / "test.log"
@@ -412,12 +416,26 @@ def run(command, fixture, cancel):
                        FCOW_REAL_HELPER=str(command.with_name("FreeCADOcctWorker")),
                        FCOW_FAULT_FIXTURE=str(fixture))
             exe = isolated if case in ("missing", "crash") else command
+            if case == "default":
+                env.pop("FREECAD_OCCT_WORKER")
+                env.pop("FREECAD_OCCT_WORKER_PERSISTENT", None)
+                exe = isolated
+                helper = isolated.with_name("FreeCADOcctWorker")
+                launches = home / "launches"
+                helper.write_text("#!/bin/sh\n"
+                                  f'echo "$$" >> {shlex.quote(str(launches))}\n'
+                                  f'exec {shlex.quote(env["FCOW_REAL_HELPER"])} "$@"\n')
+                helper.chmod(0o700)
             proc = subprocess.run([exe, "--log-file", log, Path(__file__).resolve()],
                                   cwd=home, env=env, text=True, stdout=subprocess.PIPE,
                                   stderr=subprocess.STDOUT, timeout=35)
             if proc.returncode or "WORKER_TEST_OK " + case not in proc.stdout:
                 raise RuntimeError(case + "\n" + proc.stdout[-1800:])
             text = log.read_text(errors="replace")
+            if case == "default":
+                helper.unlink()
+                # All four operations and both saved documents share one worker.
+                assert len(launches.read_text().splitlines()) == 1
             if case == "crash":
                 if "OCCT worker exited abnormally" not in text:
                     raise RuntimeError("Missing worker crash diagnostic")
@@ -429,7 +447,7 @@ def run(command, fixture, cancel):
                     if replies <= published:
                         raise RuntimeError(f"Rejected {op} replies counted as successful")
             for op in ("fillet", "chamfer", "boolean", "offset"):
-                if ("OCCT worker: " + op + " completed" in text) != (case == "all"):
+                if ("OCCT worker: " + op + " completed" in text) != (case in ("all", "default")):
                     raise RuntimeError(f"Unexpected routing for {case} {op}")
 
 
