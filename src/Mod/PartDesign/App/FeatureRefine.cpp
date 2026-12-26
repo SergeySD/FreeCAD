@@ -70,7 +70,7 @@ FeatureRefine::FeatureRefine()
     this->Refine.setValue(hGrp->GetBool("RefineModel", true));
 }
 
-bool FeatureRefine::onlyHaveRefined()
+bool FeatureRefine::canReuseRawShape()
 {
     if (!Refine.isTouched()) {
         return false;
@@ -86,6 +86,14 @@ bool FeatureRefine::onlyHaveRefined()
             && prop->isTouched()) {
             return false;
         }
+    }
+    return true;
+}
+
+bool FeatureRefine::onlyHaveRefined()
+{
+    if (!canReuseRawShape()) {
+        return false;
     }
     TopoShape result = refineShapeIfActive(rawShape);
     Shape.setValue(result);
