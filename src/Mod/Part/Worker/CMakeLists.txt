@@ -9,7 +9,7 @@ if(TARGET nlohmann_json::nlohmann_json)
     target_link_libraries(OcctWorkerProtocol PUBLIC nlohmann_json::nlohmann_json)
 endif()
 # Reconfigure when either end of the wire contract changes.
-set(worker_sources Protocol.cpp Protocol.h Geometry.cpp Geometry.h Client.cpp Client.h Main.cpp PartBridge.h)
+set(worker_sources Protocol.cpp Protocol.h Geometry.cpp Geometry.h Client.cpp Client.h Main.cpp PartBridge.h ProcessCleanup.h)
 set(worker_hashes "")
 foreach(source IN LISTS worker_sources)
     set(path "${CMAKE_CURRENT_SOURCE_DIR}/${source}")

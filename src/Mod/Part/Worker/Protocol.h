@@ -61,6 +61,24 @@ struct Frame
     std::string geometry;
 };
 
+// Incremental reply decoder. Accept the header before retaining any payload.
+class ReplyReader
+{
+public:
+    explicit ReplyReader(std::uint64_t id): expectedId(id) {}
+    void append(std::string_view chunk);
+    Frame finish();
+
+private:
+    std::uint64_t expectedId;
+    std::string header;
+    std::string metadata;
+    Json decoded;
+    std::string geometry;
+    std::size_t metadataSize = 0;
+    std::size_t geometrySize = 0;
+};
+
 void require(bool condition);
 std::string encode(const Frame& frame, Kind kind);
 std::size_t frameSize(std::string_view header, Kind kind);

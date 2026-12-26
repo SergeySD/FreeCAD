@@ -1,17 +1,51 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 #include "Client.h"
+#include "ProcessCleanup.h"
 
 #include <algorithm>
-#include <sstream>
+#include <exception>
+#include <memory>
+#include <QCoreApplication>
 #include <QDeadlineTimer>
 #include <QFileInfo>
 #include <QProcess>
 
 namespace OcctWorker
 {
+namespace
+{
+bool quitting()
+{
+    auto* app = QCoreApplication::instance();
+    if (!app) {
+        return false;
+    }
+    // A rejected close request must not cancel a computation. Only act on
+    // confirmed application exit. The exchange may run on another thread.
+    static std::atomic_bool stopping {false};
+    static const auto connection = QObject::connect(
+        app, &QCoreApplication::aboutToQuit, app, [] { stopping.store(true); },
+        Qt::DirectConnection);
+    return stopping.load() || QCoreApplication::closingDown();
+}
+
+void stopProcess(std::unique_ptr<QProcess> process)
+{
+    if (process->state() == QProcess::NotRunning) {
+        return;
+    }
+    process->kill();
+    if (process->waitForFinished(100) || process->state() == QProcess::NotRunning) {
+        return;
+    }
+
+    detail::reapAsync(std::move(process));
+}
+}  // namespace
+
 void Client::checkCancellation() const
 {
-    if ((cancelled && cancelled->load()) || (cancelRequested && cancelRequested())) {
+    if (quitting() || (cancelled && cancelled->load()) || (cancelRequested && cancelRequested())) {
         throw Error(Failure::Cancelled, "OCCT computation cancelled");
     }
 }
@@ -20,82 +54,78 @@ Frame Client::exchange(const Frame& input) const
 {
     require(QFileInfo(executable).isAbsolute() && timeoutMs > 0);
     QDeadlineTimer deadline(timeoutMs, Qt::PreciseTimer);
-    std::string bytes;
-    std::size_t expected = 0;
-    bool overflow = false;
-    QProcess process;
+    auto process = std::make_unique<QProcess>();
     QProcessEnvironment environment;
     environment.insert(QStringLiteral("LC_ALL"), QStringLiteral("C"));
-    process.setProcessEnvironment(environment);
+    process->setProcessEnvironment(environment);
 
+    ReplyReader reader(input.id);
+    std::exception_ptr readError;
     auto drain = [&] {
-        // Discard diagnostic text. A worker may print private model details.
-        process.readAllStandardError();
-        const auto chunk = process.readAllStandardOutput();
-        if (overflow) {
-            return;
+        // Never propagate an exception through a Qt signal.
+        try {
+            process->readAllStandardError();
+            const auto chunk = process->readAllStandardOutput();
+            if (!readError && !chunk.isEmpty()) {
+                reader.append({chunk.constData(), std::size_t(chunk.size())});
+            }
         }
-        const auto limit = expected ? expected : headerSize + maxMetadata + maxGeometry;
-        if (std::size_t(chunk.size()) > limit - bytes.size()) {
-            overflow = true;
-            process.kill();
-            return;
+        catch (...) {
+            readError = std::current_exception();
+            process->kill();
         }
-        bytes.append(chunk.constData(), chunk.size());
     };
-    QObject::connect(&process, &QProcess::readyReadStandardOutput, drain);
-    QObject::connect(&process, &QProcess::readyReadStandardError, drain);
-
     auto check = [&] {
         checkCancellation();
+        if (readError) {
+            std::rethrow_exception(readError);
+        }
         if (deadline.hasExpired()) {
             throw Error(Failure::Timeout, "OCCT computation timed out");
         }
     };
+    auto interval = [&] { return int(std::min<qint64>(25, deadline.remainingTime())); };
 
-    check();
-    const auto packet = encode(input, Kind::Request);
-    check();
-    process.start(executable, QStringList {});
     try {
-        if (!process.waitForStarted(int(deadline.remainingTime()))) {
+        // Disconnect both callbacks before transferring ownership on failure.
+        QObject listener;
+        QObject::connect(process.get(), &QProcess::readyReadStandardOutput, &listener, drain);
+        QObject::connect(process.get(), &QProcess::readyReadStandardError, &listener, drain);
+        {
             check();
-            throw Error(Failure::Launch, "Cannot start OCCT worker");
-        }
-        if (process.write(packet.data(), packet.size()) != qint64(packet.size())) {
-            throw Error(Failure::Crash, "Cannot write to OCCT worker");
-        }
-        process.closeWriteChannel();
-        // QProcess pumps both pipes during blocking waits. Do not run a nested
-        // GUI event loop while the document is recomputing.
-        while (process.state() != QProcess::NotRunning) {
+            const auto packet = encode(input, Kind::Request);
             check();
-            process.waitForFinished(int(std::min<qint64>(25, deadline.remainingTime())));
-            drain();
-            if (!expected && bytes.size() >= headerSize) {
-                expected = frameSize(bytes, Kind::Reply);
-                require(bytes.size() <= expected);
+            process->start(executable, QStringList {});
+            while (!process->waitForStarted(interval())) {
+                check();
+                if (process->state() != QProcess::Starting) {
+                    throw Error(Failure::Launch, "Cannot start OCCT worker");
+                }
             }
+            check();
+            if (process->write(packet.data(), packet.size()) != qint64(packet.size())) {
+                throw Error(Failure::Crash, "Cannot write to OCCT worker");
+            }
+            process->closeWriteChannel();
+        }
+        // QProcess pumps both pipes without a nested GUI event loop.
+        while (process->state() != QProcess::NotRunning) {
+            check();
+            process->waitForFinished(interval());
+            drain();
         }
         drain();
         check();
-        require(!overflow);
-        if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0) {
+        if (process->exitStatus() != QProcess::NormalExit || process->exitCode() != 0) {
             throw Error(Failure::Crash, "OCCT worker exited abnormally");
         }
     }
     catch (...) {
-        if (process.state() != QProcess::NotRunning) {
-            process.kill();
-            process.waitForFinished(-1);
-        }
+        stopProcess(std::move(process));
         throw;
     }
 
-    std::istringstream stream(std::move(bytes));
-    std::uint64_t id = 0;
-    auto reply = read(stream, Kind::Reply, id);
-    require(id == input.id);
+    auto reply = reader.finish();
     check();
     return reply;
 }
@@ -107,6 +137,7 @@ std::atomic<std::uint64_t> nextId {1};
 
 Result Client::booleanOperation(const Shapes& operands, BooleanOp op, double fuzzy) const
 {
+    checkCancellation();
     const auto input = booleanRequest(nextId.fetch_add(1), operands, op, fuzzy);
     auto result = decode(exchange(input), input);
     checkCancellation();
@@ -115,6 +146,7 @@ Result Client::booleanOperation(const Shapes& operands, BooleanOp op, double fuz
 
 Result Client::offset(const TopoDS_Shape& source, const Offset& params) const
 {
+    checkCancellation();
     const auto input = offsetRequest(nextId.fetch_add(1), source, params);
     auto result = decode(exchange(input), input);
     checkCancellation();
@@ -123,6 +155,7 @@ Result Client::offset(const TopoDS_Shape& source, const Offset& params) const
 
 Result Client::chamfer(const TopoDS_Shape& base, const Shapes& edges, const Chamfer& params) const
 {
+    checkCancellation();
     const auto input = chamferRequest(nextId.fetch_add(1), base, edges, params);
     auto result = decode(exchange(input), input);
     checkCancellation();
@@ -131,6 +164,7 @@ Result Client::chamfer(const TopoDS_Shape& base, const Shapes& edges, const Cham
 
 Result Client::fillet(const TopoDS_Shape& base, const Shapes& edges, double radius) const
 {
+    checkCancellation();
     auto input = request(nextId.fetch_add(1), base, edges, radius);
     auto result = decode(exchange(input), input);
     checkCancellation();

@@ -82,6 +82,16 @@ if(TARGET FreeCADOcctWorker)
         BREP_PATH="${CMAKE_BINARY_DIR}/tests/brepfiles/oversized-fillet-25134.brep")
     add_dependencies(OcctWorker_tests_run FreeCADOcctWorker OcctWorkerFaultFixture)
     add_test(NAME OcctWorker COMMAND OcctWorker_tests_run)
+    add_executable(OcctWorkerShutdown OcctWorkerShutdown.cpp)
+    target_include_directories(OcctWorkerShutdown PRIVATE ${CMAKE_SOURCE_DIR}/src/Mod/Part/Worker)
+    target_link_libraries(OcctWorkerShutdown PRIVATE OcctWorkerClient)
+    add_dependencies(OcctWorkerShutdown OcctWorkerFaultFixture)
+    add_test(NAME OcctWorkerExit COMMAND OcctWorkerShutdown "$<TARGET_FILE:OcctWorkerFaultFixture>")
+    set_tests_properties(OcctWorkerExit PROPERTIES TIMEOUT 15)
+    add_test(NAME OcctWorkerWatchdog
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/OcctWorkerWatchdog.py"
+                "$<TARGET_FILE:FreeCADOcctWorker>")
+    set_tests_properties(OcctWorkerWatchdog PROPERTIES TIMEOUT 80 LABELS "Slow")
     if(BUILD_PART_DESIGN)
         add_test(NAME OcctWorkerIntegration
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/OcctWorkerIntegration.py"
