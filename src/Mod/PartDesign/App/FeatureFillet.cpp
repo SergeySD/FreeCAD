@@ -40,6 +40,9 @@
 #include <Mod/Part/App/TopoShape.h>
 
 #include "FeatureFillet.h"
+#ifdef FC_USE_OCCT_WORKER
+# include "IsolatedFillet.h"
+#endif
 
 
 using namespace PartDesign;
@@ -81,6 +84,17 @@ App::DocumentObjectExecReturn* Fillet::execute()
     }
 
 
+#ifdef FC_USE_OCCT_WORKER
+    const bool isolated = isolatedFilletEnabled();
+#else
+    constexpr bool isolated = false;
+#endif
+    if (isolated) {
+        // A subsequent Refine toggle must never reuse geometry from before
+        // a failed recompute. Keep the last published Shape for undo/display.
+        rawShape = TopoShape();
+    }
+
     Part::TopoShape baseShape;
     try {
         baseShape = getBaseTopoShape();
@@ -106,12 +120,21 @@ App::DocumentObjectExecReturn* Fillet::execute()
         );
     }
 
-    this->positionByBaseFeature();
+    if (!isolated) {
+        positionByBaseFeature();
+    }
 
     try {
-        TopoShape shape(0);  //,getDocument()->getStringHasher());
-
-        shape.makeElementFillet(baseShape, edges, Radius.getValue(), Radius.getValue());
+        TopoShape shape(0);
+#ifdef FC_USE_OCCT_WORKER
+        if (isolated) {
+            shape = isolatedFillet(baseShape, edges, radius);
+        }
+        else
+#endif
+        {
+            shape.makeElementFillet(baseShape, edges, radius, radius);
+        }
         if (shape.isNull()) {
             return new App::DocumentObjectExecReturn(
                 QT_TRANSLATE_NOOP("Exception", "Resulting shape is null")
@@ -130,9 +153,11 @@ App::DocumentObjectExecReturn* Fillet::execute()
             );
         }
 
-        // store shape before refinement
-        this->rawShape = shape;
-        shape = refineShapeIfActive(shape);
+        const TopoShape candidate = shape;
+        if (!isolated) {
+            rawShape = candidate;
+        }
+        shape = refineShapeIfActive(candidate);
         if (!isSingleSolidRuleSatisfied(shape.getShape())) {
             return new App::DocumentObjectExecReturn(QT_TRANSLATE_NOOP(
                 "Exception",
@@ -141,7 +166,13 @@ App::DocumentObjectExecReturn* Fillet::execute()
         }
 
         shape = getSolid(shape);
-        this->Shape.setValue(shape);
+        if (isolated) {
+            positionByBaseFeature();
+        }
+        Shape.setValue(shape);
+        if (isolated) {
+            rawShape = candidate;
+        }
         return App::DocumentObject::StdReturn;
     }
     catch (Base::Exception& e) {

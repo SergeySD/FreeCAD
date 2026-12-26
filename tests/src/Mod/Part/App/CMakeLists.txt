@@ -34,6 +34,7 @@ add_executable(Part_tests_run
         TopoShape.cpp
         TopoShapeCache.cpp
         TopoShapeExpansion.cpp
+        TopoShapeFilletRoundTrip.cpp
         TopoShapeMakeElementRefine.cpp
         TopoShapeMakeShapeWithElementMap.cpp
         TopoShapeMapper.cpp
@@ -56,3 +57,29 @@ fc_target_copy_resource(PartTestData
         ${CMAKE_CURRENT_SOURCE_DIR}
         ${CMAKE_BINARY_DIR}/tests
         ${PartTestData_Files})
+
+configure_file(
+    ${CMAKE_SOURCE_DIR}/src/Mod/PartDesign/PartDesignTests/Fixtures/oversized-fillet-25134.brep
+    ${CMAKE_BINARY_DIR}/tests/brepfiles/oversized-fillet-25134.brep
+    COPYONLY
+)
+
+if(TARGET FreeCADOcctWorker)
+    target_link_libraries(Part_tests_run OcctWorkerClient)
+    target_compile_definitions(Part_tests_run PRIVATE
+        FCOW_TEST_PROGRAM="$<TARGET_FILE:FreeCADOcctWorker>")
+    add_dependencies(Part_tests_run FreeCADOcctWorker)
+
+    add_executable(OcctWorkerFaultFixture OcctWorkerFaultFixture.cpp)
+    target_include_directories(OcctWorkerFaultFixture PRIVATE ${CMAKE_SOURCE_DIR}/src/Mod/Part/Worker)
+    target_link_libraries(OcctWorkerFaultFixture PRIVATE OcctWorkerProtocol)
+    add_executable(OcctWorker_tests_run OcctWorker.cpp)
+    target_include_directories(OcctWorker_tests_run PRIVATE ${CMAKE_SOURCE_DIR}/src/Mod/Part/Worker)
+    target_link_libraries(OcctWorker_tests_run PRIVATE OcctWorkerClient GTest::gtest_main)
+    target_compile_definitions(OcctWorker_tests_run PRIVATE
+        WORKER_PATH="$<TARGET_FILE:FreeCADOcctWorker>"
+        FIXTURE_PATH="$<TARGET_FILE:OcctWorkerFaultFixture>"
+        BREP_PATH="${CMAKE_BINARY_DIR}/tests/brepfiles/oversized-fillet-25134.brep")
+    add_dependencies(OcctWorker_tests_run FreeCADOcctWorker OcctWorkerFaultFixture)
+    add_test(NAME OcctWorker COMMAND OcctWorker_tests_run)
+endif()

@@ -158,6 +158,14 @@ target_include_directories(
 target_link_directories(PartDesign PUBLIC ${OCC_LIBRARY_DIR})
 target_link_libraries(PartDesign ${PartDesign_LIBS})
 
+if(TARGET OcctWorkerClient)
+    target_sources(PartDesign PRIVATE IsolatedFillet.cpp IsolatedFillet.h)
+    target_include_directories(PartDesign PRIVATE ${CMAKE_SOURCE_DIR}/src/Mod/Part/Worker)
+    target_link_libraries(PartDesign OcctWorkerClient)
+    target_compile_definitions(PartDesign PRIVATE FC_USE_OCCT_WORKER)
+    add_dependencies(PartDesign FreeCADOcctWorker)
+endif()
+
 if (MSVC)
     target_compile_options(PartDesign PRIVATE /wd4275)
 endif()

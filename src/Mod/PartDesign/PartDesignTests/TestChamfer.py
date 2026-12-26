@@ -21,6 +21,7 @@
 # *                                                                         *
 # ***************************************************************************
 
+import os
 import unittest
 
 import FreeCAD
@@ -98,6 +99,49 @@ class TestChamfer(unittest.TestCase):
         self.assertTrue(chamfer.isValid())
         self.assertAlmostEqual(body.Shape.BoundBox.XMax, 12)
         self.assertGreater(body.Shape.Volume, original_volume)
+
+    def testChamferDirectionsAndRecovery(self):
+        body = self.Doc.addObject("PartDesign::Body", "Body")
+        box = body.newObject("PartDesign::AdditiveBox", "Box")
+        box.Length, box.Width, box.Height = 10, 15, 20
+        box.Placement = FreeCAD.Placement(
+            FreeCAD.Vector(1, 2, 3), FreeCAD.Rotation(FreeCAD.Vector(0, 0, 1), 30)
+        )
+        self.Doc.recompute()
+        chamfer = body.newObject("PartDesign::Chamfer", "Chamfer")
+        chamfer.Base = (box, ["Edge1"])
+        chamfer.Size = 1
+        chamfer.Size2 = 2
+        chamfer.Angle = 30
+        # For the two asymmetric cases volume alone cannot detect a flipped face.
+        for mode, volume, centers in (
+            (0, 2990, (1.581659188, 1.581659188)),
+            (1, 2980, (1.581264223, 1.584320208)),
+            (2, 2994.226497308, (1.581245627, 1.580874542)),
+        ):
+            chamfer.ChamferType = mode
+            for flip, expectedX in enumerate(centers):
+                chamfer.FlipDirection = bool(flip)
+                self.Doc.recompute()
+                self.assertTrue(chamfer.isValid(), chamfer.getStatusString())
+                self.assertAlmostEqual(chamfer.Shape.Volume, volume, places=5)
+                self.assertAlmostEqual(chamfer.Shape.Solids[0].CenterOfMass.x, expectedX, places=6)
+
+        names = chamfer.Shape.ElementMap
+        chamfer.Size = 100
+        self.Doc.recompute()
+        self.assertFalse(chamfer.isValid())
+        if os.environ.get("FREECAD_OCCT_WORKER") in ("chamfer", "dressup", "all"):
+            self.assertIn("Chamfer construction failed", chamfer.getStatusString())
+            self.assertEqual(chamfer.Shape.ElementMap, names)
+            chamfer.Refine = not chamfer.Refine
+            self.Doc.recompute()
+            self.assertFalse(chamfer.isValid())
+            chamfer.Refine = not chamfer.Refine
+        chamfer.Size = 1
+        self.Doc.recompute()
+        self.assertTrue(chamfer.isValid())
+        self.assertEqual(chamfer.Shape.ElementMap, names)
 
     def tearDown(self):
         # closing doc

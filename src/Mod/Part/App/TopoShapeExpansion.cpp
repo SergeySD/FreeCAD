@@ -47,6 +47,10 @@
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
 #include <Mod/Part/App/FCBRepAlgoAPI_BooleanOperation.h>
+#ifdef FC_USE_OCCT_WORKER
+# include <Mod/Part/Worker/PartBridge.h>
+# include <TopoDS_Iterator.hxx>
+#endif
 #include <Mod/Part/App/FCBRepAlgoAPI_Common.h>
 #include <Mod/Part/App/FCBRepAlgoAPI_Cut.h>
 #include <Mod/Part/App/FCBRepAlgoAPI_Fuse.h>
@@ -122,6 +126,34 @@ FC_LOG_LEVEL_INIT("TopoShape", true, true)  // NOLINT
 using Adaptor3d_HCurve = Adaptor3d_Curve;
 using BRepAdaptor_HCurve = BRepAdaptor_Curve;
 using BRepAdaptor_HCompCurve = BRepAdaptor_CompCurve;
+#endif
+
+#ifdef FC_USE_OCCT_WORKER
+namespace OcctWorker
+{
+namespace
+{
+const auto mode = qgetenv("FREECAD_OCCT_WORKER");
+}
+
+bool enabled(Operation operation)
+{
+    if (mode == "all") {
+        return true;
+    }
+    switch (operation) {
+        case Operation::Fillet:
+            return mode == "fillet" || mode == "dressup";
+        case Operation::Chamfer:
+            return mode == "chamfer" || mode == "dressup";
+        case Operation::Boolean:
+            return mode == "boolean";
+        case Operation::Offset:
+            return mode == "offset";
+    }
+    return false;
+}
+}  // namespace OcctWorker
 #endif
 
 namespace Part
@@ -2527,8 +2559,39 @@ TopoShape& TopoShape::makeElementPipeShell(
     return makeElementShape(mkPipeShell, shapes, op);
 }
 
+#ifdef FC_USE_OCCT_WORKER
+namespace
+{
+void isolatedBoolean(TopoShape& result, std::vector<TopoShape> inputs,
+                     OcctWorker::BooleanOp operation, double fuzzy,
+                     const char* op, ElementMapPolicy policy)
+{
+    OcctWorker::Shapes operands;
+    for (const auto& input : inputs) {
+        operands.push_back(input.getShape());
+    }
+    try {
+        const auto reply = OcctWorker::applicationClient().booleanOperation(operands, operation, fuzzy);
+        TopoDS_Iterator it(reply.source);
+        for (auto& input : inputs) {
+            OcctWorker::require(it.More() && input.shapeType() == it.Value().ShapeType());
+            input.setShape(it.Value(), /*resetElementMap=*/false);
+            it.Next();
+        }
+        OcctWorker::require(!it.More());
+        const OcctWorker::HistoryMapper history(reply.history);
+        result.makeShapeWithElementMap(reply.shape, history, inputs, op, policy);
+        Base::Console().log("OCCT worker: boolean completed\n");
+    }
+    catch (const OcctWorker::Error& e) {
+        throw Base::CADKernelError(e.what());
+    }
+}
+}  // namespace
+#endif
+
 TopoShape& TopoShape::makeElementOffset(
-    const TopoShape& shape,
+    const TopoShape& original,
     double offset,
     double tol,
     bool intersection,
@@ -2544,22 +2607,59 @@ TopoShape& TopoShape::makeElementOffset(
     }
 
     BRepOffsetAPI_MakeOffsetShape mkOffset;
-    mkOffset.PerformByJoin(
-        shape.getShape(),
-        offset,
-        tol,
-        BRepOffset_Mode(offsetMode),
-        intersection ? Standard_True : Standard_False,
-        selfInter ? Standard_True : Standard_False,
-        GeomAbs_JoinType(join)
-    );
-
-    if (!mkOffset.IsDone()) {
-        FC_THROWM(Base::CADKernelError, "BRepOffsetAPI_MakeOffsetShape not done");
-    }
-
     TopoShape res(Tag, Hasher);
-    res.makeElementShape(mkOffset, shape, op);
+#ifdef FC_USE_OCCT_WORKER
+    const bool isolated = OcctWorker::enabled(OcctWorker::Operation::Offset);
+    TopoShape decoded;
+    BRepAlgo_Image workerImages;
+    const auto& shape = isolated ? decoded : original;
+    if (isolated) {
+        try {
+            const OcctWorker::Offset params {
+                offset, tol, intersection, selfInter, offsetMode, static_cast<int>(join),
+                fill == FillType::fill
+            };
+            const auto reply = OcctWorker::applicationClient().offset(original.getShape(), params);
+            decoded = original;
+            decoded.setShape(reply.source, /*resetElementMap=*/false);
+            for (const auto& row : reply.history) {
+                if (!row.offsetEdges.empty()) {
+                    TopTools_ListOfShape images;
+                    for (const auto& edge : row.offsetEdges) {
+                        images.Append(edge);
+                    }
+                    workerImages.Bind(row.source, images);
+                }
+            }
+            const OcctWorker::HistoryMapper history(reply.history);
+            res.makeShapeWithElementMap(reply.shape, history, {shape}, op);
+            Base::Console().log("OCCT worker: offset completed\n");
+        }
+        catch (const OcctWorker::Error& e) {
+            throw Base::CADKernelError(e.what());
+        }
+    }
+    else
+#else
+    const auto& shape = original;
+#endif
+    {
+        mkOffset.PerformByJoin(
+            shape.getShape(),
+            offset,
+            tol,
+            BRepOffset_Mode(offsetMode),
+            intersection ? Standard_True : Standard_False,
+            selfInter ? Standard_True : Standard_False,
+            GeomAbs_JoinType(join)
+        );
+
+        if (!mkOffset.IsDone()) {
+            FC_THROWM(Base::CADKernelError, "BRepOffsetAPI_MakeOffsetShape not done");
+        }
+
+        res.makeElementShape(mkOffset, shape, op);
+    }
     if (shape.hasSubShape(TopAbs_SOLID) && !res.hasSubShape(TopAbs_SOLID)) {
         try {
             res = res.makeElementSolid();
@@ -2586,7 +2686,11 @@ TopoShape& TopoShape::makeElementOffset(
     for (int index = 1; index <= freeCheck.NbClosedFreeBounds(); ++index) {
         TopoShape originalWire(shape.Tag, shape.Hasher, freeCheck.ClosedFreeBound(index)->FreeBound());
         originalWire.mapSubElement(shape);
-        const BRepAlgo_Image& img = mkOffset.MakeOffset().OffsetEdgesFromShapes();
+        const BRepAlgo_Image& img =
+#ifdef FC_USE_OCCT_WORKER
+            isolated ? workerImages :
+#endif
+            mkOffset.MakeOffset().OffsetEdgesFromShapes();
 
         // build offset wire.
         TopoDS_Wire offsetWire;
@@ -6329,15 +6433,26 @@ TopoShape& TopoShape::makeElementBoolean(
     else if (tolerance < 0.0) {
         FCBRepAlgoAPIHelper::setAutoFuzzy(mk.get());
     }
-#if OCC_VERSION_HEX >= 0x070600
-    mk->Build(std::make_unique<Part::ProgressIndicator>()->Start());
-#else
-    mk->Build();
-#endif
-    if (Base::Sequencer().wasCanceled()) {
-        FC_THROWM(Base::CADKernelError, "User aborted");
+#ifdef FC_USE_OCCT_WORKER
+    if (OcctWorker::enabled(OcctWorker::Operation::Boolean) && buildShell) {
+        const auto operation = mk->Operation() == BOPAlgo_CUT ? OcctWorker::BooleanOp::Cut
+            : mk->Operation() == BOPAlgo_FUSE ? OcctWorker::BooleanOp::Fuse
+                                              : OcctWorker::BooleanOp::Common;
+        isolatedBoolean(*this, inputs, operation, mk->FuzzyValue(), op, elementMapPolicy);
     }
-    makeElementShape(*mk, inputs, op, elementMapPolicy);
+    else
+#endif
+    {
+#if OCC_VERSION_HEX >= 0x070600
+        mk->Build(std::make_unique<Part::ProgressIndicator>()->Start());
+#else
+        mk->Build();
+#endif
+        if (Base::Sequencer().wasCanceled()) {
+            FC_THROWM(Base::CADKernelError, "User aborted");
+        }
+        makeElementShape(*mk, inputs, op, elementMapPolicy);
+    }
 
     if (buildShell) {
         makeElementShell(true, nullptr, elementMapPolicy);

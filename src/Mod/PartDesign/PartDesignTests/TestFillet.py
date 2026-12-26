@@ -23,8 +23,10 @@
 
 from __future__ import division
 from math import pi
+import os
 import pathlib
 import sys
+import tempfile
 import unittest
 
 import FreeCAD
@@ -220,13 +222,7 @@ class TestFillet(unittest.TestCase):
         self.assertTrue(fillet.isValid())
         self.assertAlmostEqual(body.Shape.BoundBox.XMax, 12)
 
-    @unittest.skipUnless(
-        sys.platform.startswith("linux") or sys.platform == "darwin",
-        "Only Linux and macOS install the OCCT fault handler",
-    )
-    def testOversizedFilletFailsWithoutCrash(self):
-        # OCCT#1822 segfaults in ChFi3d_FilBuilder::PerformTwoCorner for this input (FreeCAD#25134).
-        # This cannot see whether the fault happened; OcctFaultHandler gtests inject one to prove it.
+    def _create_regression_fillet(self, radius):
         shape = Part.Shape()
         shape.read(str(FIXTURE_PATH / "oversized-fillet-25134.brep"))
         base = self.Doc.addObject("Part::Feature", "Base")
@@ -237,9 +233,19 @@ class TestFillet(unittest.TestCase):
 
         fillet = self.Doc.addObject("PartDesign::Fillet", "Fillet")
         fillet.Base = (body.Group[0], ["Edge4", "Edge7", "Edge21", "Edge10"])
-        fillet.Radius = 35.0
+        fillet.Radius = radius
         body.addObject(fillet)
         self.Doc.recompute()
+        return fillet
+
+    @unittest.skipUnless(
+        sys.platform.startswith("linux") or sys.platform == "darwin",
+        "Only Linux and macOS install the OCCT fault handler",
+    )
+    def testOversizedFilletFailsWithoutCrash(self):
+        # OCCT#1822 segfaults in ChFi3d_FilBuilder::PerformTwoCorner for this input (FreeCAD#25134).
+        # This cannot see whether the fault happened; OcctFaultHandler gtests inject one to prove it.
+        fillet = self._create_regression_fillet(35.0)
         self.assertFalse(fillet.isValid())
 
         # A second fault checks that OCCT's handler chain survived the first one.
@@ -251,9 +257,172 @@ class TestFillet(unittest.TestCase):
         self.Doc.recompute()
         self.assertTrue(fillet.isValid())
         self.assertTrue(fillet.Shape.isValid())
-        self.assertLess(fillet.Shape.Volume, shape.Volume)
+        self.assertLess(fillet.Shape.Volume, self.Doc.Base.Shape.Volume)
+
+    @unittest.skipUnless(
+        os.environ.get("FREECAD_OCCT_WORKER") in ("fillet", "dressup", "all"),
+        "Requires the isolated fillet worker",
+    )
+    def testWorkerFailurePreservesDocumentsAndInvalidatesRefineCache(self):
+        other = FreeCAD.newDocument("UnsavedFilletWork")
+        self.addCleanup(FreeCAD.closeDocument, other.Name)
+        marker = other.addObject("Part::Box", "UnsavedBox")
+        marker.Length = 42
+        FreeCAD.setActiveDocument(self.Doc.Name)
+        self.Doc.UndoMode = 1
+        fillet = self._create_regression_fillet(1.0)
+        self.assertTrue(fillet.isValid())
+        initial = fillet.Shape
+        placement = fillet.Placement
+
+        with tempfile.TemporaryDirectory() as folder:
+            original = pathlib.Path(folder) / "original.FCStd"
+            recovery = pathlib.Path(folder) / "recovery.FCStd"
+            self.Doc.saveAs(str(original))
+            saved = original.read_bytes()
+
+            self.Doc.openTransaction("Oversized fillet")
+            fillet.Radius = 35.0
+            self.Doc.recompute()
+            self.Doc.commitTransaction()
+            self.assertFalse(fillet.isValid())
+            self.assertRegex(fillet.getStatusString(), "OCCT worker exited|Fillet construction failed")
+            self.assertTrue(fillet.Shape.isSame(initial))
+            self.assertEqual(fillet.Placement, placement)
+            self.assertEqual(marker.Length.Value, 42)
+            self.assertFalse(other.FileName)
+
+            # Refine must not turn the last good cached shape into a success.
+            fillet.Refine = not fillet.Refine
+            self.Doc.recompute()
+            self.assertFalse(fillet.isValid())
+            self.assertTrue(fillet.Shape.isSame(initial))
+
+            self.Doc.undo()
+            self.Doc.recompute()
+            self.assertTrue(fillet.isValid())
+            self.assertAlmostEqual(fillet.Shape.Volume, initial.Volume)
+            self.Doc.redo()
+            self.Doc.recompute()
+            self.assertFalse(fillet.isValid())
+
+            fillet.Radius = 1.0
+            self.Doc.recompute()
+            self.assertTrue(fillet.isValid())
+            self.assertTrue(fillet.Shape.isValid())
+            self.Doc.saveAs(str(recovery))
+            self.assertEqual(original.read_bytes(), saved)
+            self.assertEqual(marker.Length.Value, 42)
+            self._reopen(recovery)
+            self.Doc.Fillet.touch()
+            self.Doc.recompute()
+            self.assertTrue(self.Doc.Fillet.isValid())
+            self.assertAlmostEqual(self.Doc.Fillet.Shape.Volume, initial.Volume)
+
+    def _reopen(self, path):
+        FreeCAD.closeDocument(self.Doc.Name)
+        self.Doc = None
+        self.Doc = FreeCAD.openDocument(str(path))
+
+    @unittest.skipUnless(
+        os.environ.get("FREECAD_OCCT_WORKER") in ("fillet", "dressup", "all"),
+        "Requires the isolated fillet worker",
+    )
+    def testWorkerErrorDefersPlacementUntilSuccess(self):
+        _, box, fillet = self._create_box_with_fillet()
+        previous_shape = fillet.Shape
+        previous_placement = fillet.Placement
+        box.Placement = FreeCAD.Placement(FreeCAD.Vector(3, 4, 5), FreeCAD.Rotation())
+        fillet.Radius = 100
+        self.Doc.recompute()
+        self.assertFalse(fillet.isValid())
+        self.assertNotEqual(previous_placement, box.Placement)
+        self.assertEqual(fillet.Placement, previous_placement)
+        self.assertTrue(fillet.Shape.isSame(previous_shape))
+
+        fillet.Radius = 1
+        self.Doc.recompute()
+        self.assertTrue(fillet.isValid())
+        self.assertEqual(fillet.Placement, box.Placement)
+        self.assertAlmostEqual(fillet.Shape.BoundBox.ZMin, 5, places=5)
+
+    def testDependentFilletOnGeneratedEdgeSurvivesRecomputeAndReload(self):
+        body, box, first = self._create_box_with_fillet()
+        box.Placement = FreeCAD.Placement(
+            FreeCAD.Vector(2, 5, 7), FreeCAD.Rotation(FreeCAD.Vector(0, 0, 1), 30)
+        )
+        self.Doc.recompute()
+        # Select a circular edge created by the first fillet.
+        edge = next(
+            "Edge" + str(i)
+            for i, item in enumerate(first.Shape.Edges, 1)
+            if isinstance(item.Curve, Part.Circle)
+        )
+        second = body.newObject("PartDesign::Fillet", "Second")
+        second.Base = (first, [edge])
+        second.Radius = 0.25
+        self.Doc.recompute()
+        self.assertTrue(second.isValid())
+        original_name = first.Shape.getElementMappedName(edge)
+        original_volume = second.Shape.Volume
+        self.assertTrue(original_name)
+
+        # Track an unchanged side, a trimmed side and the new cylindrical face.
+        refs = self.Doc.addObject("App::FeaturePython", "References")
+        face_names = {}
+        for prop, area in (("Unchanged", 100), ("Modified", 90), ("Generated", 5 * pi)):
+            name = next(
+                "Face" + str(i)
+                for i, face in enumerate(first.Shape.Faces, 1)
+                if abs(face.Area - area) < 1e-6
+            )
+            refs.addProperty("App::PropertyLinkSubGlobal", prop)
+            setattr(refs, prop, (first, [name]))
+            face_names[prop] = first.Shape.getElementMappedName(name)
+
+        def check_references(radius):
+            refs = self.Doc.References
+            areas = {"Unchanged": 100, "Modified": 10 * (10 - radius), "Generated": 5 * pi * radius}
+            for prop, mapped in face_names.items():
+                target, names = getattr(refs, prop)
+                self.assertEqual(target.Shape.getElementMappedName(names[0]), mapped)
+                self.assertAlmostEqual(target.Shape.getElement(names[0]).Area, areas[prop])
+
+        self.Doc.recompute()
+        self.Doc.UndoMode = 1
+        for radius, refine in ((1.5, False), (1.0, True)):
+            self.Doc.openTransaction("Change fillet radius and refinement")
+            first.Radius = radius
+            first.Refine = refine
+            self.Doc.recompute()
+            self.Doc.commitTransaction()
+            check_references(radius)
+            self.assertTrue(second.isValid())
+            self.assertEqual(second.Placement, box.Placement)
+            target = second.Base[1][0]
+            self.assertEqual(first.Shape.getElementMappedName(target), original_name)
+            self.assertAlmostEqual(first.Shape.getElement(target).Curve.Radius, radius)
+        self.assertAlmostEqual(second.Shape.Volume, original_volume)
+        self.Doc.undo()
+        self.Doc.recompute()
+        check_references(1.5)
+        self.Doc.redo()
+        self.Doc.recompute()
+        check_references(1.0)
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = pathlib.Path(folder) / "chain.FCStd"
+            self.Doc.saveAs(str(path))
+            self._reopen(path)
+            self.Doc.Fillet.touch()
+            self.Doc.recompute()
+            check_references(1.0)
+            second = self.Doc.Second
+            self.assertTrue(second.isValid())
+            self.assertAlmostEqual(second.Shape.Volume, original_volume)
+            first, edges = second.Base
+            self.assertEqual(first.Shape.getElementMappedName(edges[0]), original_name)
 
     def tearDown(self):
-        # closing doc
-        FreeCAD.closeDocument("PartDesignTestFillet")
-        # print ("omit closing document for debugging")
+        if self.Doc is not None:
+            FreeCAD.closeDocument(self.Doc.Name)
