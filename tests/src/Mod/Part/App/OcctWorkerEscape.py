@@ -58,6 +58,11 @@ class TestWorkerEscape(unittest.TestCase):
         features = list(self.make_batch(doc, kind))
         app = QtGui.QApplication.instance()
         prompts = []
+        unexpected = []
+        box = QtGui.QMessageBox
+        translate = QtCore.QCoreApplication.translate
+        # QMessageBox may have an empty window title on macOS.
+        expected = translate("Gui::ProgressBar", "Abort the operation?")
 
         def escape():
             event = QtGui.QKeyEvent(QtCore.QEvent.KeyPress, QtCore.Qt.Key_Escape,
@@ -67,6 +72,12 @@ class TestWorkerEscape(unittest.TestCase):
         def answer():
             dialog = app.activeModalWidget()
             if isinstance(dialog, QtGui.QMessageBox):
+                identity = (dialog.windowTitle(), dialog.text())
+                if (dialog.text() != expected or dialog.icon() != box.Question
+                        or dialog.standardButtons() != (box.Yes | box.No)):
+                    unexpected.append(identity)
+                    dialog.reject()
+                    return
                 prompts.append(dialog.text())
                 choice = QtGui.QMessageBox.Yes if confirm else QtGui.QMessageBox.No
                 button = dialog.button(choice)
@@ -89,6 +100,7 @@ class TestWorkerEscape(unittest.TestCase):
             key.stop()
             responder.stop()
 
+        self.assertFalse(unexpected, unexpected)
         self.assertEqual(len(prompts), 1, prompts)
         for obj in features:
             self.assertTrue(obj.isValid(), obj.getStatusString())

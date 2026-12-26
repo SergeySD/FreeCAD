@@ -14,18 +14,21 @@ namespace OcctWorker
 {
 namespace
 {
+std::atomic_bool stopping {false};
+
+// Register before the first exchange, including when loaded into an existing app.
+// Qt runs startup routines again for each new application instance.
+void observeShutdown()
+{
+    stopping.store(false);
+    auto* app = QCoreApplication::instance();
+    QObject::connect(app, &QCoreApplication::aboutToQuit, app, [] { stopping.store(true); },
+                     Qt::DirectConnection);
+}
+Q_COREAPP_STARTUP_FUNCTION(observeShutdown)
+
 bool quitting()
 {
-    auto* app = QCoreApplication::instance();
-    if (!app) {
-        return false;
-    }
-    // A rejected close request must not cancel a computation. Only act on
-    // confirmed application exit. The exchange may run on another thread.
-    static std::atomic_bool stopping {false};
-    static const auto connection = QObject::connect(
-        app, &QCoreApplication::aboutToQuit, app, [] { stopping.store(true); },
-        Qt::DirectConnection);
     return stopping.load() || QCoreApplication::closingDown();
 }
 

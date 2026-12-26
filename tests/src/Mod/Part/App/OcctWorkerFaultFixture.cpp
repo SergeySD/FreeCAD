@@ -2,16 +2,25 @@
 // Test executable only. No failure injection switches in the deployed worker.
 #include "Geometry.h"
 
+#include <BRepPrimAPI_MakeBox.hxx>
+#include <TopExp_Explorer.hxx>
+#include <string_view>
 #include <csignal>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <unistd.h>
 
-int main()
+int main(int argc, char** argv)
 {
     using namespace OcctWorker;
     alarm(10);
+    if (argc == 2 && std::string_view(argv[1]) == "--request") {
+        auto box = BRepPrimAPI_MakeBox(10, 10, 10).Shape();
+        auto input = request(1, box, {TopExp_Explorer(box, TopAbs_EDGE).Current()}, 1);
+        std::cout << encode(input, Kind::Request);
+        return 0;
+    }
     // Fill the diagnostics pipe before consuming stdin. The duplex test also
     // sends a request larger than a pipe, so sequential I/O would deadlock.
     std::cerr << std::string(256 * 1024, 'd') << std::flush;

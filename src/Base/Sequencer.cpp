@@ -94,7 +94,7 @@ bool SequencerBase::start(const char* pszStr, size_t steps)
 
     this->nTotalSteps = steps;
     this->nProgress = 0;
-    this->_bCanceled = false;
+    rejectCancel();
 
     setText(pszStr);
 
@@ -188,11 +188,13 @@ bool SequencerBase::wasCanceled() const
 
 void SequencerBase::tryToCancel()
 {
+    std::lock_guard<std::recursive_mutex> locker(SequencerP::mutex);
     this->_bCanceled = true;
 }
 
 void SequencerBase::rejectCancel()
 {
+    std::lock_guard<std::recursive_mutex> locker(SequencerP::mutex);
     this->_bCanceled = false;
 }
 
@@ -203,7 +205,7 @@ int SequencerBase::progressInPercent() const
 
 void SequencerBase::resetData()
 {
-    this->_bCanceled = false;
+    rejectCancel();
 }
 
 void SequencerBase::setText(const char* /*text*/)

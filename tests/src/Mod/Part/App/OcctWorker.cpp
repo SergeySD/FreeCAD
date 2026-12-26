@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 #include "Client.h"
+#include "OcctWorkerPid.h"
 
 #include <gtest/gtest.h>
 #include <chrono>
-#include <cerrno>
-#include <csignal>
 #include <fstream>
 #include <QTemporaryDir>
 #include <cmath>
@@ -71,6 +70,7 @@ protected:
         auto test = fixture;
         test.timeoutMs = timeout;
         expectFailure(expected, [&] { decode(test.exchange(input), input); });
+        EXPECT_FALSE(client.fillet(box, edges(box, {1}), 1).shape.IsNull());
     }
 };
 
@@ -393,17 +393,38 @@ TEST_F(Worker, crashThenFreshProcess)
 {
     simulate("crash", Failure::Crash);
     simulate("late-crash", Failure::Crash);
+}
+
+TEST_F(Worker, timeoutDuringComputation)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const auto ready = dir.filePath(QStringLiteral("ready")).toStdString();
+    auto input = sample();
+    input.metadata["test"] = "hang";
+    input.metadata["ready"] = ready;
+    Client running {fixture.executable, 750};
+    using Clock = std::chrono::steady_clock;
+    const auto started = Clock::now();
+    expectFailure(Failure::Timeout, [&] { running.exchange(input); });
+    const auto elapsed = Clock::now() - started;
+    EXPECT_GE(elapsed, std::chrono::milliseconds(700));
+    EXPECT_LT(elapsed, std::chrono::milliseconds(2000));
+    pid_t pid = 0;
+    ASSERT_TRUE(std::ifstream(ready) >> pid);
+    EXPECT_TRUE(OcctWorker::Test::waitForExit(pid));
     EXPECT_FALSE(client.fillet(box, edges(box, {1}), 1).shape.IsNull());
 }
 
-TEST_F(Worker, timeoutCancelAndMissingExecutable)
+TEST_F(Worker, cancelAndMissingExecutable)
 {
-    simulate("hang", Failure::Timeout, 150);
     std::atomic_bool cancelled {true};
     Client stopped {client.executable, 1000, &cancelled};
     expectFailure(Failure::Cancelled, [&] { stopped.exchange(sample()); });
+    EXPECT_FALSE(client.fillet(box, edges(box, {1}), 1).shape.IsNull());
     Client missing {client.executable + QStringLiteral(".missing")};
     expectFailure(Failure::Launch, [&] { missing.exchange(sample()); });
+    EXPECT_FALSE(client.fillet(box, edges(box, {1}), 1).shape.IsNull());
 }
 
 TEST_F(Worker, cancelDuringComputation)
@@ -435,10 +456,7 @@ TEST_F(Worker, cancelDuringComputation)
     cancel.join();
     ASSERT_GT(pid, 0);
     EXPECT_LT(returned - started, std::chrono::milliseconds(1500));
-    const int status = kill(pid, 0);
-    const int code = errno;
-    EXPECT_EQ(status, -1);
-    EXPECT_EQ(code, ESRCH);
+    EXPECT_TRUE(OcctWorker::Test::waitForExit(pid));
     EXPECT_FALSE(client.fillet(box, edges(box, {1}), 1).shape.IsNull());
 }
 
@@ -479,7 +497,6 @@ TEST_F(Worker, rejectsHeaderBeforeWaitingForBody)
 {
     simulate("wrong-id-hold", Failure::Invalid, 2000);
     simulate("late-overflow", Failure::Invalid, 2000);
-    EXPECT_FALSE(client.fillet(box, edges(box, {1}), 1).shape.IsNull());
 }
 
 TEST_F(Worker, incompatibleMetadataBeforeBody)
@@ -589,6 +606,7 @@ TEST_F(Worker, productionCancellationHook)
     expectFailure(Failure::Cancelled, [&] { stopped.offset({}, {}); });
     expectFailure(Failure::Cancelled, [&] { stopped.booleanOperation({}, BooleanOp::Cut, 0); });
     expectFailure(Failure::Cancelled, [&] { stopped.exchange(sample()); });
+    EXPECT_FALSE(client.fillet(box, edges(box, {1}), 1).shape.IsNull());
 }
 
 TEST_F(Worker, boundedSerialization)

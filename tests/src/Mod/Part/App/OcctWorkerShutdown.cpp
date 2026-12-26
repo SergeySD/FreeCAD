@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
-// Separate process: this test deliberately ends the application event loop.
+// Separate process: this test deliberately ends and recreates the Qt application.
 #include "Client.h"
 #include "ProcessCleanup.h"
+#include "OcctWorkerPid.h"
 
-#include <cerrno>
-#include <csignal>
+#include <atomic>
 #include <fstream>
 #include <thread>
 #include <QCoreApplication>
@@ -12,40 +12,126 @@
 #include <QTemporaryDir>
 #include <QTimer>
 
-int main(int argc, char** argv)
+namespace
 {
-    QCoreApplication app(argc, argv);
-    QTemporaryDir dir;
-    if (argc != 2 || !dir.isValid()) {
-        return 1;
+using namespace OcctWorker;
+
+bool cancelled(const Client& client)
+{
+    try {
+        client.checkCancellation();
+        return false;
     }
-    // Force the asynchronous ownership path with an actual running helper.
-    auto orphan = std::make_unique<QProcess>();
-    orphan->start(QString::fromLocal8Bit(argv[1]), QStringList {});
-    if (!orphan->waitForStarted(3000)) {
-        return 2;
+    catch (const Error& error) {
+        return error.code == Failure::Cancelled;
     }
-    const auto orphanPid = static_cast<pid_t>(orphan->processId());
-    OcctWorker::detail::reapAsync(std::move(orphan));
-    QElapsedTimer cleanup;
-    cleanup.start();
-    while (kill(orphanPid, 0) == 0 && cleanup.elapsed() < 2000) {
+}
+
+bool rejectsExchange(const Client& client)
+{
+    try {
+        client.exchange({1, {{"test", "env"}}, {}});
+        return false;
+    }
+    catch (const Error& error) {
+        return error.code == Failure::Cancelled;
+    }
+}
+
+bool checkCleanup(const QString& executable, bool failLaunch = false)
+{
+    // No event loop in the calling thread. Both objects must actually die.
+    struct Observed
+    {
+        std::atomic_bool correctThread {false};
+        std::atomic_bool processGone {false};
+        std::atomic_bool threadGone {false};
+    };
+    auto seen = std::make_shared<Observed>();
+    pid_t pid = 0;
+    std::jthread caller([&] {
+        auto child = std::make_unique<QProcess>();
+        child->start(executable, QStringList {});
+        if (!child->waitForStarted(3000)) {
+            return;
+        }
+        pid = static_cast<pid_t>(child->processId());
+        auto callerId = std::this_thread::get_id();
+        QObject::connect(child.get(), &QObject::destroyed, [seen, callerId, failLaunch] {
+            seen->correctThread = (std::this_thread::get_id() == callerId) == failLaunch;
+            // A self-connection would retain the adopted thread's own Qt data.
+            QObject::connect(QThread::currentThread(), &QObject::destroyed,
+                             QCoreApplication::instance(), [seen] { seen->threadGone = true; },
+                             Qt::DirectConnection);
+            seen->processGone = true;
+        });
+        if (failLaunch) {
+            detail::reapWith(std::move(child), [](auto) -> std::future<void> {
+                throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+            });
+        }
+        else {
+            detail::reapAsync(std::move(child));
+        }
+    });
+    caller.join();
+    QElapsedTimer timer;
+    timer.start();
+    while (!seen->threadGone && timer.elapsed() < 2000) {
         QThread::msleep(5);
     }
-    if (kill(orphanPid, 0) != -1 || errno != ESRCH) {
-        return 3;
+    return seen->correctThread && seen->processGone && seen->threadGone && Test::waitForExit(pid);
+}
+}
+
+int main(int argc, char** argv)
+{
+    if (argc != 2) {
+        return 1;
+    }
+    OcctWorker::Client client {QString::fromLocal8Bit(argv[1]), 6000};
+    bool first = false;
+    {
+        QCoreApplication app(argc, argv);
+        QObject::connect(&app, &QCoreApplication::aboutToQuit, [&] { first = rejectsExchange(client); });
+        QTimer::singleShot(0, &app, &QCoreApplication::quit);
+        app.exec();
+        first = first && rejectsExchange(client);
     }
 
+    bool restarted = false;
+    {
+        QCoreApplication app(argc, argv);
+        restarted = !cancelled(client);
+        QTimer::singleShot(0, &app, &QCoreApplication::quit);
+        app.exec();
+        restarted = restarted && cancelled(client);
+    }
+    QCoreApplication app(argc, argv);
+    restarted = restarted && !cancelled(client);
+    const bool cleaned = checkCleanup(client.executable) && checkCleanup(client.executable, true);
+    if (!first || !restarted || !cleaned) {
+        qCritical("first shutdown blocked=%d restart allowed=%d cleanup complete=%d",
+                  first, restarted, cleaned);
+        return 2;
+    }
+    QTemporaryDir dir;
+    if (!dir.isValid()) {
+        return 3;
+    }
+    bool exitCleanup = false;
+    QObject::connect(&app, &QCoreApplication::aboutToQuit, [&] {
+        exitCleanup = checkCleanup(client.executable);
+    });
     const auto ready = dir.filePath(QStringLiteral("ready")).toStdString();
-    OcctWorker::Client client {QString::fromLocal8Bit(argv[1]), 6000};
     OcctWorker::Frame request {1, {{"test", "hang"}, {"ready", ready}}, {}};
-    bool cancelled = false;
+    bool stopped = false;
     std::jthread computation([&] {
         try {
             client.exchange(request);
         }
         catch (const OcctWorker::Error& error) {
-            cancelled = error.code == OcctWorker::Failure::Cancelled;
+            stopped = error.code == OcctWorker::Failure::Cancelled;
         }
     });
 
@@ -62,7 +148,7 @@ int main(int argc, char** argv)
     QTimer::singleShot(4000, &app, &QCoreApplication::quit);
     app.exec();
     computation.join();
-    return cancelled && pid > 0 && delay.isValid() && delay.elapsed() < 1500
-            && kill(pid, 0) == -1 && errno == ESRCH
-        ? 0 : 1;
+    return stopped && exitCleanup && delay.isValid() && delay.elapsed() < 1500
+            && OcctWorker::Test::waitForExit(pid)
+        ? 0 : 4;
 }
