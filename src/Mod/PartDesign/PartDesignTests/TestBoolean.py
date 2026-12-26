@@ -22,6 +22,7 @@
 # ***************************************************************************
 
 import unittest
+from math import pi
 
 import FreeCAD
 from pivy import coin
@@ -88,6 +89,54 @@ class TestBoolean(unittest.TestCase):
         self.BooleanCut.Type = 1
         self.Doc.recompute()
         self.assertAlmostEqual(self.BooleanCut.Shape.Volume, 500)
+
+    def testCompoundCutKeepsFilletOnFirstSolid(self):
+        left = self.Doc.addObject("Part::Box", "Left")
+        right = self.Doc.addObject("Part::Box", "Right")
+        right.Placement.Base = App.Vector(20, 0, 0)
+        pair = self.Doc.addObject("Part::Compound", "Pair")
+        pair.Links = [left, right]
+        tool = self.Doc.addObject("PartDesign::Body", "Tool")
+        cutter = tool.newObject("PartDesign::AdditiveBox", "Cutter")
+        cutter.Length = 20
+        cutter.Width = cutter.Height = 10
+        cutter.Placement.Base = App.Vector(5, 0, 0)
+        self.Doc.recompute()
+
+        body = self.Doc.addObject("PartDesign::Body", "Body")
+        body.AllowCompound = True
+        body.BaseFeature = pair
+        self.Doc.recompute()
+        cut = body.newObject("PartDesign::Boolean", "Trim")
+        cut.setObjects([tool])
+        cut.Type = 1  # Cut
+        cut.Refine = False
+        self.Doc.recompute()
+
+        target = App.Vector(5, 10, 5)
+        index = next(
+            i for i, edge in enumerate(cut.Shape.Edges, 1)
+            if edge.CenterOfMass.distanceToPoint(target) < 1e-7
+        )
+        fillet = body.newObject("PartDesign::Fillet", "Fillet")
+        fillet.Base = (cut, ["Edge%d" % index])
+        fillet.Radius = 1
+        fillet.Refine = False
+        self.Doc.recompute()
+        self.assertTrue(fillet.isValid())
+
+        # The original vertical edge survives, but its index changes.
+        cutter.Placement.Base = App.Vector(5, 3, 0)
+        self.Doc.recompute()
+        self.assertTrue(cut.isValid())
+        self.assertTrue(fillet.isValid())
+        self.assertTrue(fillet.Shape.isValid())
+        edge = cut.Shape.getElement(fillet.Base[1][0])
+        self.assertAlmostEqual(edge.CenterOfMass.distanceToPoint(target), 0)
+        self.assertAlmostEqual(edge.Length, 10)
+        self.assertEqual(len(fillet.Shape.Solids), 2)
+        leftSolid = min(fillet.Shape.Solids, key=lambda s: s.CenterOfMass.x)
+        self.assertAlmostEqual(leftSolid.Volume, 650 - 10 * (1 - pi / 4))
 
     def testBooleanCommonCase(self):
         self.Body = self.Doc.addObject("PartDesign::Body", "Body")

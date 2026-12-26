@@ -31,6 +31,10 @@
 #include <Bnd_Box.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRep_Builder.hxx>
+#include <BRepTools_History.hxx>
+#include <TopExp.hxx>
+#include <TopTools_IndexedMapOfShape.hxx>
+#include <TopTools_MapOfShape.hxx>
 #include <TopoDS_Shape.hxx>
 #include <TopoDS_Iterator.hxx>
 #include <Precision.hxx>
@@ -194,7 +198,14 @@ void FCBRepAlgoAPI_BooleanOperation::RecursiveCutCompound(const TopoDS_Shape& th
     TopoDS_Compound comp;
     builder.MakeCompound(comp);
 
-    // iterate through shapes in argument compound and cut each one with the tool
+    Handle(BRepTools_History) combined;
+    TopTools_MapOfShape removed;
+    if (HasHistory()) {
+        combined = new BRepTools_History;
+    }
+
+    // Sibling cuts are independent. Merge() would compose successive operations
+    // and could discard images of a tool shared by several children.
     TopoDS_Iterator it(theArgument);
     for (; it.More(); it.Next()) {
         myArguments.Clear();
@@ -207,8 +218,47 @@ void FCBRepAlgoAPI_BooleanOperation::RecursiveCutCompound(const TopoDS_Shape& th
         }
 
         builder.Add(comp, myShape);
+        if (combined.IsNull()) {
+            continue;
+        }
+
+        // The next Build() replaces myHistory. Collect only this branch's inputs.
+        TopTools_IndexedMapOfShape inputs;
+        TopExp::MapShapes(it.Value(), inputs);
+        for (const auto& tool : myTools) {
+            TopExp::MapShapes(tool, inputs);
+        }
+        for (int i = 1; i <= inputs.Extent(); ++i) {
+            const auto& source = inputs(i);
+            if (!BRepTools_History::IsSupportedType(source)) {
+                continue;
+            }
+            for (const auto& image : Modified(source)) {
+                if (!combined->Modified(source).Contains(image)) {
+                    combined->AddModified(source, image);
+                }
+            }
+            for (const auto& image : Generated(source)) {
+                if (!combined->Generated(source).Contains(image)) {
+                    combined->AddGenerated(source, image);
+                }
+            }
+            if (IsDeleted(source)) {
+                removed.Add(source);
+            }
+        }
     }
 
-    // result is a compound of individual cuts
+    // A source removed in one branch can survive unchanged or modified in another.
+    if (!removed.IsEmpty()) {
+        TopTools_IndexedMapOfShape retained;
+        TopExp::MapShapes(comp, retained);
+        for (const auto& source : removed) {
+            if (!retained.Contains(source) && combined->Modified(source).IsEmpty()) {
+                combined->Remove(source);
+            }
+        }
+    }
+    myHistory = combined;
     myShape = comp;
 }
