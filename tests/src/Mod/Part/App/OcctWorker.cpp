@@ -12,7 +12,9 @@
 #include <thread>
 #include <BRep_Builder.hxx>
 #include <BRepCheck_Analyzer.hxx>
+#include <BRepFilletAPI_MakeFillet.hxx>
 #include <BRepGProp.hxx>
+#include <TopoDS.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepTools.hxx>
 #include <GProp_GProps.hxx>
@@ -93,6 +95,67 @@ TEST_F(Worker, validGeometryAndHistory)
     EXPECT_EQ(unchanged, 15);
     EXPECT_EQ(modified, 8);
     EXPECT_EQ(generated, 1);
+}
+
+TEST_F(Worker, deletedMatchesOcct)
+{
+    const auto result = client.fillet(box, edges(box, {1}), 1);
+    BRepFilletAPI_MakeFillet maker(result.source);
+    maker.Add(1., 1., TopoDS::Edge(edges(result.source, {1}).front()));
+    maker.Build();
+    ASSERT_TRUE(maker.IsDone());
+    NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> retained;
+    TopExp::MapShapes(maker.Shape(), retained);
+    int deleted = 0;
+    for (const auto& row : result.history) {
+        const bool expected = !retained.Contains(row.source) && maker.IsDeleted(row.source);
+        EXPECT_EQ(row.deleted, expected);
+        deleted += expected;
+    }
+    EXPECT_GT(deleted, 0);
+}
+
+TEST_F(Worker, rejectsConflictingBooleanHistory)
+{
+    const auto tool = BRepPrimAPI_MakeBox(gp_Pnt(5, 0, 0), 10, 10, 10).Shape();
+    const auto input = booleanRequest(42, {box, tool}, BooleanOp::Cut, 0);
+    const auto reply = client.exchange(input);
+    const auto result = decode(reply, input);
+    for (std::size_t i = 0; i < result.history.size(); ++i) {
+        const auto& entry = result.history[i];
+        if (entry.source.ShapeType() != TopAbs_FACE || entry.modified.empty() || entry.unchanged) {
+            continue;
+        }
+        auto bad = reply;
+        auto& row = bad.metadata["history"][i];
+        row["deleted"] = true;
+        expectFailure(Failure::Invalid, [&] { decode(bad, input); });
+        row["deleted"] = false;
+        row["generated"] = row["modified"];
+        expectFailure(Failure::Invalid, [&] { decode(bad, input); });
+        row["modified"] = Json::array();
+        row["deleted"] = true;
+        EXPECT_NO_THROW(decode(bad, input));  // Removed sources may generate shapes.
+        row["deleted"] = false;
+        row["generated"] = Json::array();
+        row["modified"] = Json::array({{1, 0}});  // First output is a vertex.
+        expectFailure(Failure::Invalid, [&] { decode(bad, input); });
+        return;
+    }
+    FAIL() << "Expected a trimmed face";
+}
+
+TEST_F(Worker, booleanPreservesFreeFlags)
+{
+    auto frozen = BRepPrimAPI_MakeBox(2, 2, 2).Shape();
+    frozen.Free(false);
+    auto editable = BRepPrimAPI_MakeBox(3, 3, 3).Shape();
+    editable.Free(true);
+    auto input = booleanRequest(43, {editable, frozen}, BooleanOp::Cut, 0);
+    EXPECT_TRUE(editable.Free());
+    EXPECT_FALSE(frozen.Free());
+    input.metadata["operands"].erase(0);
+    EXPECT_EQ(client.exchange(input).metadata.at("status"), "INVALID_REQUEST");
 }
 
 TEST_F(Worker, regression25134)

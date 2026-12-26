@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
 """Run each policy in a fresh FreeCADCmd, with all four operations per process."""
+import json
 import math
 import os
 from pathlib import Path
@@ -7,6 +8,98 @@ import shutil
 import subprocess
 import sys
 import tempfile
+
+
+def check_fillet(case, folder):
+    """Rebuild the same saved model in both processes, including its dependent link."""
+    import FreeCAD as App
+    import Part
+
+    seed = folder / "fillet.FCStd"
+    if case == "off":
+        doc = App.newDocument("Seed")
+        body = doc.addObject("PartDesign::Body", "Body")
+        box = body.newObject("PartDesign::AdditiveBox", "Box")
+        box.Length = box.Width = box.Height = 10
+        doc.recompute()
+        fillet = body.newObject("PartDesign::Fillet", "Fillet")
+        fillet.Base = (box, ["Edge1"])
+        fillet.Radius = 1
+        doc.recompute()
+        arc = next(f"Edge{i}" for i, edge in enumerate(fillet.Shape.Edges, 1)
+                   if isinstance(edge.Curve, Part.Circle))
+        refs = doc.addObject("App::FeaturePython", "References")
+        refs.addProperty("App::PropertyLinkSubGlobal", "Arc")
+        refs.Arc = (fillet, [arc])
+        doc.recompute()
+        doc.saveAs(str(seed))
+        App.closeDocument(doc.Name)
+
+    doc = App.openDocument(str(seed))
+    doc.Fillet.touch()
+    doc.recompute()
+
+    def arc_target():
+        obj, names = doc.References.Arc
+        assert obj == doc.Fillet and obj.isValid() and len(names) == 1
+        name = names[0]
+        if name.startswith("?"):
+            return None
+        edge = obj.Shape.getElement(name)
+        assert isinstance(edge.Curve, Part.Circle)
+        return [obj.Shape.getElementMappedName(name), *edge.CenterOfMass, edge.Length]
+
+    initial = arc_target()
+    assert initial and initial[0]
+    doc.UndoMode = 1
+    doc.openTransaction("Remove the selected arc")
+    doc.Fillet.Base = (doc.Box, ["Edge3"])
+    doc.recompute()
+    doc.commitTransaction()
+    assert arc_target() is None
+    doc.undo()
+    doc.recompute()
+    assert arc_target() == initial
+    doc.redo()
+    doc.recompute()
+    assert arc_target() is None
+    changed = Path.cwd() / "changed.FCStd"
+    doc.saveAs(str(changed))
+    App.closeDocument(doc.Name)
+    doc = App.openDocument(str(changed))
+    assert arc_target() is None
+    doc.Fillet.touch()
+    doc.recompute()
+    assert arc_target() is None
+    App.closeDocument(doc.Name)
+
+    doc = App.openDocument(str(seed))
+    fillet = doc.Fillet
+    fillet.UseAllEdges = True
+    fillet.Base = (doc.Box, [""])
+    samples = []
+    for refine in (False, True):
+        fillet.Refine = refine
+        fillet.touch()
+        doc.recompute()
+        shape = fillet.Shape
+        assert fillet.isValid() and shape.isValid() and len(shape.Solids) == 1
+        assert len(shape.Faces) == 26
+        bounds = shape.BoundBox
+        samples.append([fillet.getStatusString(), len(shape.Solids), len(shape.Faces),
+                        len(shape.Edges), len(shape.Vertexes), shape.Volume, shape.Area,
+                        bounds.XMin, bounds.YMin, bounds.ZMin, bounds.XMax, bounds.YMax, bounds.ZMax])
+    App.closeDocument(doc.Name)
+    baseline = folder / "local.json"
+    if case == "off":
+        baseline.write_text(json.dumps([initial, samples]))
+    else:
+        target, local = json.loads(baseline.read_text())
+        assert initial == target
+        for actual, expected in zip(samples, local):
+            assert actual[:5] == expected[:5], (actual, expected)
+            assert all(math.isclose(a, b, rel_tol=1e-9, abs_tol=1e-7)
+                       for a, b in zip(actual[5:], expected[5:])), (actual, expected)
 
 
 def exercise(case):
@@ -66,6 +159,8 @@ def exercise(case):
                 assert shape.ElementMap, name
         finally:
             App.closeDocument(doc.Name)
+    if case != "missing":
+        check_fillet(case, Path.cwd().parent)
     print("WORKER_TEST_OK", case)
 
 
