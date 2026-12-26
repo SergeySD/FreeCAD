@@ -258,6 +258,36 @@ class TestFillet(unittest.TestCase):
         self.assertTrue(fillet.Shape.isValid())
         self.assertLess(fillet.Shape.Volume, self.Doc.Base.Shape.Volume)
 
+    def testInvalidFilletPreservesLastValidShape(self):
+        # On #25134 OCCT can finish successfully with a self-intersecting wire.
+        fillet = self._create_regression_fillet(1.0)
+        for refine in (False, True):
+            with self.subTest(refine=refine):
+                fillet.Radius = 1.0
+                fillet.Refine = refine
+                self.Doc.recompute()
+                self.assertTrue(fillet.isValid(), fillet.getStatusString())
+                initial = fillet.Shape
+                self.assertTrue(initial.isValid())
+                placement = fillet.Placement
+
+                fillet.Radius = 34.0
+                self.Doc.recompute()
+                for toggle in (False, True):
+                    if toggle:
+                        fillet.Refine = not refine
+                        self.Doc.recompute()
+                    self.assertFalse(fillet.isValid())
+                    self.assertTrue(fillet.Shape.isSame(initial))
+                    self.assertTrue(fillet.Shape.isValid())
+                    self.assertEqual(fillet.Placement, placement)
+
+                fillet.Radius = 1.0
+                self.Doc.recompute()
+                self.assertTrue(fillet.isValid(), fillet.getStatusString())
+                self.assertTrue(fillet.Shape.isValid())
+                self.assertAlmostEqual(fillet.Shape.Volume, initial.Volume)
+
     @unittest.skipUnless(
         getattr(Part, "_occtWorkerFillet", False),
         "Requires the isolated fillet worker",
@@ -338,10 +368,6 @@ class TestFillet(unittest.TestCase):
         self.Doc = None
         self.Doc = FreeCAD.openDocument(str(path))
 
-    @unittest.skipUnless(
-        getattr(Part, "_occtWorkerFillet", False),
-        "Requires the isolated fillet worker",
-    )
     def testWorkerErrorDefersPlacementUntilSuccess(self):
         _, box, fillet = self._create_box_with_fillet()
         previous_shape = fillet.Shape

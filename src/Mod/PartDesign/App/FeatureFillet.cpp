@@ -81,85 +81,67 @@ short Fillet::mustExecute() const
 
 App::DocumentObjectExecReturn* Fillet::execute()
 {
-    if (onlyHaveRefined()) {
-        return App::DocumentObject::StdReturn;
-    }
-
+    const bool reuse = canReuseRawShape();
+    TopoShape candidate = reuse ? rawShape : TopoShape(0);
+    // A failed rebuild must not let a later Refine toggle bypass validation.
+    rawShape = TopoShape();
 
 #ifdef FC_USE_OCCT_WORKER
-    const bool isolated = isolatedFilletEnabled();
+    const bool isolated = !reuse && isolatedFilletEnabled();
 #else
     constexpr bool isolated = false;
 #endif
-    if (isolated) {
-        // A subsequent Refine toggle must never reuse geometry from before
-        // a failed recompute. Keep the last published Shape for undo/display.
-        rawShape = TopoShape();
-    }
-
-    Part::TopoShape baseShape;
-    try {
-        baseShape = getBaseTopoShape();
-    }
-    catch (Base::Exception& e) {
-        return new App::DocumentObjectExecReturn(e.what());
-    }
-    baseShape.setTransform(Base::Matrix4D());
-
-    auto edges = UseAllEdges.getValue() ? baseShape.getSubTopoShapes(TopAbs_EDGE)
-                                        : getContinuousEdges(baseShape);
-    if (edges.empty()) {
-        return new App::DocumentObjectExecReturn(
-            QT_TRANSLATE_NOOP("Exception", "Fillet not possible on selected shapes")
-        );
-    }
-
-    double radius = Radius.getValue();
-
-    if (radius <= 0) {
-        return new App::DocumentObjectExecReturn(
-            QT_TRANSLATE_NOOP("Exception", "Fillet radius must be greater than zero")
-        );
-    }
-
-    if (!isolated) {
-        positionByBaseFeature();
-    }
 
     try {
-        TopoShape shape(0);
+        if (!reuse) {
+            auto baseShape = getBaseTopoShape();
+            baseShape.setTransform(Base::Matrix4D());
+
+            auto edges = UseAllEdges.getValue() ? baseShape.getSubTopoShapes(TopAbs_EDGE)
+                                                : getContinuousEdges(baseShape);
+            if (edges.empty()) {
+                return new App::DocumentObjectExecReturn(
+                    QT_TRANSLATE_NOOP("Exception", "Fillet not possible on selected shapes")
+                );
+            }
+
+            double radius = Radius.getValue();
+
+            if (radius <= 0) {
+                return new App::DocumentObjectExecReturn(
+                    QT_TRANSLATE_NOOP("Exception", "Fillet radius must be greater than zero")
+                );
+            }
+
 #ifdef FC_USE_OCCT_WORKER
-        if (isolated) {
-            shape = isolatedFillet(baseShape, edges, radius);
-        }
-        else
+            if (isolated) {
+                candidate = isolatedFillet(baseShape, edges, radius);
+            }
+            else
 #endif
-        {
-            shape.makeElementFillet(baseShape, edges, radius, radius);
-        }
-        if (shape.isNull()) {
-            return new App::DocumentObjectExecReturn(
-                QT_TRANSLATE_NOOP("Exception", "Resulting shape is null")
-            );
+            {
+                candidate.makeElementFillet(baseShape, edges, radius, radius);
+            }
+            if (candidate.isNull()) {
+                return new App::DocumentObjectExecReturn(
+                    QT_TRANSLATE_NOOP("Exception", "Resulting shape is null")
+                );
+            }
+
+            TopTools_ListOfShape aLarg;
+            aLarg.Append(baseShape.getShape());
+            if (!BRepAlgo::IsValid(aLarg, candidate.getShape(), Standard_False, Standard_False)) {
+                ShapeFix_ShapeTolerance aSFT;
+                aSFT.LimitTolerance(
+                    candidate.getShape(),
+                    Precision::Confusion(),
+                    Precision::Confusion(),
+                    TopAbs_SHAPE
+                );
+            }
         }
 
-        TopTools_ListOfShape aLarg;
-        aLarg.Append(baseShape.getShape());
-        if (!BRepAlgo::IsValid(aLarg, shape.getShape(), Standard_False, Standard_False)) {
-            ShapeFix_ShapeTolerance aSFT;
-            aSFT.LimitTolerance(
-                shape.getShape(),
-                Precision::Confusion(),
-                Precision::Confusion(),
-                TopAbs_SHAPE
-            );
-        }
-
-        const TopoShape candidate = shape;
-        if (!isolated) {
-            rawShape = candidate;
-        }
-        shape = refineShapeIfActive(candidate);
+        auto shape = refineShapeIfActive(candidate);
         if (!isSingleSolidRuleSatisfied(shape.getShape())) {
             return new App::DocumentObjectExecReturn(QT_TRANSLATE_NOOP(
                 "Exception",
@@ -168,15 +150,23 @@ App::DocumentObjectExecReturn* Fillet::execute()
         }
 
         shape = getSolid(shape);
-        if (isolated) {
-            if (Base::Sequencer().wasCanceled()) {
-                throw Base::AbortException("User aborted");
-            }
+        // OCCT may report success even for a self-intersecting fillet.
+        // Check the actual solid after tolerance repair and optional refinement.
+        if (!shape.isValid()) {
+            return new App::DocumentObjectExecReturn(QT_TRANSLATE_NOOP(
+                "Exception",
+                "Fillet produced an invalid shape. Try a smaller radius."
+            ));
+        }
+        if (isolated && Base::Sequencer().wasCanceled()) {
+            throw Base::AbortException("User aborted");
+        }
+        if (!reuse) {
             positionByBaseFeature();
         }
         Shape.setValue(shape);
+        rawShape = candidate;
         if (isolated) {
-            rawShape = candidate;
             Base::Console().log("OCCT worker: fillet completed\n");
         }
         return App::DocumentObject::StdReturn;

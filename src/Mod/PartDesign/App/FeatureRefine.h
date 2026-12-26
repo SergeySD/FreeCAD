@@ -50,6 +50,8 @@ protected:
     // store the shape before refinement
     TopoShape rawShape;
 
+    /// Check whether only Refine changed, without publishing a new Shape.
+    bool canReuseRawShape();
 
     /**
      * Check if the feature *only* requires the refinement operation, and do that refinement if so.
