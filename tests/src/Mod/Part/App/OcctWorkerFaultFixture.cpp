@@ -3,6 +3,8 @@
 #include "Geometry.h"
 
 #include <csignal>
+#include <cstdlib>
+#include <fstream>
 #include <iostream>
 #include <unistd.h>
 
@@ -10,10 +12,25 @@ int main()
 {
     using namespace OcctWorker;
     alarm(10);
+    // Fill the diagnostics pipe before consuming stdin. The duplex test also
+    // sends a request larger than a pipe, so sequential I/O would deadlock.
+    std::cerr << std::string(256 * 1024, 'd') << std::flush;
     std::uint64_t id = 0;
     auto input = read(std::cin, Kind::Request, id);
     const auto mode = input.metadata.at("test").get<std::string>();
+    if (mode == "env") {
+        const char* locale = std::getenv("LC_ALL");
+        if (!locale || std::string(locale) != "C" || std::getenv("FCOW_TEST_MARKER")) {
+            return 2;
+        }
+    }
+    if (mode == "duplex") {
+        input.metadata.erase("padding");
+    }
     if (mode == "hang") {
+        if (input.metadata.contains("ready")) {
+            std::ofstream(input.metadata.at("ready").get<std::string>()) << getpid() << '\n';
+        }
         sleep(8);
         return 1;
     }
@@ -24,13 +41,23 @@ int main()
         std::cerr << std::string(1024 * 1024, 'x') << std::flush;
     }
     auto reply = execute(input);
-    if (mode == "wrong-id") {
+    if (mode == "wrong-id" || mode == "wrong-id-hold") {
         ++reply.id;
     }
     if (mode == "bad-history") {
         reply.metadata["history"][0]["source"] = 0;
     }
     auto bytes = encode(reply, Kind::Reply);
+    if (mode == "wrong-id-hold" || mode == "late-overflow") {
+        std::cout.write(bytes.data(), headerSize).flush();
+        if (mode == "late-overflow") {
+            usleep(100000);
+            std::cout.write(bytes.data() + headerSize, bytes.size() - headerSize);
+            std::cout << '!' << std::flush;
+        }
+        sleep(8);
+        return 1;
+    }
     if (mode == "truncated") {
         bytes.pop_back();
     }

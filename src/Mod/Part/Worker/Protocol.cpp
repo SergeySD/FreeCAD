@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 #include "Protocol.h"
 
+#include <algorithm>
 #include <istream>
 #include <set>
 #include <vector>
@@ -88,6 +89,7 @@ std::string encode(const Frame& frame, Kind kind)
     out << '}';
     const auto& json = buffer.bytes;
     std::string bytes = "FCOW";
+    bytes.reserve(headerSize + json.size() + frame.geometry.size());
     append(bytes, version);
     append(bytes, static_cast<std::uint16_t>(kind));
     append(bytes, frame.id);
@@ -109,6 +111,55 @@ std::size_t frameSize(std::string_view header, Kind kind)
     const auto geometry = integer<std::uint64_t>(header, 20);
     checkSizes(json, geometry);
     return headerSize + json + geometry;
+}
+
+void ReplyReader::append(std::string_view chunk)
+{
+    const auto take = [&](std::string& target, std::size_t size) {
+        const auto count = std::min(size - target.size(), chunk.size());
+        if (count) {
+            target.append(chunk.data(), count);
+            chunk.remove_prefix(count);
+        }
+    };
+    if (header.size() < headerSize) {
+        take(header, headerSize);
+        if (header.size() < headerSize) {
+            return;
+        }
+        const auto size = frameSize(header, Kind::Reply);
+        require(integer<std::uint64_t>(header, 8) == expectedId);
+        metadataSize = integer<std::uint32_t>(header, 16);
+        geometrySize = size - headerSize - metadataSize;
+    }
+
+    const auto metadataRead = decoded.is_null() ? metadata.size() : metadataSize;
+    if (chunk.size() > maxMetadata + maxGeometry - metadataRead - geometry.size()) {
+        throw Error(Failure::Limit, "OCCT reply exceeds size limit");
+    }
+    require(chunk.size() <= metadataSize + geometrySize - metadataRead - geometry.size());
+    if (decoded.is_null()) {
+        take(metadata, metadataSize);
+        if (metadata.size() < metadataSize) {
+            return;
+        }
+        // Check the build and OCCT versions before allocating the body.
+        decoded = parse(metadata);
+        std::string().swap(metadata);
+    }
+    if (!chunk.empty()) {
+        // Reserve once only after receiving actual geometry, never for a header alone.
+        if (geometry.empty()) {
+            geometry.reserve(geometrySize);
+        }
+        take(geometry, geometrySize);
+    }
+}
+
+Frame ReplyReader::finish()
+{
+    require(decoded.is_object() && geometry.size() == geometrySize);
+    return {expectedId, std::move(decoded), std::move(geometry)};
 }
 
 Frame read(std::istream& stream, Kind kind, std::uint64_t& id)

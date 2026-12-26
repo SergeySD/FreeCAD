@@ -3,6 +3,10 @@
 
 #include <gtest/gtest.h>
 #include <chrono>
+#include <cerrno>
+#include <csignal>
+#include <fstream>
+#include <QTemporaryDir>
 #include <cmath>
 #include <sstream>
 #include <thread>
@@ -143,6 +147,27 @@ TEST_F(Worker, chamferChecksFaceAndUnits)
         const auto reply = client.chamfer(box, selected, {{face}, 1, 2, false});
         EXPECT_TRUE(BRepCheck_Analyzer(reply.shape).IsValid());
         EXPECT_FALSE(reply.history.empty());
+        // Both orientations have identical volume. Match each original face
+        // by table position and measure the strip actually removed from it.
+        NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> original, decoded;
+        TopExp::MapShapes(box, TopAbs_FACE, original);
+        TopExp::MapShapes(reply.source, TopAbs_FACE, decoded);
+        int checked = 0;
+        for (const auto& row : reply.history) {
+            if (row.source.ShapeType() != TopAbs_FACE || row.modified.empty()) {
+                continue;
+            }
+            const auto& before = original(decoded.FindIndex(row.source));
+            if (!before.IsSame(adjacent[0]) && !before.IsSame(adjacent[1])) {
+                continue;
+            }
+            ASSERT_EQ(row.modified.size(), 1U);
+            GProp_GProps surface;
+            BRepGProp::SurfaceProperties(row.modified.front(), surface);
+            EXPECT_NEAR(surface.Mass(), before.IsSame(face) ? 90.0 : 80.0, 1e-6);
+            ++checked;
+        }
+        EXPECT_EQ(checked, 2);
     }
     auto input = chamferRequest(21, box, selected, {{unrelated}, 1, 2, false});
     EXPECT_EQ(client.exchange(input).metadata.at("status"), "INVALID_REQUEST");
@@ -233,6 +258,17 @@ TEST_F(Worker, compoundCutUsesEveryChild)
     const auto tool = BRepPrimAPI_MakeBox(gp_Pnt(5, 0, 0), 20, 10, 10).Shape();
     for (const auto& operands : {Shapes {group, tool}, Shapes {tool, group}}) {
         const auto reply = client.booleanOperation(operands, BooleanOp::Cut, 0);
+        // Group minus tool leaves two outer blocks. The reverse leaves
+        // one central block of the same total volume.
+        int solids = 0;
+        for (TopExp_Explorer it(reply.shape, TopAbs_SOLID); it.More(); it.Next()) {
+            ++solids;
+            GProp_GProps solid;
+            BRepGProp::VolumeProperties(it.Current(), solid);
+            EXPECT_NEAR(std::abs(solid.CentreOfMass().X() - 15.0),
+                        operands.front().IsSame(group) ? 12.5 : 0.0, 1e-6);
+        }
+        EXPECT_EQ(solids, operands.front().IsSame(group) ? 2 : 1);
         if (operands.front().IsSame(group)) {
             checkChildFaces(reply, 0);
         }
@@ -310,14 +346,36 @@ TEST_F(Worker, timeoutCancelAndMissingExecutable)
 TEST_F(Worker, cancelDuringComputation)
 {
     auto input = sample();
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const auto ready = dir.filePath(QStringLiteral("ready")).toStdString();
     input.metadata["test"] = "hang";
+    input.metadata["ready"] = ready;
     std::atomic_bool cancelled {false};
-    Client running {fixture.executable, 3000, &cancelled};
+    Client running {fixture.executable, 5000, &cancelled};
+    using Clock = std::chrono::steady_clock;
+    Clock::time_point started;
+    pid_t pid = 0;
     std::jthread cancel([&] {
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        const auto limit = Clock::now() + std::chrono::seconds(3);
+        while (Clock::now() < limit) {
+            if (std::ifstream(ready) >> pid && pid > 0) {
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        started = Clock::now();
         cancelled.store(true);
     });
     expectFailure(Failure::Cancelled, [&] { running.exchange(input); });
+    const auto returned = Clock::now();
+    cancel.join();
+    ASSERT_GT(pid, 0);
+    EXPECT_LT(returned - started, std::chrono::milliseconds(1500));
+    const int status = kill(pid, 0);
+    const int code = errno;
+    EXPECT_EQ(status, -1);
+    EXPECT_EQ(code, ESRCH);
     EXPECT_FALSE(client.fillet(box, edges(box, {1}), 1).shape.IsNull());
 }
 
@@ -352,6 +410,72 @@ TEST_F(Worker, corruptReplies)
         simulate(mode, Failure::Invalid);
     }
     simulate("limit", Failure::Limit);
+}
+
+TEST_F(Worker, rejectsHeaderBeforeWaitingForBody)
+{
+    simulate("wrong-id-hold", Failure::Invalid, 2000);
+    simulate("late-overflow", Failure::Invalid, 2000);
+    EXPECT_FALSE(client.fillet(box, edges(box, {1}), 1).shape.IsNull());
+}
+
+TEST_F(Worker, incompatibleMetadataBeforeBody)
+{
+    const auto input = sample();
+    const auto reply = execute(input);
+    auto bytes = encode(reply, Kind::Reply);
+    ASSERT_FALSE(reply.geometry.empty());
+    bytes.resize(bytes.size() - reply.geometry.size());
+    const auto pos = bytes.find("fcow-");
+    ASSERT_NE(pos, std::string::npos);
+    bytes[pos] = 'X';
+    ReplyReader reader(input.id);
+    expectFailure(Failure::Incompatible, [&] { reader.append(bytes); });
+}
+
+TEST_F(Worker, fragmentedReply)
+{
+    auto input = sample();
+    auto reply = execute(input);
+    const auto bytes = encode(reply, Kind::Reply);
+    ReplyReader reader(input.id);
+    for (const auto& byte : bytes) {
+        reader.append({&byte, 1});
+    }
+    auto result = reader.finish();
+    EXPECT_EQ(result.geometry, reply.geometry);
+    EXPECT_FALSE(decode(result, input).shape.IsNull());
+}
+
+TEST_F(Worker, simultaneousInputAndDiagnostics)
+{
+    auto input = sample();
+    input.metadata["test"] = "duplex";
+    input.metadata["padding"] = std::string(1024 * 1024, 'p');
+    Client limited {fixture.executable, 5000};
+    EXPECT_FALSE(decode(limited.exchange(input), input).shape.IsNull());
+}
+
+TEST_F(Worker, minimalEnvironment)
+{
+    const auto previous = qgetenv("FCOW_TEST_MARKER");
+    struct Restore
+    {
+        QByteArray value;
+        ~Restore()
+        {
+            if (value.isNull()) {
+                qunsetenv("FCOW_TEST_MARKER");
+            }
+            else {
+                qputenv("FCOW_TEST_MARKER", value);
+            }
+        }
+    } restore {previous};
+    ASSERT_TRUE(qputenv("FCOW_TEST_MARKER", "parent-only"));
+    auto input = sample();
+    input.metadata["test"] = "env";
+    EXPECT_FALSE(decode(fixture.exchange(input), input).shape.IsNull());
 }
 
 TEST_F(Worker, drainsDiagnostics)
@@ -396,6 +520,11 @@ TEST_F(Worker, productionCancellationHook)
 {
     auto stopped = client;
     stopped.cancelRequested = [] { return true; };
+    // Invalid operands would fail validation if preparation ran first.
+    expectFailure(Failure::Cancelled, [&] { stopped.fillet({}, {}, -1); });
+    expectFailure(Failure::Cancelled, [&] { stopped.chamfer({}, {}, {}); });
+    expectFailure(Failure::Cancelled, [&] { stopped.offset({}, {}); });
+    expectFailure(Failure::Cancelled, [&] { stopped.booleanOperation({}, BooleanOp::Cut, 0); });
     expectFailure(Failure::Cancelled, [&] { stopped.exchange(sample()); });
 }
 
