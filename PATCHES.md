@@ -2,7 +2,9 @@
 
 This file records why each patch exists and how it was made, so a patch can be
 recreated by hand if a rebase becomes too hard. The patches are applied in the
-order of `patches.txt` on top of `origin/releases/FreeCAD-26-3`. Patch 18 is based on patch 3. The rebuild script replays only its additional commits.
+order of `patches.txt` on top of `origin/releases/FreeCAD-26-3`. Patch 18 depends on patch 3, patches 19 and 20 depend on patch 18, and
+patch 21 depends on patch 20. The rebuild script snapshots the parent revisions
+before rebasing and replays only each branch's own commits.
 
 Status: patches 1-5, 7-13 and 15-17 are not merged upstream (2026-12-25). Patches 6 and
 14 hold fixes from upstream `main`.
@@ -473,11 +475,45 @@ document adds it to each recompute error.
 
 ## 18. patch/occt-worker
 
-**Experimental, disabled by default.** Based on `patch/occt-signal-guards`. Keep that branch earlier in the stack. The rebuild script tracks the previous parent in `refs/mine/worker-base` to rebase the extra commits separately.
+Based on patch 3. Installs FreeCADOcctWorker beside FreeCADCmd in bin.
+The helper isolates PartDesign Fillet and Chamfer, Cut/Fuse/Common via the
+supported TopoShape Boolean path, and the PerformByJoin part of 3D Offset.
+Keep the signal handlers for local work, including extrusion, Sketcher offset,
+local Part operations and explicit OFF. A missing helper fails the operation.
+The caller never retries a crashed operation locally.
 
-Build on macOS or Linux with `-DFREECAD_OCCT_WORKER=ON`. Install FreeCADOcctWorker next to FreeCADCmd in the bin directory. Start a fresh process with `FREECAD_OCCT_WORKER=all` for PartDesign Fillet and Chamfer, Cut/Fuse/Common via TopoShape::makeElementBoolean, and the PerformByJoin part of 3D Offset. Individual modes are fillet, chamfer, dressup, boolean and offset. Unset the variable and restart to use local computation. The original patch 3 remains in place for local paths.
+## 19. patch/occt-fillet-validity
 
-**Checks.** Run CTest OcctWorker and FreeCADCmd -t TestPartDesignApp in all mode. The integration checks and benchmarks are in `../_bmad-output/initiative-occt-crash-protection/stage-5`. Review findings and acceptance status are tracked in the initiative. Do not promote this experiment to my/stable until accepted.
+Checks the final PartDesign fillet after refinement and solid extraction in
+both paths. A failed recompute preserves the last published shape and placement.
+Changing Refine alone cannot turn an invalid result into a success. The #25134
+fixture at radius 34 exercises a self-intersecting result without a crash.
+
+## 20. patch/occt-worker-persistent
+
+Reuses a child on the calling thread for up to 64 requests. The caller expires
+an idle slot after 30 seconds. The child has a 35-second idle timeout and retires
+after a request if peak RSS reaches 256 MiB. Crashes, exchange failures and
+cancellation during a request discard the process. A separate child handles
+the next request.
+
+## 21. patch/occt-worker-defaults
+
+FreeCAD Mine on macOS builds the helper and uses all supported operations with
+reuse by default. If an existing CMake cache has the feature disabled, configure
+once with `pixi run configure-rel-with-deb-info -DFREECAD_OCCT_WORKER=ON`.
+Linux remains opt-in. The policy is read when Part loads. Restart after changes.
+
+- Local computation with signal guards: `FREECAD_OCCT_WORKER=off pixi run freecad`.
+- Single-use helper: `FREECAD_OCCT_WORKER_PERSISTENT=0 pixi run freecad`.
+- Limit isolation by setting FREECAD_OCCT_WORKER to fillet, chamfer, dressup,
+  boolean or offset. Unset both variables to restore the macOS defaults.
+- Disable the helper at build time with `-DFREECAD_OCCT_WORKER=OFF`.
+
+Run CTest OcctWorker tests and FreeCADCmd -t TestPartDesignApp. The integration
+test checks launch count without either environment variable on macOS. Test
+records are in `../_bmad-output/initiative-occt-crash-protection/stage-5`.
+The separate daily checkout is managed by update-stable.sh.
 
 ---
 

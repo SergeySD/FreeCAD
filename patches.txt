@@ -17,3 +17,6 @@ patch/assembly-insert-from-group
 patch/attachment-loop
 patch/joint-error-label
 patch/occt-worker
+patch/occt-fillet-validity
+patch/occt-worker-persistent
+patch/occt-worker-defaults

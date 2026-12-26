@@ -18,25 +18,44 @@ old=$(git rev-parse -q --verify "$OLD_REF" || echo "$new")
 
 patches=$(grep -v '^\s*#' "$TOOLS/patches.txt" | grep -v '^\s*$')
 
-# Worker edits the same guard sites as patch 3. Replay only its own commits.
-worker=patch/occt-worker
-guards=patch/occt-signal-guards
-if grep -Fxq "$worker" <<< "$patches"; then
-  printf '%s\n' "$patches" | awk -v g="$guards" -v w="$worker" '
-    $0 == g { seen=1 }
-    $0 == w && !seen { exit 1 }
-  ' || { echo "Place $guards before $worker."; exit 1; }
-  # Keep the old parent across a failed rebase of another patch.
-  guard_tip=$(git rev-parse -q --verify refs/mine/worker-base || git rev-parse "$guards")
-  git update-ref refs/mine/worker-base "$guard_tip"
-fi
+# Dependent patches replay only the commits above their immediate parent.
+patch_parent() {
+  case "$1" in
+    patch/occt-worker) echo patch/occt-signal-guards ;;
+    patch/occt-fillet-validity|patch/occt-worker-persistent) echo patch/occt-worker ;;
+    patch/occt-worker-defaults) echo patch/occt-worker-persistent ;;
+    *) echo "$new" ;;
+  esac
+}
+
+parent_ref() {
+  case "$1" in
+    patch/occt-worker) echo refs/mine/worker-base ;;
+    *) echo "refs/mine/${1#patch/}-base" ;;
+  esac
+}
+
+# Snapshot all parents before rebasing any of them. Keep these refs on failure
+# so that a resumed run still knows where each branch's own changes begin.
+seen=" "
+for b in $patches; do
+  parent=$(patch_parent "$b")
+  if [ "$parent" != "$new" ]; then
+    [[ "$seen" == *" $parent "* ]] || { echo "Place $parent before $b."; exit 1; }
+    ref=$(parent_ref "$b")
+    if ! git rev-parse -q --verify "$ref" >/dev/null; then
+      git update-ref "$ref" "$(git merge-base "$parent" "$b")"
+    fi
+  fi
+  seen="$seen$b "
+done
 
 for b in $patches; do
-  target=$new
+  parent=$(patch_parent "$b")
+  target=$(git rev-parse "$parent")
   previous=$old
-  if [ "$b" = "$worker" ]; then
-    target=$(git rev-parse "$guards")
-    previous=$guard_tip
+  if [ "$parent" != "$new" ]; then
+    previous=$(git rev-parse "$(parent_ref "$b")")
   fi
   if git merge-base --is-ancestor "$target" "$b"; then
     echo "= $b already on $target"
@@ -49,14 +68,18 @@ done
 
 git switch -q -C my/freecad "$new"
 for b in $patches; do
-  target=$new
-  if [ "$b" = "$worker" ]; then target=$guards; fi
-  git cherry-pick "$target..$b" >/dev/null
+  target=$(patch_parent "$b")
+  if [ "$(git rev-list --count "$target..$b")" -gt 0 ]; then
+    git cherry-pick "$target..$b" >/dev/null
+  fi
 done
 git update-ref "$OLD_REF" "$new"
-if grep -Fxq "$worker" <<< "$patches"; then
-  git update-ref refs/mine/worker-base "$guards"
-fi
+for b in $patches; do
+  parent=$(patch_parent "$b")
+  if [ "$parent" != "$new" ]; then
+    git update-ref "$(parent_ref "$b")" "$parent"
+  fi
+done
 
 echo
 echo "my/freecad = $BASE ($(git rev-parse --short "$new")) + patches:"
