@@ -18,21 +18,45 @@ old=$(git rev-parse -q --verify "$OLD_REF" || echo "$new")
 
 patches=$(grep -v '^\s*#' "$TOOLS/patches.txt" | grep -v '^\s*$')
 
+# Worker edits the same guard sites as patch 3. Replay only its own commits.
+worker=patch/occt-worker
+guards=patch/occt-signal-guards
+if grep -Fxq "$worker" <<< "$patches"; then
+  printf '%s\n' "$patches" | awk -v g="$guards" -v w="$worker" '
+    $0 == g { seen=1 }
+    $0 == w && !seen { exit 1 }
+  ' || { echo "Place $guards before $worker."; exit 1; }
+  # Keep the old parent across a failed rebase of another patch.
+  guard_tip=$(git rev-parse -q --verify refs/mine/worker-base || git rev-parse "$guards")
+  git update-ref refs/mine/worker-base "$guard_tip"
+fi
+
 for b in $patches; do
-  if git merge-base --is-ancestor "$new" "$b"; then
-    echo "= $b already on $BASE"
+  target=$new
+  previous=$old
+  if [ "$b" = "$worker" ]; then
+    target=$(git rev-parse "$guards")
+    previous=$guard_tip
+  fi
+  if git merge-base --is-ancestor "$target" "$b"; then
+    echo "= $b already on $target"
   else
     echo "> rebase $b"
-    git rebase --onto "$new" "$old" "$b"
+    git rebase --onto "$target" "$previous" "$b"
   fi
-  [ "$(git rev-list --count "$new..$b")" -gt 0 ] || echo "! $b is empty now: upstream may have merged it. Remove it from patches.txt."
+  [ "$(git rev-list --count "$target..$b")" -gt 0 ] || echo "! $b is empty now: upstream may have merged it. Remove it from patches.txt."
 done
 
 git switch -q -C my/freecad "$new"
 for b in $patches; do
-  git cherry-pick "$new..$b" >/dev/null
+  target=$new
+  if [ "$b" = "$worker" ]; then target=$guards; fi
+  git cherry-pick "$target..$b" >/dev/null
 done
 git update-ref "$OLD_REF" "$new"
+if grep -Fxq "$worker" <<< "$patches"; then
+  git update-ref refs/mine/worker-base "$guards"
+fi
 
 echo
 echo "my/freecad = $BASE ($(git rev-parse --short "$new")) + patches:"

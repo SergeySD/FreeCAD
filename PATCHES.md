@@ -2,7 +2,7 @@
 
 This file records why each patch exists and how it was made, so a patch can be
 recreated by hand if a rebase becomes too hard. The patches are applied in the
-order of `patches.txt` on top of `origin/releases/FreeCAD-26-3`.
+order of `patches.txt` on top of `origin/releases/FreeCAD-26-3`. Patch 18 is based on patch 3. The rebuild script replays only its additional commits.
 
 Status: patches 1-5, 7-13 and 15-17 are not merged upstream (2026-12-25). Patches 6 and
 14 hold fixes from upstream `main`.
@@ -468,6 +468,16 @@ document adds it to each recompute error.
 
 **Tests.** `bin/FreeCADCmd -t TestAssemblyWorkbench`
 (`test_broken_joint_reference_message_has_no_label`).
+
+---
+
+## 18. patch/occt-worker
+
+**Experimental, disabled by default.** Based on `patch/occt-signal-guards`. Keep that branch earlier in the stack. The rebuild script tracks the previous parent in `refs/mine/worker-base` to rebase the extra commits separately.
+
+Build on macOS or Linux with `-DFREECAD_OCCT_WORKER=ON`. Install FreeCADOcctWorker next to FreeCADCmd in the bin directory. Start a fresh process with `FREECAD_OCCT_WORKER=all` for PartDesign Fillet and Chamfer, Cut/Fuse/Common via TopoShape::makeElementBoolean, and the PerformByJoin part of 3D Offset. Individual modes are fillet, chamfer, dressup, boolean and offset. Unset the variable and restart to use local computation. The original patch 3 remains in place for local paths.
+
+**Checks.** Run CTest OcctWorker and FreeCADCmd -t TestPartDesignApp in all mode. The integration checks and benchmarks are in `../_bmad-output/initiative-occt-crash-protection/stage-5`. Review findings and acceptance status are tracked in the initiative. Do not promote this experiment to my/stable until accepted.
 
 ---
 

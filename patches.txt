@@ -16,3 +16,4 @@ patch/backport-workbench-fixes
 patch/assembly-insert-from-group
 patch/attachment-loop
 patch/joint-error-label
+patch/occt-worker
