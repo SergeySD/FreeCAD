@@ -2,7 +2,7 @@
 
 This file records why each patch exists and how it was made, so a patch can be
 recreated by hand if a rebase becomes too hard. The patches are applied in the
-order of `patches.txt` on top of `origin/releases/FreeCAD-26-3`. Patch 18 depends on patch 3, patches 19 and 20 depend on patch 18, and
+order of `patches.txt` on top of `origin/releases/FreeCAD-26-3`. Patches 18 and 22 depend on patch 3, patches 19 and 20 depend on patch 18, and
 patch 21 depends on patch 20. The rebuild script snapshots the parent revisions
 before rebasing and replays only each branch's own commits.
 
@@ -514,6 +514,18 @@ Run CTest OcctWorker tests and FreeCADCmd -t TestPartDesignApp. The integration
 test checks launch count without either environment variable on macOS. Test
 records are in `../_bmad-output/initiative-occt-crash-protection/stage-5`.
 The separate daily checkout is managed by update-stable.sh.
+
+## 22. patch/occt-compound-cut-history
+
+RecursiveCutCompound saves Modified and Generated images after each local cut,
+before the next Build replaces its history. Mark a source as removed only after
+checking all siblings for surviving shapes and modified results. This keeps a
+fillet on the first solid when the cutter moves. Worker history is unchanged.
+Previously saved incorrect references may still need manual repair.
+
+Run FreeCADCmd with each of `-t PartDesignTests.TestBoolean` and `-t TestPartApp`
+both with default settings and with `FREECAD_OCCT_WORKER=off`. The regression
+test is `testCompoundCutKeepsFilletOnFirstSolid`.
 
 ---
 

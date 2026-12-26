@@ -21,7 +21,7 @@ patches=$(grep -v '^\s*#' "$TOOLS/patches.txt" | grep -v '^\s*$')
 # Dependent patches replay only the commits above their immediate parent.
 patch_parent() {
   case "$1" in
-    patch/occt-worker) echo patch/occt-signal-guards ;;
+    patch/occt-worker|patch/occt-compound-cut-history) echo patch/occt-signal-guards ;;
     patch/occt-fillet-validity|patch/occt-worker-persistent) echo patch/occt-worker ;;
     patch/occt-worker-defaults) echo patch/occt-worker-persistent ;;
     *) echo "$new" ;;
