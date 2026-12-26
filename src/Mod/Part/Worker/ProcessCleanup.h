@@ -1,26 +1,57 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 #pragma once
 
+#include <chrono>
+#include <future>
 #include <memory>
+#include <mutex>
+#include <vector>
 #include <QProcess>
 #include <QThread>
 
 namespace OcctWorker::detail
 {
-// Internal handoff, also exercised directly when a normal kill is too fast
-// to trigger the fallback deterministically.
+// Retain asynchronous jobs until complete, including at module unload.
+// Neither the caller nor the adopted worker thread needs a Qt event loop.
+template<class Launch>
+void reapWith(std::unique_ptr<QProcess> process, Launch launch)
+{
+    static std::mutex mutex;
+    static std::vector<std::future<void>> jobs;
+    try {
+        std::promise<std::unique_ptr<QProcess>> transfer;
+        std::lock_guard lock(mutex);
+        std::erase_if(jobs, [](const auto& job) {
+            return job.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+        });
+        jobs.reserve(jobs.size() + 1);
+        jobs.push_back(launch([pending = transfer.get_future()]() mutable {
+            if (auto child = pending.get()) {
+                // Qt permits pulling a parentless object with no thread affinity.
+                child->moveToThread(QThread::currentThread());
+                child->kill();
+                child->waitForFinished(-1);
+            }
+        }));
+        process->moveToThread(nullptr);
+        if (!process->thread()) {
+            transfer.set_value(std::move(process));
+            return;
+        }
+        transfer.set_value(nullptr);
+    }
+    catch (const std::system_error&) {
+        // Thread creation failed before ownership changed.
+    }
+    // Last resort if launch or the affinity change failed.
+    process->kill();
+    process->waitForFinished(-1);
+}
+
 inline void reapAsync(std::unique_ptr<QProcess> process)
 {
-    // Destroying a running QProcess waits for exit. Keep the object and its
-    // final wait on the same background thread, without any caller callbacks.
-    auto* reaper = QThread::create([child = process.get()] {
-        std::unique_ptr<QProcess> owner(child);
-        child->kill();
-        child->waitForFinished(-1);
+    reapWith(std::move(process), [](auto task) {
+        return std::async(std::launch::async, std::move(task));
     });
-    QObject::connect(reaper, &QThread::finished, reaper, &QObject::deleteLater);
-    process->moveToThread(reaper);
-    process.release();
-    reaper->start();
 }
 }  // namespace OcctWorker::detail

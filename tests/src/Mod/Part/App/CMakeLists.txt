@@ -73,6 +73,10 @@ if(TARGET FreeCADOcctWorker)
     add_executable(OcctWorkerFaultFixture OcctWorkerFaultFixture.cpp)
     target_include_directories(OcctWorkerFaultFixture PRIVATE ${CMAKE_SOURCE_DIR}/src/Mod/Part/Worker)
     target_link_libraries(OcctWorkerFaultFixture PRIVATE OcctWorkerProtocol)
+    add_executable(OcctWorkerWatchdogFixture OcctWorkerWatchdogFixture.cpp
+        ${CMAKE_SOURCE_DIR}/src/Mod/Part/Worker/Main.cpp)
+    target_include_directories(OcctWorkerWatchdogFixture PRIVATE ${CMAKE_SOURCE_DIR}/src/Mod/Part/Worker)
+    target_link_libraries(OcctWorkerWatchdogFixture PRIVATE OcctWorkerProtocol)
     add_executable(OcctWorker_tests_run OcctWorker.cpp)
     target_include_directories(OcctWorker_tests_run PRIVATE ${CMAKE_SOURCE_DIR}/src/Mod/Part/Worker)
     target_link_libraries(OcctWorker_tests_run PRIVATE OcctWorkerClient GTest::gtest_main)
@@ -80,7 +84,7 @@ if(TARGET FreeCADOcctWorker)
         WORKER_PATH="$<TARGET_FILE:FreeCADOcctWorker>"
         FIXTURE_PATH="$<TARGET_FILE:OcctWorkerFaultFixture>"
         BREP_PATH="${CMAKE_BINARY_DIR}/tests/brepfiles/oversized-fillet-25134.brep")
-    add_dependencies(OcctWorker_tests_run FreeCADOcctWorker OcctWorkerFaultFixture)
+    add_dependencies(OcctWorker_tests_run FreeCADOcctWorker OcctWorkerFaultFixture OcctWorkerWatchdogFixture)
     add_test(NAME OcctWorker COMMAND OcctWorker_tests_run)
     add_executable(OcctWorkerShutdown OcctWorkerShutdown.cpp)
     target_include_directories(OcctWorkerShutdown PRIVATE ${CMAKE_SOURCE_DIR}/src/Mod/Part/Worker)
@@ -90,7 +94,8 @@ if(TARGET FreeCADOcctWorker)
     set_tests_properties(OcctWorkerExit PROPERTIES TIMEOUT 15)
     add_test(NAME OcctWorkerWatchdog
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/OcctWorkerWatchdog.py"
-                "$<TARGET_FILE:FreeCADOcctWorker>")
+                "$<TARGET_FILE:FreeCADOcctWorker>" "$<TARGET_FILE:OcctWorkerWatchdogFixture>"
+                "$<TARGET_FILE:OcctWorkerFaultFixture>")
     set_tests_properties(OcctWorkerWatchdog PROPERTIES TIMEOUT 80 LABELS "Slow")
     if(BUILD_PART_DESIGN)
         add_library(OcctWorkerCancel MODULE OcctWorkerCancel.cpp)
