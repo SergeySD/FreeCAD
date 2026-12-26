@@ -2581,12 +2581,15 @@ void isolatedBoolean(TopoShape& result, std::vector<TopoShape> inputs,
         OcctWorker::require(!it.More());
         const OcctWorker::HistoryMapper history(reply.history);
         if (Base::Sequencer().wasCanceled()) {
-            throw Base::CADKernelError("User aborted");
+            throw Base::AbortException("User aborted");
         }
         result.makeShapeWithElementMap(reply.shape, history, inputs, op, policy);
         Base::Console().log("OCCT worker: boolean completed\n");
     }
     catch (const OcctWorker::Error& e) {
+        if (e.code == OcctWorker::Failure::Cancelled) {
+            throw Base::AbortException("User aborted");
+        }
         throw Base::CADKernelError(e.what());
     }
 }
@@ -2639,6 +2642,9 @@ TopoShape& TopoShape::makeElementOffset(
             Base::Console().log("OCCT worker: offset completed\n");
         }
         catch (const OcctWorker::Error& e) {
+            if (e.code == OcctWorker::Failure::Cancelled) {
+                throw Base::AbortException("User aborted");
+            }
             throw Base::CADKernelError(e.what());
         }
     }
@@ -2674,7 +2680,7 @@ TopoShape& TopoShape::makeElementOffset(
     if (fill == FillType::noFill) {
 #ifdef FC_USE_OCCT_WORKER
         if (isolated && Base::Sequencer().wasCanceled()) {
-            throw Base::CADKernelError("User aborted");
+            throw Base::AbortException("User aborted");
         }
 #endif
         *this = res;
@@ -2782,7 +2788,7 @@ TopoShape& TopoShape::makeElementOffset(
     candidate.makeShapeWithElementMap(outputShape, MapperSewing(sewTool), shapes, op);
 #ifdef FC_USE_OCCT_WORKER
     if (isolated && Base::Sequencer().wasCanceled()) {
-        throw Base::CADKernelError("User aborted");
+        throw Base::AbortException("User aborted");
     }
 #endif
     *this = candidate;
@@ -6456,7 +6462,7 @@ TopoShape& TopoShape::makeElementBoolean(
         isolatedBoolean(candidate, inputs, operation, mk->FuzzyValue(), op, elementMapPolicy);
         candidate.makeElementShell(true, nullptr, elementMapPolicy);
         if (Base::Sequencer().wasCanceled()) {
-            throw Base::CADKernelError("User aborted");
+            throw Base::AbortException("User aborted");
         }
         *this = candidate;
         return *this;

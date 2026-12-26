@@ -39,6 +39,9 @@ Part::TopoShape isolatedDressUp(
         return result;
     }
     catch (const OcctWorker::Error& error) {
+        if (error.code == OcctWorker::Failure::Cancelled) {
+            throw Base::AbortException("User aborted");
+        }
         // Do not repeat an operation that may have killed the child in FreeCAD.
         throw Base::RuntimeError(error.what());
     }
