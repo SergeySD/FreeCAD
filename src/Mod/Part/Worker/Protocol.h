@@ -2,7 +2,7 @@
 #pragma once
 
 #include <cstdint>
-#include <iosfwd>
+#include <streambuf>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -16,7 +16,7 @@ constexpr std::size_t maxMetadata = 8 * 1024 * 1024;
 constexpr std::size_t maxGeometry = 256 * 1024 * 1024;
 
 enum class Kind : std::uint16_t { Request = 1, Reply = 2 };
-enum class Failure { Invalid, Incompatible, Model, Limit, Launch, Crash, Timeout, Cancelled };
+enum class Failure { Invalid, Incompatible, Model, History, Limit, Launch, Crash, Timeout, Cancelled };
 
 struct Error: std::runtime_error
 {
@@ -24,6 +24,34 @@ struct Error: std::runtime_error
     Error(Failure code, const char* message)
         : std::runtime_error(message), code(code)
     {}
+};
+
+// Stop producers before the next write crosses the wire limit.
+class LimitedBuffer final: public std::streambuf
+{
+public:
+    explicit LimitedBuffer(std::size_t limit): limit(limit) {}
+    std::string bytes;
+
+private:
+    std::size_t limit;
+    std::streamsize xsputn(const char* data, std::streamsize count) override
+    {
+        if (std::size_t(count) > limit - bytes.size()) {
+            throw Error(Failure::Limit, "OCCT frame exceeds size limit");
+        }
+        bytes.append(data, count);
+        return count;
+    }
+
+    int_type overflow(int_type value) override
+    {
+        if (!traits_type::eq_int_type(value, traits_type::eof())) {
+            const char byte = traits_type::to_char_type(value);
+            xsputn(&byte, 1);
+        }
+        return traits_type::not_eof(value);
+    }
 };
 
 struct Frame

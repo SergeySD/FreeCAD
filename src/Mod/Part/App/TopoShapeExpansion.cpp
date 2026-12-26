@@ -2580,6 +2580,9 @@ void isolatedBoolean(TopoShape& result, std::vector<TopoShape> inputs,
         }
         OcctWorker::require(!it.More());
         const OcctWorker::HistoryMapper history(reply.history);
+        if (Base::Sequencer().wasCanceled()) {
+            throw Base::CADKernelError("User aborted");
+        }
         result.makeShapeWithElementMap(reply.shape, history, inputs, op, policy);
         Base::Console().log("OCCT worker: boolean completed\n");
     }
@@ -2669,6 +2672,11 @@ TopoShape& TopoShape::makeElementOffset(
         }
     }
     if (fill == FillType::noFill) {
+#ifdef FC_USE_OCCT_WORKER
+        if (isolated && Base::Sequencer().wasCanceled()) {
+            throw Base::CADKernelError("User aborted");
+        }
+#endif
         *this = res;
         return *this;
     }
@@ -2770,8 +2778,14 @@ TopoShape& TopoShape::makeElementOffset(
     shapes.push_back(shape);
     shapes.push_back(res);
     shapes.push_back(perimeterCompound);
-    *this = TopoShape(Tag, Hasher)
-                .makeShapeWithElementMap(outputShape, MapperSewing(sewTool), shapes, op);
+    TopoShape candidate(Tag, Hasher);
+    candidate.makeShapeWithElementMap(outputShape, MapperSewing(sewTool), shapes, op);
+#ifdef FC_USE_OCCT_WORKER
+    if (isolated && Base::Sequencer().wasCanceled()) {
+        throw Base::CADKernelError("User aborted");
+    }
+#endif
+    *this = candidate;
     return *this;
 }
 
@@ -6438,9 +6452,15 @@ TopoShape& TopoShape::makeElementBoolean(
         const auto operation = mk->Operation() == BOPAlgo_CUT ? OcctWorker::BooleanOp::Cut
             : mk->Operation() == BOPAlgo_FUSE ? OcctWorker::BooleanOp::Fuse
                                               : OcctWorker::BooleanOp::Common;
-        isolatedBoolean(*this, inputs, operation, mk->FuzzyValue(), op, elementMapPolicy);
+        TopoShape candidate(Tag, Hasher);
+        isolatedBoolean(candidate, inputs, operation, mk->FuzzyValue(), op, elementMapPolicy);
+        candidate.makeElementShell(true, nullptr, elementMapPolicy);
+        if (Base::Sequencer().wasCanceled()) {
+            throw Base::CADKernelError("User aborted");
+        }
+        *this = candidate;
+        return *this;
     }
-    else
 #endif
     {
 #if OCC_VERSION_HEX >= 0x070600

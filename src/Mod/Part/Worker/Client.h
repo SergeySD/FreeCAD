@@ -14,6 +14,9 @@ struct Client
     int timeoutMs = 30000;
     const std::atomic_bool* cancelled = nullptr;
 
+    bool (*cancelRequested)() = nullptr;
+
+    void checkCancellation() const;
     Frame exchange(const Frame& input) const;
     Result booleanOperation(const Shapes& operands, BooleanOp op, double fuzzy) const;
     Result offset(const TopoDS_Shape& source, const Offset& params) const;

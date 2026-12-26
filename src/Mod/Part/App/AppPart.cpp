@@ -214,6 +214,10 @@
 #include <App/Services.h>
 #include <Services.h>
 
+#ifdef FC_USE_OCCT_WORKER
+#include "../Worker/PartBridge.h"
+#endif
+
 namespace Part
 {
 extern PyObject* initModule();
@@ -246,6 +250,11 @@ PyMOD_INIT_FUNC(Part)
     Base::Console().log("Loading Part module... done\n");
 
     Py::Object module(partModule);
+#ifdef FC_USE_OCCT_WORKER
+    using namespace OcctWorker;
+    module.setAttr("_occtWorkerFillet", Py::Boolean(enabled(Operation::Fillet)));
+    module.setAttr("_occtWorkerChamfer", Py::Boolean(enabled(Operation::Chamfer)));
+#endif
     module.setAttr("OCC_VERSION", Py::String(OCC_VERSION_STRING_EXT));
 
     // C++ exceptions

@@ -14,6 +14,7 @@
 #include <GProp_GProps.hxx>
 #include <TopExp.hxx>
 #include <TopoDS_Compound.hxx>
+#include <TopoDS_Iterator.hxx>
 #include <TopExp_Explorer.hxx>
 #include <NCollection_IndexedMap.hxx>
 #include <TopTools_ShapeMapHasher.hxx>
@@ -184,6 +185,44 @@ TEST_F(Worker, booleanKeepsOperandOrderAndHistory)
     EXPECT_EQ(client.exchange(input).metadata.at("status"), "INVALID_REQUEST");
 }
 
+void checkChildFaces(const Result& reply, int compoundIndex)
+{
+    TopoDS_Iterator operand(reply.source);
+    if (compoundIndex) {
+        operand.Next();
+    }
+    int count = 0;
+    for (TopoDS_Iterator child(operand.Value()); child.More(); child.Next()) {
+        NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> faces;
+        TopExp::MapShapes(child.Value(), TopAbs_FACE, faces);
+        bool mapped = false;
+        for (const auto& row : reply.history) {
+            if (faces.Contains(row.source) && !row.modified.empty()) {
+                mapped = true;
+                EXPECT_FALSE(row.deleted);
+            }
+        }
+        EXPECT_TRUE(mapped) << "child " << count;
+        ++count;
+    }
+    EXPECT_EQ(count, 2);
+}
+
+TEST_F(Worker, overlappingToolHistory)
+{
+    BRep_Builder builder;
+    TopoDS_Compound tools;
+    builder.MakeCompound(tools);
+    for (int z : {-1, 4}) {
+        builder.Add(tools, BRepPrimAPI_MakeBox(gp_Pnt(2, 2, z), 4, 4, 7).Shape());
+    }
+    const auto reply = client.booleanOperation({box, tools}, BooleanOp::Cut, 0);
+    checkChildFaces(reply, 1);
+    GProp_GProps properties;
+    BRepGProp::VolumeProperties(reply.shape, properties);
+    EXPECT_NEAR(properties.Mass(), 840, 1e-6);
+}
+
 TEST_F(Worker, compoundCutUsesEveryChild)
 {
     BRep_Builder builder;
@@ -194,6 +233,9 @@ TEST_F(Worker, compoundCutUsesEveryChild)
     const auto tool = BRepPrimAPI_MakeBox(gp_Pnt(5, 0, 0), 20, 10, 10).Shape();
     for (const auto& operands : {Shapes {group, tool}, Shapes {tool, group}}) {
         const auto reply = client.booleanOperation(operands, BooleanOp::Cut, 0);
+        if (operands.front().IsSame(group)) {
+            checkChildFaces(reply, 0);
+        }
         GProp_GProps properties;
         BRepGProp::VolumeProperties(reply.shape, properties);
         EXPECT_NEAR(properties.Mass(), 1000, 1e-6);
@@ -229,6 +271,20 @@ TEST_F(Worker, offsetSolidAndOpenFace)
         }
     }
     EXPECT_EQ(images, 4);
+    auto sheetInput = offsetRequest(42, face.Current(), fill);
+    auto bad = client.exchange(sheetInput);
+    const auto& outputs = bad.metadata.at("outputs");
+    bool checked = false;
+    for (auto& row : bad.metadata["history"]) {
+        if (row.contains("offsetEdges")) {
+            checked = true;
+            ASSERT_EQ(outputs.back().at(3), int(TopAbs_FACE));
+            row["offsetEdges"][0][0] = outputs.size();
+            expectFailure(Failure::Invalid, [&] { decode(bad, sheetInput); });
+            break;
+        }
+    }
+    EXPECT_TRUE(checked);
     auto input = offsetRequest(41, box, params);
     input.metadata["join"] = 99;
     EXPECT_EQ(client.exchange(input).metadata.at("status"), "INVALID_REQUEST");
@@ -311,7 +367,7 @@ TEST_F(Worker, protocolHeaderAndErrorCodes)
     const auto bytes = encode(input, Kind::Request);
     EXPECT_EQ(bytes.substr(0, 16), std::string("FCOW\1\0\1\0\10\7\6\5\4\3\2\1", 16));
     EXPECT_EQ(bytes.size(), frameSize(bytes, Kind::Request));
-    for (auto code : {Failure::Invalid, Failure::Model, Failure::Incompatible, Failure::Limit}) {
+    for (auto code : {Failure::Invalid, Failure::Model, Failure::History, Failure::Incompatible, Failure::Limit}) {
         auto raw = encode(failure(input.id, code), Kind::Reply);
         std::istringstream stream(raw);
         std::uint64_t id;
@@ -319,6 +375,41 @@ TEST_F(Worker, protocolHeaderAndErrorCodes)
         EXPECT_EQ(id, input.id);
         expectFailure(code, [&] { decode(reply, input); });
     }
+}
+
+TEST_F(Worker, substitutedSource)
+{
+    const auto input = sample();
+    const auto larger = BRepPrimAPI_MakeBox(12, 10, 10).Shape();
+    const auto other = request(input.id, larger, edges(larger, {1}), 1);
+    ASSERT_EQ(input.metadata, other.metadata);
+    auto reply = client.exchange(other);
+    const auto correct = client.exchange(input);
+    ASSERT_NE(reply.metadata.at("sourceCrc"), correct.metadata.at("sourceCrc"));
+    expectFailure(Failure::Invalid, [&] { decode(reply, input); });
+    // Check the decoded geometry independently of the correlation field.
+    reply.metadata["sourceCrc"] = correct.metadata.at("sourceCrc");
+    expectFailure(Failure::Invalid, [&] { decode(reply, input); });
+}
+
+TEST_F(Worker, productionCancellationHook)
+{
+    auto stopped = client;
+    stopped.cancelRequested = [] { return true; };
+    expectFailure(Failure::Cancelled, [&] { stopped.exchange(sample()); });
+}
+
+TEST_F(Worker, boundedSerialization)
+{
+    LimitedBuffer buffer(3);
+    std::ostream out(&buffer);
+    out.exceptions(std::ios::badbit | std::ios::failbit);
+    out << "abc";
+    expectFailure(Failure::Limit, [&] { out << "d"; });
+    EXPECT_EQ(buffer.bytes, "abc");
+    auto input = sample();
+    input.metadata["extra"] = std::string(maxMetadata, 'x');
+    expectFailure(Failure::Limit, [&] { encode(input, Kind::Request); });
 }
 
 TEST_F(Worker, invalidFrames)

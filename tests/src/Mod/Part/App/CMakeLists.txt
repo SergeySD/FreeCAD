@@ -82,4 +82,10 @@ if(TARGET FreeCADOcctWorker)
         BREP_PATH="${CMAKE_BINARY_DIR}/tests/brepfiles/oversized-fillet-25134.brep")
     add_dependencies(OcctWorker_tests_run FreeCADOcctWorker OcctWorkerFaultFixture)
     add_test(NAME OcctWorker COMMAND OcctWorker_tests_run)
+    if(BUILD_PART_DESIGN)
+        add_test(NAME OcctWorkerIntegration
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/OcctWorkerIntegration.py"
+                    "$<TARGET_FILE:FreeCADMainCmd>")
+        set_tests_properties(OcctWorkerIntegration PROPERTIES TIMEOUT 120)
+    endif()
 endif()

@@ -21,10 +21,10 @@
 # *                                                                         *
 # ***************************************************************************
 
-import os
 import unittest
 
 import FreeCAD
+import Part
 import TestSketcherApp
 
 
@@ -128,10 +128,18 @@ class TestChamfer(unittest.TestCase):
                 self.assertAlmostEqual(chamfer.Shape.Solids[0].CenterOfMass.x, expectedX, places=6)
 
         names = chamfer.Shape.ElementMap
+        protected = getattr(Part, "_occtWorkerChamfer", False)
+        previous = chamfer.Shape
+        placement = chamfer.Placement
+        if protected:
+            box.Placement = FreeCAD.Placement(FreeCAD.Vector(3, 4, 5), placement.Rotation)
         chamfer.Size = 100
         self.Doc.recompute()
         self.assertFalse(chamfer.isValid())
-        if os.environ.get("FREECAD_OCCT_WORKER") in ("chamfer", "dressup", "all"):
+        if protected:
+            self.assertNotEqual(box.Placement, placement)
+            self.assertEqual(chamfer.Placement, placement)
+            self.assertTrue(chamfer.Shape.isSame(previous))
             self.assertIn("Chamfer construction failed", chamfer.getStatusString())
             self.assertEqual(chamfer.Shape.ElementMap, names)
             chamfer.Refine = not chamfer.Refine
@@ -141,6 +149,8 @@ class TestChamfer(unittest.TestCase):
         chamfer.Size = 1
         self.Doc.recompute()
         self.assertTrue(chamfer.isValid())
+        if protected:
+            self.assertEqual(chamfer.Placement, box.Placement)
         self.assertEqual(chamfer.Shape.ElementMap, names)
 
     def tearDown(self):
