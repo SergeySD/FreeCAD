@@ -2,11 +2,31 @@
 #pragma once
 #include "Geometry.h"
 
+#include <QDeadlineTimer>
+#include <QProcess>
 #include <QString>
+#include <memory>
 #include <atomic>
 
 namespace OcctWorker
 {
+// Owned by a single calling thread. Never share a QProcess between threads.
+class Session
+{
+public:
+    ~Session();
+    void reset();
+    qint64 pid() const { return idle ? idle->processId() : 0; }
+
+private:
+    friend struct Client;
+    std::unique_ptr<QProcess> idle;
+    std::unique_ptr<QObject> listener;
+    std::uint64_t device = 0;
+    std::uint64_t inode = 0;
+    QDeadlineTimer expires;
+};
+
 // The application supplies the absolute path from its own distribution.
 struct Client
 {
@@ -16,11 +36,16 @@ struct Client
 
     bool (*cancelRequested)() = nullptr;
 
+    Session* session = nullptr;
+
     void checkCancellation() const;
     Frame exchange(const Frame& input) const;
     Result booleanOperation(const Shapes& operands, BooleanOp op, double fuzzy) const;
     Result offset(const TopoDS_Shape& source, const Offset& params) const;
     Result chamfer(const TopoDS_Shape& base, const Shapes& edges, const Chamfer& params) const;
     Result fillet(const TopoDS_Shape& base, const Shapes& edges, double radius) const;
+
+private:
+    Result compute(const Frame& input) const;
 };
 }  // namespace OcctWorker

@@ -11,6 +11,7 @@
 namespace OcctWorker
 {
 using Json = nlohmann::json;
+constexpr unsigned maxRequests = 1000;
 constexpr std::size_t headerSize = 28;
 constexpr std::size_t maxMetadata = 8 * 1024 * 1024;
 constexpr std::size_t maxGeometry = 256 * 1024 * 1024;
@@ -65,12 +66,16 @@ struct Frame
 class ReplyReader
 {
 public:
-    explicit ReplyReader(std::uint64_t id): expectedId(id) {}
+    explicit ReplyReader(std::uint64_t id, bool persistent = false)
+        : expectedId(id), persistent(persistent) {}
+    bool reusable() const { return marker == 'R'; }
     void append(std::string_view chunk);
     Frame finish();
 
 private:
     std::uint64_t expectedId;
+    bool persistent;
+    char marker = 0;
     std::string header;
     std::string metadata;
     Json decoded;
@@ -82,6 +87,6 @@ private:
 void require(bool condition);
 std::string encode(const Frame& frame, Kind kind);
 std::size_t frameSize(std::string_view header, Kind kind);
-Frame read(std::istream& stream, Kind kind, std::uint64_t& id);
+Frame read(std::istream& stream, Kind kind, std::uint64_t& id, bool persistent = false);
 Frame failure(std::uint64_t id, Failure code);
 }  // namespace OcctWorker

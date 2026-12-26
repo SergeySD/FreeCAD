@@ -133,11 +133,18 @@ void ReplyReader::append(std::string_view chunk)
         geometrySize = size - headerSize - metadataSize;
     }
 
+    require(!marker);
     const auto metadataRead = decoded.is_null() ? metadata.size() : metadataSize;
+    const auto remaining = metadataSize + geometrySize - metadataRead - geometry.size();
+    if (persistent && chunk.size() == remaining + 1) {
+        marker = chunk.back();
+        require(marker == 'R' || marker == 'D');
+        chunk.remove_suffix(1);
+    }
     if (chunk.size() > maxMetadata + maxGeometry - metadataRead - geometry.size()) {
         throw Error(Failure::Limit, "OCCT reply exceeds size limit");
     }
-    require(chunk.size() <= metadataSize + geometrySize - metadataRead - geometry.size());
+    require(chunk.size() <= remaining);
     if (decoded.is_null()) {
         take(metadata, metadataSize);
         if (metadata.size() < metadataSize) {
@@ -159,10 +166,11 @@ void ReplyReader::append(std::string_view chunk)
 Frame ReplyReader::finish()
 {
     require(decoded.is_object() && geometry.size() == geometrySize);
+    require(!persistent || marker);
     return {expectedId, std::move(decoded), std::move(geometry)};
 }
 
-Frame read(std::istream& stream, Kind kind, std::uint64_t& id)
+Frame read(std::istream& stream, Kind kind, std::uint64_t& id, bool persistent)
 {
     char header[headerSize];
     require(bool(stream.read(header, headerSize)));
@@ -174,7 +182,9 @@ Frame read(std::istream& stream, Kind kind, std::uint64_t& id)
     auto data = parse(json);
     std::string geometry(size - headerSize - json.size(), '\0');
     require(bool(stream.read(geometry.data(), geometry.size())));
-    require(stream.peek() == std::char_traits<char>::eof() && !stream.bad());
+    if (!persistent) {
+        require(stream.peek() == std::char_traits<char>::eof() && !stream.bad());
+    }
     return {id, std::move(data), std::move(geometry)};
 }
 

@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <exception>
 #include <memory>
+#include <sys/stat.h>
+#include <QFile>
 #include <QCoreApplication>
 #include <QDeadlineTimer>
 #include <QFileInfo>
@@ -46,6 +48,18 @@ void stopProcess(std::unique_ptr<QProcess> process)
 }
 }  // namespace
 
+Session::~Session()
+{
+    reset();
+}
+
+void Session::reset()
+{
+    if (idle) {
+        stopProcess(std::move(idle));
+    }
+}
+
 void Client::checkCancellation() const
 {
     if (quitting() || (cancelled && cancelled->load()) || (cancelRequested && cancelRequested())) {
@@ -57,12 +71,35 @@ Frame Client::exchange(const Frame& input) const
 {
     require(QFileInfo(executable).isAbsolute() && timeoutMs > 0);
     QDeadlineTimer deadline(timeoutMs, Qt::PreciseTimer);
-    auto process = std::make_unique<QProcess>();
-    QProcessEnvironment environment;
-    environment.insert(QStringLiteral("LC_ALL"), QStringLiteral("C"));
-    process->setProcessEnvironment(environment);
+    if (session) {
+        // The package may be upgraded or removed while a process is idle.
+        struct stat info {};
+        const bool present = ::stat(QFile::encodeName(executable).constData(), &info) == 0;
+        const auto device = static_cast<std::uint64_t>(info.st_dev);
+        const auto inode = static_cast<std::uint64_t>(info.st_ino);
+        if (session->idle) {
+            auto& idle = *session->idle;
+            // Poll once for exit even on a thread without a Qt event loop.
+            if (session->expires.hasExpired() || idle.program() != executable || !present
+                || session->device != device || session->inode != inode
+                || idle.waitForFinished(0) || idle.state() != QProcess::Running
+                || idle.bytesAvailable()) {
+                session->reset();
+            }
+        }
+        session->device = device;
+        session->inode = inode;
+    }
+    auto process = session ? std::move(session->idle) : nullptr;
+    const bool launch = !process;
+    if (launch) {
+        process = std::make_unique<QProcess>();
+        QProcessEnvironment environment;
+        environment.insert(QStringLiteral("LC_ALL"), QStringLiteral("C"));
+        process->setProcessEnvironment(environment);
+    }
 
-    ReplyReader reader(input.id);
+    ReplyReader reader(input.id, session != nullptr);
     std::exception_ptr readError;
     auto drain = [&] {
         // Never propagate an exception through a Qt signal.
@@ -98,24 +135,57 @@ Frame Client::exchange(const Frame& input) const
             check();
             const auto packet = encode(input, Kind::Request);
             check();
-            process->start(executable, QStringList {});
-            while (!process->waitForStarted(interval())) {
-                check();
-                if (process->state() != QProcess::Starting) {
-                    throw Error(Failure::Launch, "Cannot start OCCT worker");
+            if (launch) {
+                QStringList args;
+                if (session) {
+                    args << QStringLiteral("--persistent");
+                    if (auto* app = QCoreApplication::instance()) {
+                        // The listener stays on the caller thread even if a failed
+                        // QProcess is handed to a background reaper.
+                        session->listener = std::make_unique<QObject>();
+                        const auto retire = [slot = session] { slot->reset(); };
+                        auto* context = session->listener.get();
+                        QObject::connect(app, &QCoreApplication::aboutToQuit, context, retire);
+                        QObject::connect(app, &QObject::destroyed, context, retire);
+                    }
+                }
+                process->start(executable, args);
+                while (!process->waitForStarted(interval())) {
+                    check();
+                    if (process->state() != QProcess::Starting) {
+                        throw Error(Failure::Launch, "Cannot start OCCT worker");
+                    }
                 }
             }
             check();
             if (process->write(packet.data(), packet.size()) != qint64(packet.size())) {
                 throw Error(Failure::Crash, "Cannot write to OCCT worker");
             }
-            process->closeWriteChannel();
+            if (!session) {
+                process->closeWriteChannel();
+            }
         }
         // QProcess pumps both pipes without a nested GUI event loop.
         while (process->state() != QProcess::NotRunning) {
             check();
-            process->waitForFinished(interval());
+            if (session) {
+                process->waitForReadyRead(interval());
+            }
+            else {
+                process->waitForFinished(interval());
+            }
             drain();
+            if (reader.reusable()) {
+                check();
+                auto reply = reader.finish();
+                require(reply.metadata.contains("status") && reply.metadata["status"] == "OK");
+                if (process->state() != QProcess::Running) {
+                    throw Error(Failure::Crash, "OCCT worker exited abnormally");
+                }
+                session->expires = QDeadlineTimer(30000);
+                session->idle = std::move(process);
+                return reply;
+            }
         }
         drain();
         check();
@@ -124,7 +194,9 @@ Frame Client::exchange(const Frame& input) const
         }
     }
     catch (...) {
-        stopProcess(std::move(process));
+        if (process) {
+            stopProcess(std::move(process));
+        }
         throw;
     }
 
@@ -138,39 +210,47 @@ namespace
 std::atomic<std::uint64_t> nextId {1};
 }
 
+Result Client::compute(const Frame& input) const
+{
+    try {
+        auto result = decode(exchange(input), input);
+        checkCancellation();
+        return result;
+    }
+    catch (...) {
+        // A syntactically complete reply can still contain invalid geometry/history.
+        if (session) {
+            session->reset();
+        }
+        throw;
+    }
+}
+
 Result Client::booleanOperation(const Shapes& operands, BooleanOp op, double fuzzy) const
 {
     checkCancellation();
     const auto input = booleanRequest(nextId.fetch_add(1), operands, op, fuzzy);
-    auto result = decode(exchange(input), input);
-    checkCancellation();
-    return result;
+    return compute(input);
 }
 
 Result Client::offset(const TopoDS_Shape& source, const Offset& params) const
 {
     checkCancellation();
     const auto input = offsetRequest(nextId.fetch_add(1), source, params);
-    auto result = decode(exchange(input), input);
-    checkCancellation();
-    return result;
+    return compute(input);
 }
 
 Result Client::chamfer(const TopoDS_Shape& base, const Shapes& edges, const Chamfer& params) const
 {
     checkCancellation();
     const auto input = chamferRequest(nextId.fetch_add(1), base, edges, params);
-    auto result = decode(exchange(input), input);
-    checkCancellation();
-    return result;
+    return compute(input);
 }
 
 Result Client::fillet(const TopoDS_Shape& base, const Shapes& edges, double radius) const
 {
     checkCancellation();
     auto input = request(nextId.fetch_add(1), base, edges, radius);
-    auto result = decode(exchange(input), input);
-    checkCancellation();
-    return result;
+    return compute(input);
 }
 }  // namespace OcctWorker

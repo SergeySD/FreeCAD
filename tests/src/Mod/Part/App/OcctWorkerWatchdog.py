@@ -3,6 +3,7 @@
 import os
 import select
 import signal
+import struct
 import subprocess
 import sys
 import time
@@ -22,6 +23,30 @@ def parent(fixture, encoder):
     finally:
         child.kill()
         child.wait()
+
+
+def idle(exe, encoder):
+    request = subprocess.check_output([encoder, "--request"], timeout=5)
+    with subprocess.Popen([exe, "--persistent"], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE) as worker:
+        try:
+            worker.stdin.write(request)
+            worker.stdin.flush()
+            header = worker.stdout.read(28)
+            metadata, geometry = struct.unpack_from("<IQ", header, 16)
+            if metadata + geometry > 1024 * 1024:
+                raise RuntimeError("Unexpected box reply size")
+            worker.stdout.read(metadata + geometry)
+            if worker.stdout.read(1) != b"R":
+                raise RuntimeError("Missing ready marker")
+            start = time.monotonic()
+            status = worker.wait(timeout=42)
+            if status != -signal.SIGALRM or time.monotonic() - start < 34:
+                raise RuntimeError("Unexpected idle termination")
+        finally:
+            if worker.poll() is None:
+                worker.kill()
+                worker.wait()
 
 
 def main(exe, fixture, encoder):
@@ -57,7 +82,9 @@ def main(exe, fixture, encoder):
 
 
 if __name__ == "__main__":
-    if sys.argv[1] == "--parent":
+    if sys.argv[1] == "--idle":
+        idle(*sys.argv[2:])
+    elif sys.argv[1] == "--parent":
         parent(*sys.argv[2:])
     else:
         main(*sys.argv[1:])

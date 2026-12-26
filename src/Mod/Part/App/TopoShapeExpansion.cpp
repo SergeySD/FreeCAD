@@ -134,6 +134,17 @@ namespace OcctWorker
 namespace
 {
 const auto mode = qgetenv("FREECAD_OCCT_WORKER");
+const bool persistent = qgetenv("FREECAD_OCCT_WORKER_PERSISTENT") == "1";
+}
+
+Session* applicationSession()
+{
+    if (!persistent) {
+        return nullptr;
+    }
+    // Part and PartDesign both use this slot even when statically linking Client.
+    static thread_local Session session;
+    return &session;
 }
 
 bool enabled(Operation operation)
