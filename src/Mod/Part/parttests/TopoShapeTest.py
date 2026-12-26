@@ -924,59 +924,23 @@ class TopoShapeTest(unittest.TestCase, TopoShapeAssertions):
         # Act
         self.doc.recompute()
         cut1 = self.doc.Cut.Shape
-        # Assert elementMap
-        refkeys = [
-            "Vertex3",
-            "Vertex4",
-            "Vertex8",
-            "Vertex10",
-            "Vertex7",
-            "Vertex9",
-            "Vertex13",
-            "Vertex14",
-            "Vertex18",
-            "Vertex20",
-            "Vertex17",
-            "Vertex19",
-            "Edge3",
-            "Edge15",
-            "Edge9",
-            "Edge12",
-            "Edge13",
-            "Edge11",
-            "Edge8",
-            "Edge17",
-            "Edge18",
-            "Edge19",
-            "Edge30",
-            "Edge24",
-            "Edge27",
-            "Edge28",
-            "Edge29",
-            "Edge25",
-            "Edge26",
-            "Edge23",
-            "Face7",
-            "Face4",
-            "Face8",
-            "Face14",
-            "Face13",
-            "Face11",
-            "Face12",
-            "Face10",
-            "Edge22",
-            "Vertex12",
-            "Edge20",
-            "Vertex11",
-            "Edge21",
-            "Edge16",
-            "Face9",
-            "Vertex15",
-            "Vertex16",
-        ]
-        if cut1.ElementMapVersion != "":  # Should be '4' as of Mar 2023.
-            self.assertKeysInMap(cut1.ElementReverseMap, refkeys)
-        self.assertEqual(len(cut1.ElementReverseMap.keys()), len(refkeys))
+        # Each box loses a quarter cylinder. The cut must name all elements
+        # of both solids, including those modified in the first branch.
+        from math import pi
+
+        self.assertTrue(cut1.isValid())
+        self.assertEqual(len(cut1.Solids), 2)
+        for solid in cut1.Solids:
+            self.assertAlmostEqual(solid.Volume, 4 - pi / 8)
+        expected = set()
+        for kind, elements, count in (
+            ("Vertex", cut1.Vertexes, 20),
+            ("Edge", cut1.Edges, 30),
+            ("Face", cut1.Faces, 14),
+        ):
+            self.assertEqual(len(elements), count)
+            expected.update(f"{kind}{i}" for i in range(1, count + 1))
+        self.assertEqual(set(cut1.ElementReverseMap), expected)
 
     def testCreateCompound(self):
         box = Part.makeBox(1, 1, 1)
