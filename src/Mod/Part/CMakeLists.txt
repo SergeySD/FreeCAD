@@ -6,7 +6,16 @@ if(BUILD_TRACY_FRAME_PROFILER)
     add_definitions(-DBUILD_TRACY_FRAME_PROFILER)
 endif()
 
+option(FREECAD_OCCT_WORKER "Build experimental isolated OCCT worker" OFF)
+if(FREECAD_OCCT_WORKER)
+    if(NOT (APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux"))
+        message(FATAL_ERROR "The experimental OCCT worker requires macOS or Linux")
+    endif()
+    add_subdirectory(Worker)
+endif()
+
 add_subdirectory(App)
+
 if(BUILD_GUI)
     add_subdirectory(Gui)
 endif(BUILD_GUI)

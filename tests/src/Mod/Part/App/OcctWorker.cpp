@@ -1,0 +1,349 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+#include "Client.h"
+
+#include <gtest/gtest.h>
+#include <chrono>
+#include <cmath>
+#include <sstream>
+#include <thread>
+#include <BRep_Builder.hxx>
+#include <BRepCheck_Analyzer.hxx>
+#include <BRepGProp.hxx>
+#include <BRepPrimAPI_MakeBox.hxx>
+#include <BRepTools.hxx>
+#include <GProp_GProps.hxx>
+#include <TopExp.hxx>
+#include <TopoDS_Compound.hxx>
+#include <TopExp_Explorer.hxx>
+#include <NCollection_IndexedMap.hxx>
+#include <TopTools_ShapeMapHasher.hxx>
+
+namespace
+{
+using namespace OcctWorker;
+
+template<class F>
+void expectFailure(Failure code, F operation)
+{
+    try {
+        operation();
+        FAIL() << "Unexpected success";
+    }
+    catch (const Error& error) {
+        EXPECT_EQ(error.code, code) << error.what();
+    }
+}
+
+class Worker: public ::testing::Test
+{
+protected:
+    const Client client {QStringLiteral(WORKER_PATH)};
+    const Client fixture {QStringLiteral(FIXTURE_PATH)};
+    const TopoDS_Shape box = BRepPrimAPI_MakeBox(10, 10, 10).Shape();
+
+    static Shapes edges(const TopoDS_Shape& source, std::initializer_list<int> ids)
+    {
+        NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> table;
+        TopExp::MapShapes(source, TopAbs_EDGE, table);
+        Shapes selected;
+        for (int i : ids) {
+            selected.push_back(table(i));
+        }
+        return selected;
+    }
+
+    Frame sample() const
+    {
+        return request(0x0102030405060708ULL, box, edges(box, {1}), 1);
+    }
+
+    void simulate(const char* mode, Failure expected, int timeout = 30000)
+    {
+        auto input = sample();
+        input.metadata["test"] = mode;
+        auto test = fixture;
+        test.timeoutMs = timeout;
+        expectFailure(expected, [&] { decode(test.exchange(input), input); });
+    }
+};
+
+TEST_F(Worker, validGeometryAndHistory)
+{
+    auto result = client.fillet(box, edges(box, {1}), 1);
+    ASSERT_TRUE(BRepCheck_Analyzer(result.shape).IsValid());
+    EXPECT_FALSE(result.source.IsPartner(box));
+    GProp_GProps properties;
+    BRepGProp::VolumeProperties(result.shape, properties);
+    EXPECT_NEAR(properties.Mass(), 990 + 2.5 * std::acos(-1.), 1e-7);
+    EXPECT_EQ(result.history.size(), 26);
+    int unchanged = 0;
+    int modified = 0;
+    int generated = 0;
+    for (const auto& row : result.history) {
+        EXPECT_FALSE(row.unchanged && row.deleted);
+        unchanged += row.unchanged;
+        modified += !row.modified.empty();
+        generated += !row.generated.empty();
+    }
+    EXPECT_EQ(unchanged, 15);
+    EXPECT_EQ(modified, 8);
+    EXPECT_EQ(generated, 1);
+}
+
+TEST_F(Worker, regression25134)
+{
+    BRep_Builder builder;
+    TopoDS_Shape shape;
+    ASSERT_TRUE(BRepTools::Read(shape, BREP_PATH, builder));
+    auto selection = edges(shape, {4, 7, 21, 10});
+    // Different OCCT versions may reject the radius normally or crash.
+    try {
+        client.fillet(shape, selection, 35);
+        FAIL() << "Invalid radius accepted";
+    }
+    catch (const Error& error) {
+        EXPECT_TRUE(error.code == Failure::Crash || error.code == Failure::Model) << error.what();
+        RecordProperty("oversized", error.code == Failure::Crash ? "crash" : "model_error");
+    }
+    auto result = client.fillet(shape, selection, 1);
+    EXPECT_TRUE(BRepCheck_Analyzer(result.shape).IsValid());
+}
+
+TEST_F(Worker, invalidRequestAndModelFailure)
+{
+    auto input = sample();
+    input.metadata["edges"][0][0] = 0;
+    EXPECT_EQ(client.exchange(input).metadata.at("status"), "INVALID_REQUEST");
+    expectFailure(Failure::Invalid, [&] { request(1, box, {}, 1); });
+    expectFailure(Failure::Invalid, [&] { request(1, box, edges(box, {1}), -1); });
+    expectFailure(Failure::Model, [&] { client.fillet(box, edges(box, {1}), 100); });
+}
+
+TEST_F(Worker, chamferChecksFaceAndUnits)
+{
+    const auto selected = edges(box, {1});
+    Shapes adjacent;
+    TopoDS_Shape unrelated;
+    for (TopExp_Explorer it(box, TopAbs_FACE); it.More(); it.Next()) {
+        TopExp_Explorer edge(it.Current(), TopAbs_EDGE);
+        while (edge.More() && !edge.Current().IsSame(selected.front())) {
+            edge.Next();
+        }
+        if (edge.More()) {
+            adjacent.push_back(it.Current());
+        }
+        else {
+            unrelated = it.Current();
+        }
+    }
+    ASSERT_EQ(adjacent.size(), 2U);
+    ASSERT_FALSE(unrelated.IsNull());
+    for (const auto& face : adjacent) {
+        const auto reply = client.chamfer(box, selected, {{face}, 1, 2, false});
+        EXPECT_TRUE(BRepCheck_Analyzer(reply.shape).IsValid());
+        EXPECT_FALSE(reply.history.empty());
+    }
+    auto input = chamferRequest(21, box, selected, {{unrelated}, 1, 2, false});
+    EXPECT_EQ(client.exchange(input).metadata.at("status"), "INVALID_REQUEST");
+    input = chamferRequest(22, box, selected, {{adjacent.front()}, 1, 0.5, true});
+    input.metadata["secondMm"] = 1;
+    EXPECT_EQ(client.exchange(input).metadata.at("status"), "INVALID_REQUEST");
+    input.metadata.erase("secondMm");
+    input.metadata["angleRad"] = 45;
+    EXPECT_EQ(client.exchange(input).metadata.at("status"), "INVALID_REQUEST");
+    input.metadata["angleRad"] = 0.5;
+    input.metadata["faces"] = Json::array();
+    EXPECT_EQ(client.exchange(input).metadata.at("status"), "INVALID_REQUEST");
+    EXPECT_FALSE(client.chamfer(box, selected, {{adjacent.front()}, 1, 0.5, true}).shape.IsNull());
+}
+
+TEST_F(Worker, booleanKeepsOperandOrderAndHistory)
+{
+    const auto left = BRepPrimAPI_MakeBox(gp_Pnt(-7, 0, 0), 10, 10, 10).Shape();
+    const auto right = BRepPrimAPI_MakeBox(gp_Pnt(6, 0, 0), 10, 10, 10).Shape();
+    const Shapes operands {box, left, right};
+    auto check = [&](BooleanOp op, double volume) {
+        const auto result = client.booleanOperation(operands, op, 1e-7);
+        ASSERT_TRUE(BRepCheck_Analyzer(result.shape).IsValid());
+        EXPECT_EQ(result.source.NbChildren(), 3);
+        EXPECT_EQ(result.history.size(), 78U);
+        GProp_GProps properties;
+        BRepGProp::VolumeProperties(result.shape, properties);
+        EXPECT_NEAR(properties.Mass(), volume, 1e-6);
+    };
+    check(BooleanOp::Cut, 300);
+    check(BooleanOp::Fuse, 2300);
+    check(BooleanOp::Common, 700);
+    expectFailure(Failure::Invalid, [&] { client.booleanOperation({box}, BooleanOp::Cut, 0); });
+    auto input = booleanRequest(31, operands, BooleanOp::Cut, 0);
+    auto swapped = client.exchange(input);
+    ASSERT_EQ(swapped.metadata.at("status"), "OK");
+    std::swap(swapped.metadata["operands"][0], swapped.metadata["operands"][1]);
+    expectFailure(Failure::Invalid, [&] { decode(swapped, input); });
+    input.metadata["fuzzyMm"] = -1;
+    EXPECT_EQ(client.exchange(input).metadata.at("status"), "INVALID_REQUEST");
+}
+
+TEST_F(Worker, compoundCutUsesEveryChild)
+{
+    BRep_Builder builder;
+    TopoDS_Compound group;
+    builder.MakeCompound(group);
+    builder.Add(group, box);
+    builder.Add(group, BRepPrimAPI_MakeBox(gp_Pnt(20, 0, 0), 10, 10, 10).Shape());
+    const auto tool = BRepPrimAPI_MakeBox(gp_Pnt(5, 0, 0), 20, 10, 10).Shape();
+    for (const auto& operands : {Shapes {group, tool}, Shapes {tool, group}}) {
+        const auto reply = client.booleanOperation(operands, BooleanOp::Cut, 0);
+        GProp_GProps properties;
+        BRepGProp::VolumeProperties(reply.shape, properties);
+        EXPECT_NEAR(properties.Mass(), 1000, 1e-6);
+        EXPECT_TRUE(BRepCheck_Analyzer(reply.shape).IsValid());
+    }
+}
+
+TEST_F(Worker, offsetSolidAndOpenFace)
+{
+    const Offset params {1, 1e-7, false, false, 0, 2};
+    const auto result = client.offset(box, params);
+    ASSERT_TRUE(BRepCheck_Analyzer(result.shape).IsValid());
+    EXPECT_EQ(result.history.size(), 26U);
+    GProp_GProps properties;
+    BRepGProp::VolumeProperties(result.shape, properties);
+    EXPECT_NEAR(properties.Mass(), 1728, 1e-6);
+    TopExp_Explorer face(box, TopAbs_FACE);
+    ASSERT_TRUE(face.More());
+    const auto sheet = client.offset(face.Current(), params);
+    EXPECT_TRUE(BRepCheck_Analyzer(sheet.shape).IsValid());
+    EXPECT_FALSE(TopExp_Explorer(sheet.shape, TopAbs_SOLID).More());
+    EXPECT_TRUE(TopExp_Explorer(sheet.shape, TopAbs_FACE).More());
+    EXPECT_EQ(sheet.history.size(), 9U);
+    auto fill = params;
+    fill.fill = true;
+    const auto filled = client.offset(face.Current(), fill);
+    int images = 0;
+    for (const auto& row : filled.history) {
+        if (row.source.ShapeType() == TopAbs_EDGE) {
+            ASSERT_EQ(row.offsetEdges.size(), 1U);
+            EXPECT_EQ(row.offsetEdges.front().ShapeType(), TopAbs_EDGE);
+            ++images;
+        }
+    }
+    EXPECT_EQ(images, 4);
+    auto input = offsetRequest(41, box, params);
+    input.metadata["join"] = 99;
+    EXPECT_EQ(client.exchange(input).metadata.at("status"), "INVALID_REQUEST");
+}
+
+TEST_F(Worker, crashThenFreshProcess)
+{
+    simulate("crash", Failure::Crash);
+    simulate("late-crash", Failure::Crash);
+    EXPECT_FALSE(client.fillet(box, edges(box, {1}), 1).shape.IsNull());
+}
+
+TEST_F(Worker, timeoutCancelAndMissingExecutable)
+{
+    simulate("hang", Failure::Timeout, 150);
+    std::atomic_bool cancelled {true};
+    Client stopped {client.executable, 1000, &cancelled};
+    expectFailure(Failure::Cancelled, [&] { stopped.exchange(sample()); });
+    Client missing {client.executable + QStringLiteral(".missing")};
+    expectFailure(Failure::Launch, [&] { missing.exchange(sample()); });
+}
+
+TEST_F(Worker, cancelDuringComputation)
+{
+    auto input = sample();
+    input.metadata["test"] = "hang";
+    std::atomic_bool cancelled {false};
+    Client running {fixture.executable, 3000, &cancelled};
+    std::jthread cancel([&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        cancelled.store(true);
+    });
+    expectFailure(Failure::Cancelled, [&] { running.exchange(input); });
+    EXPECT_FALSE(client.fillet(box, edges(box, {1}), 1).shape.IsNull());
+}
+
+TEST_F(Worker, rejectsInvalidShapeAndHistoryReferences)
+{
+    auto input = sample();
+    const auto reply = client.exchange(input);
+    ASSERT_EQ(reply.metadata.at("status"), "OK");
+    auto bad = reply;
+    bad.metadata["outputs"][0][0] = 0;
+    expectFailure(Failure::Invalid, [&] { decode(bad, input); });
+    bad = reply;
+    bad.metadata["history"][0]["modified"] = Json::array({{9999999, 0}});
+    expectFailure(Failure::Invalid, [&] { decode(bad, input); });
+    bad = reply;
+    bad.metadata["history"].erase(0);
+    expectFailure(Failure::Invalid, [&] { decode(bad, input); });
+    bad = reply;
+    bad.metadata["status"] = "UNKNOWN";
+    expectFailure(Failure::Invalid, [&] { decode(bad, input); });
+    bad = reply;
+    bad.geometry.clear();
+    expectFailure(Failure::Invalid, [&] { decode(bad, input); });
+    input.metadata["base"][1] = -1;
+    EXPECT_EQ(client.exchange(input).metadata.at("status"), "INVALID_REQUEST");
+}
+
+TEST_F(Worker, corruptReplies)
+{
+    for (auto mode : {"wrong-id", "bad-history", "truncated", "trailing"}) {
+        SCOPED_TRACE(mode);
+        simulate(mode, Failure::Invalid);
+    }
+    simulate("limit", Failure::Limit);
+}
+
+TEST_F(Worker, drainsDiagnostics)
+{
+    auto input = sample();
+    input.metadata["test"] = "stderr";
+    EXPECT_FALSE(decode(fixture.exchange(input), input).shape.IsNull());
+}
+
+TEST_F(Worker, protocolHeaderAndErrorCodes)
+{
+    const auto input = sample();
+    const auto bytes = encode(input, Kind::Request);
+    EXPECT_EQ(bytes.substr(0, 16), std::string("FCOW\1\0\1\0\10\7\6\5\4\3\2\1", 16));
+    EXPECT_EQ(bytes.size(), frameSize(bytes, Kind::Request));
+    for (auto code : {Failure::Invalid, Failure::Model, Failure::Incompatible, Failure::Limit}) {
+        auto raw = encode(failure(input.id, code), Kind::Reply);
+        std::istringstream stream(raw);
+        std::uint64_t id;
+        const auto reply = read(stream, Kind::Reply, id);
+        EXPECT_EQ(id, input.id);
+        expectFailure(code, [&] { decode(reply, input); });
+    }
+}
+
+TEST_F(Worker, invalidFrames)
+{
+    const auto packet = encode(sample(), Kind::Request);
+    auto reject = [](const std::string& bytes, Failure reason) {
+        std::istringstream stream(bytes);
+        std::uint64_t id;
+        expectFailure(reason, [&] { read(stream, Kind::Request, id); });
+    };
+    auto bytes = packet;
+    bytes[4] = 2;
+    reject(bytes, Failure::Incompatible);
+    bytes = packet;
+    bytes[19] = 1;
+    reject(bytes, Failure::Limit);
+    bytes = packet;
+    const auto build = bytes.find("fcow-");
+    ASSERT_NE(build, std::string::npos);
+    bytes[build] = 'X';
+    reject(bytes, Failure::Incompatible);
+    bytes = packet;
+    bytes.replace(bytes.find("\"edges\""), 7, "\"build\"");
+    reject(bytes, Failure::Invalid);
+    reject(packet + "!", Failure::Invalid);
+    reject(packet.substr(0, packet.size() - 1), Failure::Invalid);
+}
+}  // namespace

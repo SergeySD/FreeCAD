@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+
+add_library(OcctWorkerProtocol STATIC Protocol.cpp Geometry.cpp)
+target_include_directories(OcctWorkerProtocol SYSTEM PUBLIC ${OCC_INCLUDE_DIR} ${nlohmann_json_INCLUDE_DIRS})
+target_link_directories(OcctWorkerProtocol PUBLIC ${OCC_LIBRARY_DIR})
+target_link_libraries(OcctWorkerProtocol PUBLIC ${OCC_LIBRARIES} ${OCC_DEBUG_LIBRARIES})
+if(TARGET nlohmann_json::nlohmann_json)
+    target_link_libraries(OcctWorkerProtocol PUBLIC nlohmann_json::nlohmann_json)
+endif()
+target_compile_definitions(OcctWorkerProtocol PRIVATE
+    FCOW_BUILD="fcow-1-${CMAKE_SYSTEM_NAME}-${CMAKE_SYSTEM_PROCESSOR}-${CMAKE_SIZEOF_VOID_P}")
+
+add_executable(FreeCADOcctWorker Main.cpp)
+target_link_libraries(FreeCADOcctWorker PRIVATE OcctWorkerProtocol)
+set_target_properties(FreeCADOcctWorker PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+
+add_library(OcctWorkerClient STATIC Client.cpp)
+target_link_libraries(OcctWorkerClient PUBLIC OcctWorkerProtocol ${QtCore_LIBRARIES})
+set_target_properties(OcctWorkerProtocol OcctWorkerClient PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+# PartDesign resolves the helper relative to App::Application::getHomePath().
+if(APPLE)
+    set_property(TARGET FreeCADOcctWorker APPEND PROPERTY INSTALL_RPATH "@loader_path/../lib")
+endif()
+install(TARGETS FreeCADOcctWorker RUNTIME DESTINATION bin COMPONENT OcctWorker)

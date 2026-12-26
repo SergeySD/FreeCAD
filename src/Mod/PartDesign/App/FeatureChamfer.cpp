@@ -42,6 +42,9 @@
 #include <Mod/Part/App/TopoShape.h>
 
 #include "FeatureChamfer.h"
+#ifdef FC_USE_OCCT_WORKER
+# include "IsolatedFillet.h"
+#endif
 
 #include <Base/ProgramVersion.h>
 
@@ -124,6 +127,15 @@ App::DocumentObjectExecReturn* Chamfer::execute()
         return App::DocumentObject::StdReturn;
     }
 
+#ifdef FC_USE_OCCT_WORKER
+    const bool isolated = isolatedChamferEnabled();
+#else
+    constexpr bool isolated = false;
+#endif
+    if (isolated) {
+        rawShape = TopoShape();
+    }
+
     // NOTE: Normally the Base property and the BaseFeature property should point to the same object.
     // The only difference is that the Base property also stores the edges that are to be chamfered
     Part::TopoShape TopShape;
@@ -153,22 +165,33 @@ App::DocumentObjectExecReturn* Chamfer::execute()
         return res;
     }
 
-    this->positionByBaseFeature();
+    if (!isolated) {
+        positionByBaseFeature();
+    }
 
     if (static_cast<Part::ChamferType>(chamferType) == Part::ChamferType::distanceAngle) {
         size2 = angle;
     }
     try {
         TopoShape shape(0);
-        shape.makeElementChamfer(
-            TopShape,
-            edges,
-            static_cast<Part::ChamferType>(chamferType),
-            size,
-            size2,
-            nullptr,
-            flipDirection ? Part::Flip::flip : Part::Flip::none
-        );
+        const auto type = static_cast<Part::ChamferType>(chamferType);
+#ifdef FC_USE_OCCT_WORKER
+        if (isolated) {
+            shape = isolatedChamfer(TopShape, edges, type, size, size2, flipDirection);
+        }
+        else
+#endif
+        {
+            shape.makeElementChamfer(
+                TopShape,
+                edges,
+                type,
+                size,
+                size2,
+                nullptr,
+                flipDirection ? Part::Flip::flip : Part::Flip::none
+            );
+        }
         if (shape.isNull()) {
             return new App::DocumentObjectExecReturn(
                 QT_TRANSLATE_NOOP("Exception", "Failed to create chamfer")
@@ -187,9 +210,11 @@ App::DocumentObjectExecReturn* Chamfer::execute()
             );
         }
 
-        // store shape before refinement
-        this->rawShape = shape;
-        shape = refineShapeIfActive(shape);
+        const TopoShape candidate = shape;
+        if (!isolated) {
+            rawShape = candidate;
+        }
+        shape = refineShapeIfActive(candidate);
         if (!isSingleSolidRuleSatisfied(shape.getShape())) {
             return new App::DocumentObjectExecReturn(QT_TRANSLATE_NOOP(
                 "Exception",
@@ -198,8 +223,17 @@ App::DocumentObjectExecReturn* Chamfer::execute()
         }
 
         shape = getSolid(shape);
-        this->Shape.setValue(shape);
+        if (isolated) {
+            positionByBaseFeature();
+        }
+        Shape.setValue(shape);
+        if (isolated) {
+            rawShape = candidate;
+        }
         return App::DocumentObject::StdReturn;
+    }
+    catch (Base::Exception& e) {
+        return new App::DocumentObjectExecReturn(e.what());
     }
     catch (Standard_Failure& e) {
         return new App::DocumentObjectExecReturn(e.GetMessageString());

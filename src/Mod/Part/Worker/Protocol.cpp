@@ -1,0 +1,132 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+#include "Protocol.h"
+
+#include <istream>
+#include <set>
+#include <vector>
+#include <Standard_Version.hxx>
+
+namespace OcctWorker
+{
+namespace
+{
+constexpr std::uint16_t version = 1;
+
+template<class T>
+void append(std::string& bytes, T value)
+{
+    for (std::size_t i = 0; i < sizeof(T); ++i) {
+        bytes.push_back(static_cast<char>((value >> (8 * i)) & 0xff));
+    }
+}
+
+template<class T>
+T integer(std::string_view bytes, std::size_t offset)
+{
+    T value = 0;
+    for (std::size_t i = 0; i < sizeof(T); ++i) {
+        value |= static_cast<T>(static_cast<unsigned char>(bytes[offset + i])) << (8 * i);
+    }
+    return value;
+}
+
+void checkSizes(std::uint64_t metadata, std::uint64_t geometry)
+{
+    if (metadata > maxMetadata || geometry > maxGeometry) {
+        throw Error(Failure::Limit, "OCCT frame exceeds size limit");
+    }
+}
+
+Json parse(const std::string& bytes)
+{
+    // The default JSON parser silently replaces duplicate keys.
+    std::vector<std::set<std::string>> keys;
+    auto validate = [&](int depth, Json::parse_event_t event, Json& value) {
+        require(depth <= 16);
+        if (event == Json::parse_event_t::object_start) {
+            keys.emplace_back();
+        }
+        else if (event == Json::parse_event_t::key) {
+            require(keys.back().insert(value.get<std::string>()).second);
+        }
+        else if (event == Json::parse_event_t::object_end) {
+            keys.pop_back();
+        }
+        return true;
+    };
+    require(bytes.find('\0') == std::string::npos);
+    auto data = Json::parse(bytes, validate, false);
+    require(data.is_object());
+    if (data["build"] != FCOW_BUILD || data["occt"] != OCC_VERSION_COMPLETE) {
+        throw Error(Failure::Incompatible, "OCCT worker build mismatch");
+    }
+    return data;
+}
+}  // namespace
+
+void require(bool condition)
+{
+    if (!condition) {
+        throw Error(Failure::Invalid, "Invalid OCCT worker message");
+    }
+}
+
+std::string encode(const Frame& frame, Kind kind)
+{
+    auto data = frame.metadata;
+    data["build"] = FCOW_BUILD;
+    data["occt"] = OCC_VERSION_COMPLETE;
+    const auto json = data.dump();
+    checkSizes(json.size(), frame.geometry.size());
+    std::string bytes = "FCOW";
+    append(bytes, version);
+    append(bytes, static_cast<std::uint16_t>(kind));
+    append(bytes, frame.id);
+    append(bytes, static_cast<std::uint32_t>(json.size()));
+    append(bytes, static_cast<std::uint64_t>(frame.geometry.size()));
+    bytes += json;
+    bytes += frame.geometry;
+    return bytes;
+}
+
+std::size_t frameSize(std::string_view header, Kind kind)
+{
+    require(header.size() >= headerSize && header.substr(0, 4) == "FCOW");
+    if (integer<std::uint16_t>(header, 4) != version) {
+        throw Error(Failure::Incompatible, "Unknown OCCT worker protocol");
+    }
+    require(integer<std::uint16_t>(header, 6) == static_cast<std::uint16_t>(kind));
+    const auto json = integer<std::uint32_t>(header, 16);
+    const auto geometry = integer<std::uint64_t>(header, 20);
+    checkSizes(json, geometry);
+    return headerSize + json + geometry;
+}
+
+Frame read(std::istream& stream, Kind kind, std::uint64_t& id)
+{
+    char header[headerSize];
+    require(bool(stream.read(header, headerSize)));
+    const std::string_view bytes(header, headerSize);
+    id = integer<std::uint64_t>(bytes, 8);
+    const auto size = frameSize(bytes, kind);
+    std::string json(integer<std::uint32_t>(bytes, 16), '\0');
+    require(bool(stream.read(json.data(), json.size())));
+    auto data = parse(json);
+    std::string geometry(size - headerSize - json.size(), '\0');
+    require(bool(stream.read(geometry.data(), geometry.size())));
+    require(stream.peek() == std::char_traits<char>::eof() && !stream.bad());
+    return {id, std::move(data), std::move(geometry)};
+}
+
+Frame failure(std::uint64_t id, Failure code)
+{
+    if (code == Failure::Model) {
+        return {id, {{"status", "MODEL_ERROR"}, {"message", "OCCT construction failed"}}, {}};
+    }
+    if (code == Failure::Limit) {
+        return {id, {{"status", "LIMIT_EXCEEDED"}}, {}};
+    }
+    const char* status = code == Failure::Incompatible ? "INCOMPATIBLE" : "INVALID_REQUEST";
+    return {id, {{"status", status}}, {}};
+}
+}  // namespace OcctWorker

@@ -660,6 +660,11 @@ endif()
 
 target_sources(Part PRIVATE ${Part_SRCS} ${FCBRepAlgoAPI_SRCS})
 target_link_libraries(Part ${Part_LIBS})
+if(TARGET OcctWorkerClient)
+    target_link_libraries(Part OcctWorkerClient)
+    set_property(SOURCE TopoShapeExpansion.cpp APPEND PROPERTY COMPILE_DEFINITIONS FC_USE_OCCT_WORKER)
+    add_dependencies(Part FreeCADOcctWorker)
+endif()
 
 if (MSVC)
     target_compile_definitions(Part PRIVATE WIN32_LEAN_AND_MEAN)
