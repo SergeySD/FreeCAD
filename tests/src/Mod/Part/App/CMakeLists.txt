@@ -93,9 +93,14 @@ if(TARGET FreeCADOcctWorker)
                 "$<TARGET_FILE:FreeCADOcctWorker>")
     set_tests_properties(OcctWorkerWatchdog PROPERTIES TIMEOUT 80 LABELS "Slow")
     if(BUILD_PART_DESIGN)
+        add_library(OcctWorkerCancel MODULE OcctWorkerCancel.cpp)
+        target_link_libraries(OcctWorkerCancel PRIVATE FreeCADBase Python3::Python)
+        set_target_properties(OcctWorkerCancel PROPERTIES PREFIX "")
+        add_dependencies(OcctWorker_tests_run OcctWorkerCancel)
         add_test(NAME OcctWorkerIntegration
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/OcctWorkerIntegration.py"
-                    "$<TARGET_FILE:FreeCADMainCmd>")
+                    "$<TARGET_FILE:FreeCADMainCmd>" "$<TARGET_FILE:OcctWorkerFaultFixture>"
+                    "$<TARGET_FILE:OcctWorkerCancel>")
         set_tests_properties(OcctWorkerIntegration PROPERTIES TIMEOUT 120)
         if(BUILD_GUI)
             add_test(NAME OcctWorkerEscape

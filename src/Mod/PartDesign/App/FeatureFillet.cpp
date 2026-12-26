@@ -35,6 +35,7 @@
 #include <ShapeFix_Shape.hxx>
 #include <ShapeFix_ShapeTolerance.hxx>
 
+#include <Base/Console.h>
 #include <Base/Exception.h>
 #include <Base/Reader.h>
 #include <Base/Sequencer.h>
@@ -176,6 +177,7 @@ App::DocumentObjectExecReturn* Fillet::execute()
         Shape.setValue(shape);
         if (isolated) {
             rawShape = candidate;
+            Base::Console().log("OCCT worker: fillet completed\n");
         }
         return App::DocumentObject::StdReturn;
     }

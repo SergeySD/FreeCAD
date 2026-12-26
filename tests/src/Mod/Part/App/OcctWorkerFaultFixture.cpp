@@ -17,6 +17,12 @@ int main()
     std::cerr << std::string(256 * 1024, 'd') << std::flush;
     std::uint64_t id = 0;
     auto input = read(std::cin, Kind::Request, id);
+    // The document test substitutes this executable for a single normal request.
+    // Crash only after the entire frame has reached the child.
+    if (!input.metadata.contains("test")) {
+        std::raise(SIGSEGV);
+        return 1;
+    }
     const auto mode = input.metadata.at("test").get<std::string>();
     if (mode == "env") {
         const char* locale = std::getenv("LC_ALL");
