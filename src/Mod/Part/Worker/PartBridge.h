@@ -4,6 +4,7 @@
 // Application side only. Never link the standalone worker to FreeCAD or Qt.
 #include "Client.h"
 #include <App/Application.h>
+#include <Base/Sequencer.h>
 #include <Mod/Part/App/TopoShape.h>
 #include <QDir>
 #include <NCollection_IndexedMap.hxx>
@@ -19,7 +20,9 @@ PartExport bool enabled(Operation operation);
 inline Client applicationClient()
 {
     const QDir home(QString::fromStdString(App::Application::getHomePath()));
-    return {home.filePath(QStringLiteral("bin/FreeCADOcctWorker"))};
+    Client client {home.filePath(QStringLiteral("bin/FreeCADOcctWorker"))};
+    client.cancelRequested = [] { return Base::Sequencer().wasCanceled(); };
+    return client;
 }
 
 class HistoryMapper final: public Part::TopoShape::Mapper

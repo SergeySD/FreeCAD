@@ -2,11 +2,16 @@
 #include "Geometry.h"
 
 #include <cmath>
+#include <boost/crc.hpp>
 #include <sstream>
 #include <BinTools_ShapeSet.hxx>
+#include <Geom_Curve.hxx>
+#include <BRepAdaptor_Surface.hxx>
+#include <Precision.hxx>
 #include <BRepFilletAPI_MakeFillet.hxx>
 #include <BRepFilletAPI_MakeChamfer.hxx>
 #include <BRep_Tool.hxx>
+#include <BRepTools_History.hxx>
 #include <BRep_Builder.hxx>
 #include <BRepAlgoAPI_BooleanOperation.hxx>
 #include <BRepOffsetAPI_MakeOffsetShape.hxx>
@@ -52,11 +57,13 @@ TopoDS_Shape resolve(BinTools_ShapeSet& set, const Json& ref)
 
 std::string serialize(BinTools_ShapeSet& set)
 {
-    std::ostringstream out;
+    LimitedBuffer buffer(maxGeometry);
+    std::ostream out(&buffer);
+    out.exceptions(std::ios::badbit | std::ios::failbit);
     set.SetFormatNb(3);
     set.Write(out);
     require(out.good());
-    return std::move(out).str();
+    return std::move(buffer.bytes);
 }
 
 void deserialize(const std::string& bytes, BinTools_ShapeSet& set)
@@ -66,6 +73,21 @@ void deserialize(const std::string& bytes, BinTools_ShapeSet& set)
     set.Read(in);
     require(!in.fail() && set.NbShapes() > 0 && in.peek() == std::char_traits<char>::eof());
 }
+
+// Bound the number of JSON nodes while assembling the frame. Charge the
+// minimum compact wire size per entry, then enforce exact bytes in encode().
+struct MetadataBudget
+{
+    std::size_t remaining = maxMetadata;
+
+    void charge(std::size_t bytes)
+    {
+        if (bytes > remaining) {
+            throw Error(Failure::Limit, "OCCT metadata exceeds size limit");
+        }
+        remaining -= bytes;
+    }
+};
 
 // The order defines message-local IDs. Never match shapes by coordinates.
 struct Table
@@ -79,8 +101,9 @@ struct Table
         }
     }
 
-    Json encode(BinTools_ShapeSet& set) const
+    Json encode(BinTools_ShapeSet& set, MetadataBudget& budget) const
     {
+        budget.charge(9ULL * items.Extent());
         Json refs = Json::array();
         for (int i = 1; i <= items.Extent(); ++i) {
             refs.push_back(reference(set, items(i)));
@@ -96,8 +119,9 @@ struct Table
         }
     }
 
-    Json targets(const TopTools_ListOfShape& shapes) const
+    Json targets(const TopTools_ListOfShape& shapes, MetadataBudget& budget) const
     {
+        budget.charge(5ULL * shapes.Size());
         Json ids = Json::array();
         for (const auto& shape : shapes) {
             const int id = items.FindIndex(shape);
@@ -120,8 +144,85 @@ struct Table
     }
 };
 
+// Correlate the complete original payload, including trims and spline
+// details between samples. OCCT may change its binary representation later.
+std::uint32_t sourceChecksum(const std::string& geometry)
+{
+    boost::crc_32_type crc;
+    crc.process_bytes(geometry.data(), geometry.size());
+    return crc.checksum();
+}
+
+// Validate already matched IDs, never search for a nearby replacement.
+// BinTools can renormalize directions and change signed zeros on a read.
+// Compare located geometry in model units, independent of those details.
+void verifyEntity(const TopoDS_Shape& expected, const TopoDS_Shape& actual)
+{
+    require(expected.ShapeType() == actual.ShapeType());
+    const auto samePoint = [](const gp_Pnt& a, const gp_Pnt& b) {
+        require(a.IsEqual(b, Precision::Confusion()));
+    };
+    if (expected.ShapeType() == TopAbs_VERTEX) {
+        samePoint(BRep_Tool::Pnt(TopoDS::Vertex(expected)), BRep_Tool::Pnt(TopoDS::Vertex(actual)));
+        return;
+    }
+
+    // Evaluate infinite directions near the origin instead of at RealLast.
+    const auto parameter = [](double lo, double hi, double t) {
+        if (Precision::IsInfinite(lo)) {
+            lo = Precision::IsInfinite(hi) ? -1.0 : hi - 1.0;
+        }
+        if (Precision::IsInfinite(hi)) {
+            hi = lo + 2.0;
+        }
+        return std::lerp(lo, hi, t);
+    };
+    if (expected.ShapeType() == TopAbs_EDGE) {
+        const auto& a = TopoDS::Edge(expected);
+        const auto& b = TopoDS::Edge(actual);
+        require(BRep_Tool::Degenerated(a) == BRep_Tool::Degenerated(b));
+        double first, last, otherFirst, otherLast;
+        const auto ca = BRep_Tool::Curve(a, first, last);
+        const auto cb = BRep_Tool::Curve(b, otherFirst, otherLast);
+        require(ca.IsNull() == cb.IsNull());
+        if (!ca.IsNull()) {
+            require(ca->DynamicType() == cb->DynamicType());
+            require(first == otherFirst && last == otherLast);
+            for (double t : {0.0, 0.25, 0.5, 0.75, 1.0}) {
+                const auto u = parameter(first, last, t);
+                samePoint(ca->Value(u), cb->Value(u));
+            }
+        }
+        return;
+    }
+
+    const BRepAdaptor_Surface a(TopoDS::Face(expected));
+    const BRepAdaptor_Surface b(TopoDS::Face(actual));
+    require(a.GetType() == b.GetType());
+    for (double s : {0.0, 0.5, 1.0}) {
+        const auto u = parameter(a.FirstUParameter(), a.LastUParameter(), s);
+        for (double t : {0.0, 0.5, 1.0}) {
+            const auto v = parameter(a.FirstVParameter(), a.LastVParameter(), t);
+            samePoint(a.Value(u, v), b.Value(u, v));
+        }
+    }
+}
+
+void verifyGeometry(const Frame& input, const Table& returned)
+{
+    BinTools_ShapeSet set;
+    deserialize(input.geometry, set);
+    const Table expected(resolve(set, input.metadata.at("base")));
+    require(expected.items.Extent() == returned.items.Extent());
+    for (int i = 1; i <= expected.items.Extent(); ++i) {
+        verifyEntity(expected.items(i), returned.items(i));
+    }
+}
+
 Json operandRefs(BinTools_ShapeSet& set, const TopoDS_Shape& group)
 {
+    MetadataBudget budget;
+    budget.charge(9ULL * group.NbChildren());
     Json refs = Json::array();
     for (TopoDS_Iterator it(group); it.More(); it.Next()) {
         refs.push_back(reference(set, it.Value()));
@@ -137,42 +238,81 @@ Frame finish(const Frame& input, const TopoDS_Shape& base, const Table& sources,
     if (result.IsNull()) {
         return failure(input.id, Failure::Model);
     }
-    Table outputs(result);
-    BinTools_ShapeSet shared;
-    Json reply = {{"status", "OK"}};
-    // Register all source locations before the result contributes new
-    // locations. Otherwise source reference IDs can drift (issue 25134).
-    reply["base"] = reference(shared, base);
-    reply["sources"] = sources.encode(shared);
-    if (input.metadata.contains("operands")) {
-        reply["operands"] = operandRefs(shared, base);
-    }
-    reply["result"] = reference(shared, result);
-    reply["outputs"] = outputs.encode(shared);
-    auto& rows = reply["history"] = Json::array();
-    for (int i = 1; i <= sources.items.Extent(); ++i) {
-        const auto& source = sources.items(i);
-        // IsDeleted alone can report a retained vertex as deleted. Direct
-        // membership in the output is authoritative for unchanged entities.
-        const bool retained = outputs.items.Contains(source);
-        rows.push_back({
-            {"source", i},
-            {"modified", outputs.targets(maker.Modified(source))},
-            {"generated", outputs.targets(maker.Generated(source))},
-            {"unchanged", retained},
-            {"deleted", !retained && maker.IsDeleted(source)}
-        });
-        if (offsetImages && source.ShapeType() == TopAbs_EDGE && offsetImages->HasImage(source)) {
-            rows.back()["offsetEdges"] = outputs.targets(offsetImages->Image(source));
+    try {
+        MetadataBudget budget;
+        budget.charge(70ULL * sources.items.Extent());
+        Table outputs(result);
+        BinTools_ShapeSet shared;
+        Json reply = {{"status", "OK"}, {"sourceCrc", sourceChecksum(input.geometry)}};
+        // Register all source locations before the result contributes new
+        // locations. Otherwise source reference IDs can drift (issue 25134).
+        reply["base"] = reference(shared, base);
+        reply["sources"] = sources.encode(shared, budget);
+        if (input.metadata.contains("operands")) {
+            reply["operands"] = operandRefs(shared, base);
         }
+        reply["result"] = reference(shared, result);
+        reply["outputs"] = outputs.encode(shared, budget);
+        auto& rows = reply["history"] = Json::array();
+        for (int i = 1; i <= sources.items.Extent(); ++i) {
+            const auto& source = sources.items(i);
+            // IsDeleted alone can report a retained vertex as deleted. Direct
+            // membership in the output is authoritative for unchanged entities.
+            const bool retained = outputs.items.Contains(source);
+            rows.push_back({
+                {"source", i},
+                {"modified", outputs.targets(maker.Modified(source), budget)},
+                {"generated", outputs.targets(maker.Generated(source), budget)},
+                {"unchanged", retained},
+                {"deleted", !retained && maker.IsDeleted(source)}
+            });
+            if (offsetImages && source.ShapeType() == TopAbs_EDGE && offsetImages->HasImage(source)) {
+                rows.back()["offsetEdges"] = outputs.targets(offsetImages->Image(source), budget);
+            }
+        }
+        return {input.id, std::move(reply), serialize(shared)};
     }
-    return {input.id, std::move(reply), serialize(shared)};
+    catch (const Standard_Failure&) {
+        return failure(input.id, Failure::History);
+    }
 }
 
 // Match the compound-cut semantics of FCBRepAlgoAPI_BooleanOperation without
 // linking the worker to FreeCAD or installing in-process signal handlers.
 class BooleanBuilder final: public BRepAlgoAPI_BooleanOperation
 {
+    Handle(BRepTools_History) fused;
+    BRepTools_History combined;
+    TopTools_IndexedMapOfShape removed;
+    bool compoundCut = false;
+
+    void collect(const Table& sources)
+    {
+        // Fuse precedes each cut. Sibling cuts are independent and their
+        // images must be unioned, never composed with one another.
+        BRepTools_History branch;
+        if (!fused.IsNull()) {
+            branch.Merge(fused);
+        }
+        branch.Merge(History());
+        for (int i = 1; i <= sources.items.Extent(); ++i) {
+            const auto& source = sources.items(i);
+            for (const auto& image : branch.Modified(source)) {
+                if (!combined.Modified(source).Contains(image)) {
+                    combined.AddModified(source, image);
+                }
+            }
+            for (const auto& image : branch.Generated(source)) {
+                if (!combined.Generated(source).Contains(image)) {
+                    combined.AddGenerated(source, image);
+                }
+            }
+            if (branch.IsRemoved(source)) {
+                removed.Add(source);
+            }
+        }
+    }
+
     void appendTools(const TopoDS_Shape& tool)
     {
         for (TopoDS_Iterator it(tool); it.More(); it.Next()) {
@@ -186,7 +326,23 @@ class BooleanBuilder final: public BRepAlgoAPI_BooleanOperation
     }
 
 public:
-    void perform()
+    const TopTools_ListOfShape& Modified(const TopoDS_Shape& source) override
+    {
+        return compoundCut ? combined.Modified(source) : BRepAlgoAPI_BooleanOperation::Modified(source);
+    }
+
+    const TopTools_ListOfShape& Generated(const TopoDS_Shape& source) override
+    {
+        return compoundCut ? combined.Generated(source) : BRepAlgoAPI_BooleanOperation::Generated(source);
+    }
+
+    bool IsDeleted(const TopoDS_Shape& source) override
+    {
+        return compoundCut ? removed.Contains(source) && combined.Modified(source).IsEmpty()
+                           : BRepAlgoAPI_BooleanOperation::IsDeleted(source);
+    }
+
+    void perform(const Table& sources)
     {
         if (myOperation != BOPAlgo_CUT) {
             Build();
@@ -208,21 +364,30 @@ public:
                 if (!IsDone()) {
                     return;
                 }
+                compoundCut = true;
+                fused = new BRepTools_History;
+                try {
+                    fused->Merge(History());
+                }
+                catch (const Standard_Failure&) {
+                    throw Error(Failure::History, "OCCT history extraction failed");
+                }
                 myTools.Clear();
                 appendTools(myShape);
             }
             require(!myTools.IsEmpty());
-            perform();
+            perform(sources);
             myTools = tools;
         }
         else if (original.First().ShapeType() == TopAbs_COMPOUND) {
+            compoundCut = true;
             BRep_Builder builder;
             TopoDS_Compound compound;
             builder.MakeCompound(compound);
             for (TopoDS_Iterator it(original.First()); it.More(); it.Next()) {
                 myArguments.Clear();
                 myArguments.Append(it.Value());
-                perform();
+                perform(sources);
                 if (!IsDone()) {
                     return;
                 }
@@ -233,6 +398,14 @@ public:
         }
         else {
             Build();
+            if (compoundCut && IsDone()) {
+                try {
+                    collect(sources);
+                }
+                catch (const Standard_Failure&) {
+                    throw Error(Failure::History, "OCCT history extraction failed");
+                }
+            }
         }
     }
 };
@@ -279,7 +452,7 @@ Frame construct(const Frame& input, const TopoDS_Shape& base, const Table& sourc
         if (fuzzy > 0) {
             maker.SetFuzzyValue(fuzzy);
         }
-        maker.perform();
+        maker.perform(sources);
         if (!maker.IsDone()) {
             return failure(input.id, Failure::Model);
         }
@@ -363,12 +536,14 @@ Frame encodeSource(std::uint64_t id, const TopoDS_Shape& base, Json data,
     BinTools_ShapeSet set;
     Table sources(base);
     data["base"] = reference(set, base);
-    data["sources"] = sources.encode(set);
+    MetadataBudget budget;
+    data["sources"] = sources.encode(set, budget);
     if (data.contains("operands")) {
         data["operands"] = operandRefs(set, base);
     }
     auto select = [&](const Shapes& shapes, TopAbs_ShapeEnum kind) {
         Json refs = Json::array();
+        budget.charge(5ULL * shapes.size());
         for (const auto& shape : shapes) {
             require(!shape.IsNull() && shape.ShapeType() == kind);
             const int key = sources.items.FindIndex(shape);
@@ -455,6 +630,9 @@ try {
         if (status == "LIMIT_EXCEEDED") {
             throw Error(Failure::Limit, "OCCT worker limit exceeded");
         }
+        if (status == "HISTORY_ERROR") {
+            throw Error(Failure::History, "OCCT history extraction failed");
+        }
         if (status == "MODEL_ERROR") {
             const auto& message = data.at("message");
             require(message.is_string() && message.get_ref<const std::string&>().size() <= 1024);
@@ -474,6 +652,7 @@ try {
     }
 
     // The source is added first in both shape sets, before any result objects.
+    require(data.at("sourceCrc") == sourceChecksum(input.geometry));
     require(data.at("base") == input.metadata.at("base"));
     require(data.at("sources") == input.metadata.at("sources"));
     BinTools_ShapeSet set;
@@ -485,6 +664,7 @@ try {
         require(data.at("operands") == operandRefs(set, result.source));
     }
     Table sources(result.source);
+    verifyGeometry(input, sources);
     Table outputs(result.shape);
     sources.verify(set, data.at("sources"));
     outputs.verify(set, data.at("outputs"));
@@ -502,6 +682,9 @@ try {
             require(input.metadata.at("operation") == "offset" && input.metadata.at("fill") == true);
             require(source.ShapeType() == TopAbs_EDGE);
             images = outputs.targets(row.at("offsetEdges"));
+            for (const auto& image : images) {
+                require(image.ShapeType() == TopAbs_EDGE);
+            }
         }
         result.history.push_back({
             source,

@@ -37,6 +37,7 @@
 
 #include <Base/Exception.h>
 #include <Base/Reader.h>
+#include <Base/Sequencer.h>
 #include <Mod/Part/App/TopoShape.h>
 
 #include "FeatureFillet.h"
@@ -167,6 +168,9 @@ App::DocumentObjectExecReturn* Fillet::execute()
 
         shape = getSolid(shape);
         if (isolated) {
+            if (Base::Sequencer().wasCanceled()) {
+                throw Base::RuntimeError("User aborted");
+            }
             positionByBaseFeature();
         }
         Shape.setValue(shape);

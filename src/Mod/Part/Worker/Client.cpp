@@ -9,6 +9,13 @@
 
 namespace OcctWorker
 {
+void Client::checkCancellation() const
+{
+    if ((cancelled && cancelled->load()) || (cancelRequested && cancelRequested())) {
+        throw Error(Failure::Cancelled, "OCCT computation cancelled");
+    }
+}
+
 Frame Client::exchange(const Frame& input) const
 {
     require(QFileInfo(executable).isAbsolute() && timeoutMs > 0);
@@ -40,14 +47,13 @@ Frame Client::exchange(const Frame& input) const
     QObject::connect(&process, &QProcess::readyReadStandardError, drain);
 
     auto check = [&] {
-        if (cancelled && cancelled->load()) {
-            throw Error(Failure::Cancelled, "OCCT computation cancelled");
-        }
+        checkCancellation();
         if (deadline.hasExpired()) {
             throw Error(Failure::Timeout, "OCCT computation timed out");
         }
     };
 
+    check();
     const auto packet = encode(input, Kind::Request);
     check();
     process.start(executable, QStringList {});
@@ -90,6 +96,7 @@ Frame Client::exchange(const Frame& input) const
     std::uint64_t id = 0;
     auto reply = read(stream, Kind::Reply, id);
     require(id == input.id);
+    check();
     return reply;
 }
 
@@ -101,24 +108,32 @@ std::atomic<std::uint64_t> nextId {1};
 Result Client::booleanOperation(const Shapes& operands, BooleanOp op, double fuzzy) const
 {
     const auto input = booleanRequest(nextId.fetch_add(1), operands, op, fuzzy);
-    return decode(exchange(input), input);
+    auto result = decode(exchange(input), input);
+    checkCancellation();
+    return result;
 }
 
 Result Client::offset(const TopoDS_Shape& source, const Offset& params) const
 {
     const auto input = offsetRequest(nextId.fetch_add(1), source, params);
-    return decode(exchange(input), input);
+    auto result = decode(exchange(input), input);
+    checkCancellation();
+    return result;
 }
 
 Result Client::chamfer(const TopoDS_Shape& base, const Shapes& edges, const Chamfer& params) const
 {
     const auto input = chamferRequest(nextId.fetch_add(1), base, edges, params);
-    return decode(exchange(input), input);
+    auto result = decode(exchange(input), input);
+    checkCancellation();
+    return result;
 }
 
 Result Client::fillet(const TopoDS_Shape& base, const Shapes& edges, double radius) const
 {
     auto input = request(nextId.fetch_add(1), base, edges, radius);
-    return decode(exchange(input), input);
+    auto result = decode(exchange(input), input);
+    checkCancellation();
+    return result;
 }
 }  // namespace OcctWorker

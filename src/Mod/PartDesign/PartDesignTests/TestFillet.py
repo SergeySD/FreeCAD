@@ -23,7 +23,6 @@
 
 from __future__ import division
 from math import pi
-import os
 import pathlib
 import sys
 import tempfile
@@ -260,7 +259,7 @@ class TestFillet(unittest.TestCase):
         self.assertLess(fillet.Shape.Volume, self.Doc.Base.Shape.Volume)
 
     @unittest.skipUnless(
-        os.environ.get("FREECAD_OCCT_WORKER") in ("fillet", "dressup", "all"),
+        getattr(Part, "_occtWorkerFillet", False),
         "Requires the isolated fillet worker",
     )
     def testWorkerFailurePreservesDocumentsAndInvalidatesRefineCache(self):
@@ -325,7 +324,7 @@ class TestFillet(unittest.TestCase):
         self.Doc = FreeCAD.openDocument(str(path))
 
     @unittest.skipUnless(
-        os.environ.get("FREECAD_OCCT_WORKER") in ("fillet", "dressup", "all"),
+        getattr(Part, "_occtWorkerFillet", False),
         "Requires the isolated fillet worker",
     )
     def testWorkerErrorDefersPlacementUntilSuccess(self):

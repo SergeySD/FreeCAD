@@ -2,13 +2,24 @@
 
 add_library(OcctWorkerProtocol STATIC Protocol.cpp Geometry.cpp)
 target_include_directories(OcctWorkerProtocol SYSTEM PUBLIC ${OCC_INCLUDE_DIR} ${nlohmann_json_INCLUDE_DIRS})
+target_include_directories(OcctWorkerProtocol SYSTEM PRIVATE ${Boost_INCLUDE_DIRS})
 target_link_directories(OcctWorkerProtocol PUBLIC ${OCC_LIBRARY_DIR})
 target_link_libraries(OcctWorkerProtocol PUBLIC ${OCC_LIBRARIES} ${OCC_DEBUG_LIBRARIES})
 if(TARGET nlohmann_json::nlohmann_json)
     target_link_libraries(OcctWorkerProtocol PUBLIC nlohmann_json::nlohmann_json)
 endif()
+# Reconfigure when either end of the wire contract changes.
+set(worker_sources Protocol.cpp Protocol.h Geometry.cpp Geometry.h Client.cpp Client.h Main.cpp PartBridge.h)
+set(worker_hashes "")
+foreach(source IN LISTS worker_sources)
+    set(path "${CMAKE_CURRENT_SOURCE_DIR}/${source}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${path}")
+    file(SHA256 "${path}" digest)
+    string(APPEND worker_hashes "${digest}")
+endforeach()
+string(SHA256 worker_id "${worker_hashes}")
 target_compile_definitions(OcctWorkerProtocol PRIVATE
-    FCOW_BUILD="fcow-1-${CMAKE_SYSTEM_NAME}-${CMAKE_SYSTEM_PROCESSOR}-${CMAKE_SIZEOF_VOID_P}")
+    FCOW_BUILD="fcow-1-${worker_id}-${CMAKE_SYSTEM_NAME}-${CMAKE_SYSTEM_PROCESSOR}-${CMAKE_SIZEOF_VOID_P}")
 
 add_executable(FreeCADOcctWorker Main.cpp)
 target_link_libraries(FreeCADOcctWorker PRIVATE OcctWorkerProtocol)

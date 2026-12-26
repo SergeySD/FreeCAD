@@ -73,11 +73,20 @@ void require(bool condition)
 
 std::string encode(const Frame& frame, Kind kind)
 {
-    auto data = frame.metadata;
-    data["build"] = FCOW_BUILD;
-    data["occt"] = OCC_VERSION_COMPLETE;
-    const auto json = data.dump();
-    checkSizes(json.size(), frame.geometry.size());
+    checkSizes(0, frame.geometry.size());
+    require(frame.metadata.is_object());
+    LimitedBuffer buffer(maxMetadata);
+    std::ostream out(&buffer);
+    out.exceptions(std::ios::badbit | std::ios::failbit);
+    out << R"({"build":)" << Json(FCOW_BUILD) << R"(,"occt":)" << Json(OCC_VERSION_COMPLETE);
+    for (const auto& [key, value] : frame.metadata.items()) {
+        if (key != "build" && key != "occt") {
+            checkSizes(key.size(), 0);
+            out << ',' << Json(key) << ':' << value;
+        }
+    }
+    out << '}';
+    const auto& json = buffer.bytes;
     std::string bytes = "FCOW";
     append(bytes, version);
     append(bytes, static_cast<std::uint16_t>(kind));
@@ -120,6 +129,9 @@ Frame read(std::istream& stream, Kind kind, std::uint64_t& id)
 
 Frame failure(std::uint64_t id, Failure code)
 {
+    if (code == Failure::History) {
+        return {id, {{"status", "HISTORY_ERROR"}}, {}};
+    }
     if (code == Failure::Model) {
         return {id, {{"status", "MODEL_ERROR"}, {"message", "OCCT construction failed"}}, {}};
     }

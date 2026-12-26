@@ -38,6 +38,7 @@
 
 #include <Base/Exception.h>
 #include <Base/Reader.h>
+#include <Base/Sequencer.h>
 #include <Base/Tools.h>
 #include <Mod/Part/App/TopoShape.h>
 
@@ -224,6 +225,9 @@ App::DocumentObjectExecReturn* Chamfer::execute()
 
         shape = getSolid(shape);
         if (isolated) {
+            if (Base::Sequencer().wasCanceled()) {
+                throw Base::RuntimeError("User aborted");
+            }
             positionByBaseFeature();
         }
         Shape.setValue(shape);
