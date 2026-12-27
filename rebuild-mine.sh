@@ -28,6 +28,7 @@ patch_parent() {
     patch/occt-worker-part-boolean|patch/occt-8-only) echo patch/occt-worker-part-dressup ;;
     patch/occt-worker-wire-offset) echo patch/occt-worker-part-boolean ;;
     patch/occt-worker-sweeps) echo patch/occt-worker-wire-offset ;;
+    patch/occt-worker-projections) echo patch/occt-worker-sweeps ;;
     patch/dressup-outside-body-tests) echo patch/dressup-outside-body ;;
     *) echo "$new" ;;
   esac

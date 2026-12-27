@@ -605,6 +605,23 @@ BOPTools) use the helper. In the stack it comes before `patch/occt-8-only`.
 Tests: the same as for patches 24 to 26. Inventory and measurements:
 `../_bmad-output/initiative-occt-crash-protection/stage-8/coverage.md`.
 
+## 30. patch/occt-worker-projections
+
+Hidden line removal (TechDraw, Sketcher, CAM, Import), C++ Booleans without element names,
+cross-sections, draft angle, defeaturing, and extrusion or revolution up to a face use the helper.
+In the stack it comes before `patch/occt-8-only`.
+
+- New policy modes: `projection`, `draft`, `defeaturing`, `upto`. Booleans and slices belong to `boolean`.
+- `OcctAlgo.cpp` compiles in Part and in the helper. `OcctIsolation.cpp` selects between the two.
+- Requests from background threads can take 10 minutes, not 30 seconds. TechDraw needs this for large models.
+- `OcctWorkerError` is a failure of the helper. Code that tries again after a model error must rethrow it.
+- Also fixes two TechDraw errors: an exception in a background task ended FreeCAD, and a detail
+  view without background threads computed twice.
+
+Tests: the same as for patches 24 to 26, plus TestTechDrawApp, TestTechDrawGui and TestCAMApp.
+Inventory and measurements:
+`../_bmad-output/initiative-occt-crash-protection/stage-9/coverage.md`.
+
 ---
 
 ## Sanitizer build
