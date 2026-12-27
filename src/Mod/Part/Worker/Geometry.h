@@ -41,9 +41,25 @@ struct Offset
     bool fill = false;
 };
 
+struct WireOffset
+{
+    double distance;
+    int join;
+    bool openResult = false;
+    // Offset in the XY plane. A single line has no plane of its own.
+    bool planar = false;
+    // Use Part's workaround for a single edge with a placement.
+    bool resetPlacement = true;
+};
+
 // Only Section uses the approximation flag.
 Frame booleanRequest(std::uint64_t id, const Shapes& operands, BooleanOp op, double fuzzy,
                      bool approximation = false);
+// The optional source only supplies the history. It must contain the edges of the wires.
+Frame wireOffsetRequest(std::uint64_t id, const TopoDS_Shape& source, const Shapes& wires,
+                        const WireOffset& params);
+// A ruled loft through the wires, in their order.
+Frame loftRequest(std::uint64_t id, const Shapes& wires, bool solid);
 Frame offsetRequest(std::uint64_t id, const TopoDS_Shape& source, const Offset& params);
 
 // One pair per selected edge, in millimetres. The second value of a chamfer by angle is in radians.

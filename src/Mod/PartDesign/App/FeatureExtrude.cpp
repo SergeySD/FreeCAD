@@ -782,6 +782,9 @@ App::DocumentObjectExecReturn* FeatureExtrude::buildExtrusion(ExtrudeOptions opt
                     std::string("Failed to xor extrusion sides (OCC): ") + e.GetMessageString()
                 );
             }
+            catch (const Base::AbortException&) {
+                throw;
+            }
             catch (const Base::Exception& e) {
                 return new App::DocumentObjectExecReturn(
                     std::string("Failed to xor extrusion sides: ") + e.what()
@@ -886,6 +889,9 @@ App::DocumentObjectExecReturn* FeatureExtrude::buildExtrusion(ExtrudeOptions opt
         else {
             return new App::DocumentObjectExecReturn(e.GetMessageString());
         }
+    }
+    catch (const Base::AbortException&) {
+        throw;
     }
     catch (Base::Exception& e) {
         return new App::DocumentObjectExecReturn(e.what());

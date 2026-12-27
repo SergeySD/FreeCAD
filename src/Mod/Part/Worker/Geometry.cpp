@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 #include "Geometry.h"
 
+#include <algorithm>
 #include <cmath>
 #include <boost/crc.hpp>
 #include <sstream>
@@ -16,6 +17,8 @@
 #include <BRepAlgoAPI_BooleanOperation.hxx>
 #include <BRepAlgoAPI_Section.hxx>
 #include <BRepOffsetAPI_MakeOffsetShape.hxx>
+#include <BRepOffsetAPI_ThruSections.hxx>
+#include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepAlgo_Image.hxx>
 #include <BRepOffset_MakeOffset.hxx>
 #include <OSD_Parallel.hxx>
@@ -28,6 +31,7 @@
 #include <TopTools_IndexedMapOfShape.hxx>
 #include <TopTools_ListOfShape.hxx>
 #include <TopTools_MapOfShape.hxx>
+#include <Mod/Part/App/BRepOffsetAPI_MakeOffsetFix.h>
 
 namespace OcctWorker
 {
@@ -90,6 +94,29 @@ struct MetadataBudget
     }
 };
 
+bool isElement(const TopoDS_Shape& shape)
+{
+    const auto type = shape.ShapeType();
+    return type == TopAbs_VERTEX || type == TopAbs_EDGE || type == TopAbs_FACE;
+}
+
+// A loose maker can add curves to the source edges. That moves the location numbers, but not the
+// shape numbers, and verifyGeometry() still compares the located geometry.
+bool sameReference(const Json& a, const Json& b, bool loose)
+{
+    return a == b
+        || (loose && a.is_array() && b.is_array() && a.size() == 4 && b.size() == 4 && a[0] == b[0]
+            && a[2] == b[2] && a[3] == b[3]);
+}
+
+bool sameReferences(const Json& a, const Json& b, bool loose)
+{
+    return a.is_array() && b.is_array()
+        && std::equal(a.begin(), a.end(), b.begin(), b.end(), [loose](const Json& x, const Json& y) {
+               return sameReference(x, y, loose);
+           });
+}
+
 // The order defines message-local IDs. Never match shapes by coordinates.
 struct Table
 {
@@ -125,23 +152,47 @@ struct Table
         }
     }
 
-    Json targets(const TopTools_ListOfShape& shapes, MetadataBudget& budget) const
+    // Some makers also report shapes that are not in the result. Element names count them, so
+    // with a shape set send a placeholder for each, or the shape itself above the face level.
+    Json targets(const TopTools_ListOfShape& shapes, MetadataBudget& budget,
+                 BinTools_ShapeSet* set = nullptr) const
     {
         budget.charge(5ULL * shapes.Size());
         Json ids = Json::array();
         for (const auto& shape : shapes) {
             const int id = items.FindIndex(shape);
+            if (id == 0 && set) {
+                if (isElement(shape)) {
+                    ids.push_back({0, 0});
+                }
+                else {
+                    budget.charge(4);
+                    ids.push_back(reference(*set, shape));
+                }
+                continue;
+            }
             require(id > 0);
             ids.push_back({id, int(shape.Orientation())});
         }
         return ids;
     }
 
-    Shapes targets(const Json& refs) const
+    Shapes targets(const Json& refs, BinTools_ShapeSet* set = nullptr) const
     {
         require(refs.is_array());
         Shapes shapes;
         for (const auto& ref : refs) {
+            if (set && ref.is_array() && ref.size() == 4) {
+                shapes.push_back(resolve(*set, ref));
+                require(!isElement(shapes.back()));
+                continue;
+            }
+            if (set && ref == Json {0, 0}) {
+                TopoDS_Vertex absent;
+                BRep_Builder().MakeVertex(absent);
+                shapes.push_back(absent);
+                continue;
+            }
             require(ref.is_array() && ref.size() == 2);
             const auto orientation = static_cast<TopAbs_Orientation>(index(ref[1], TopAbs_EXTERNAL, 0));
             shapes.push_back(items(index(ref[0], items.Extent())).Oriented(orientation));
@@ -245,6 +296,17 @@ void verifyOperands(BinTools_ShapeSet& set, const TopoDS_Shape& group, const Jso
     }
 }
 
+bool isBoolean(const Json& op)
+{
+    return op == "cut" || op == "fuse" || op == "common" || op == "section";
+}
+
+// These makers report history outside of their result.
+bool isLoose(const Json& op)
+{
+    return op == "wireOffset" || op == "loft";
+}
+
 template<class Maker>
 Frame finish(const Frame& input, const TopoDS_Shape& base, const Table& sources, Maker& maker,
              const BRepAlgo_Image* offsetImages = nullptr)
@@ -269,6 +331,7 @@ Frame finish(const Frame& input, const TopoDS_Shape& base, const Table& sources,
         reply["result"] = reference(shared, result);
         reply["outputs"] = outputs.encode(shared, budget);
         auto& rows = reply["history"] = Json::array();
+        auto* loose = isLoose(input.metadata.at("operation")) ? &shared : nullptr;
         for (int i = 1; i <= sources.items.Extent(); ++i) {
             const auto& source = sources.items(i);
             // IsDeleted alone can report a retained vertex as deleted. Direct
@@ -276,8 +339,8 @@ Frame finish(const Frame& input, const TopoDS_Shape& base, const Table& sources,
             const bool retained = outputs.items.Contains(source);
             rows.push_back({
                 {"source", i},
-                {"modified", outputs.targets(maker.Modified(source), budget)},
-                {"generated", outputs.targets(maker.Generated(source), budget)},
+                {"modified", outputs.targets(maker.Modified(source), budget, loose)},
+                {"generated", outputs.targets(maker.Generated(source), budget, loose)},
                 {"unchanged", retained},
                 {"deleted", !retained && maker.IsDeleted(source)}
             });
@@ -290,11 +353,6 @@ Frame finish(const Frame& input, const TopoDS_Shape& base, const Table& sources,
     catch (const Standard_Failure&) {
         return failure(input.id, Failure::History);
     }
-}
-
-bool isBoolean(const Json& op)
-{
-    return op == "cut" || op == "fuse" || op == "common" || op == "section";
 }
 
 // Match the compound-cut semantics of FCBRepAlgoAPI_BooleanOperation without
@@ -486,6 +544,50 @@ Frame construct(const Frame& input, const TopoDS_Shape& base, const Table& sourc
         }
         return finish(input, base, sources, maker);
     }
+    if (op == "wireOffset") {
+        require(base.ShapeType() == TopAbs_COMPOUND);
+        const double distance = data.at("offsetMm");
+        const auto join = static_cast<GeomAbs_JoinType>(index(data.at("join"), 2, 0));
+        const bool openResult = data.at("openResult");
+        const bool planar = data.at("planar");
+        require(std::isfinite(distance));
+        TopoDS_Iterator it(base);
+        if (data.at("source").get<bool>()) {
+            require(it.More());
+            it.Next();
+        }
+        const auto run = [&](auto& maker) {
+            require(it.More());
+            for (; it.More(); it.Next()) {
+                require(it.Value().ShapeType() == TopAbs_WIRE);
+                maker.AddWire(TopoDS::Wire(it.Value()));
+            }
+            maker.Perform(distance);
+            return finish(input, base, sources, maker);
+        };
+        if (data.at("resetPlacement").get<bool>()) {
+            require(!planar);
+            Part::BRepOffsetAPI_MakeOffsetFix maker(join, openResult);
+            return run(maker);
+        }
+        BRepOffsetAPI_MakeOffset maker;
+        if (planar) {
+            const TopoDS_Face plane = BRepBuilderAPI_MakeFace(gp_Pln(gp::Origin(), gp::DZ()));
+            maker = BRepOffsetAPI_MakeOffset(plane);
+        }
+        maker.Init(join, openResult);
+        return run(maker);
+    }
+    if (op == "loft") {
+        require(base.ShapeType() == TopAbs_COMPOUND && base.NbChildren() >= 2);
+        BRepOffsetAPI_ThruSections maker(data.at("solid").get<bool>(), /*ruled=*/Standard_True);
+        for (TopoDS_Iterator it(base); it.More(); it.Next()) {
+            require(it.Value().ShapeType() == TopAbs_WIRE);
+            maker.AddWire(TopoDS::Wire(it.Value()));
+        }
+        maker.Build();
+        return finish(input, base, sources, maker);
+    }
     const bool chamfer = data.at("operation") == "chamfer";
     require(chamfer || data.at("operation") == "fillet");
     const auto& edges = data.at("edges");
@@ -547,7 +649,7 @@ Frame build(const Frame& input)
     const auto base = resolve(set, data.at("base"));
     Table sources(base);
     sources.verify(set, data.at("sources"));
-    if (isBoolean(data.at("operation"))) {
+    if (isBoolean(data.at("operation")) || isLoose(data.at("operation"))) {
         verifyOperands(set, base, data.at("operands"));
     }
     try {
@@ -597,10 +699,10 @@ Frame encodeSource(std::uint64_t id, const TopoDS_Shape& base, Json data,
 }
 }  // namespace
 
-Frame booleanRequest(std::uint64_t id, const Shapes& operands, BooleanOp op, double fuzzy,
-                     bool approximation)
+namespace
 {
-    require(operands.size() >= 2 && std::isfinite(fuzzy) && fuzzy >= 0);
+TopoDS_Compound compound(const Shapes& operands)
+{
     BRep_Builder builder;
     TopoDS_Compound group;
     builder.MakeCompound(group);
@@ -619,6 +721,14 @@ Frame booleanRequest(std::uint64_t id, const Shapes& operands, BooleanOp op, dou
         RestoreFree guard {shape, shape.Free()};
         builder.Add(group, guard.child);
     }
+    return group;
+}
+}  // namespace
+
+Frame booleanRequest(std::uint64_t id, const Shapes& operands, BooleanOp op, double fuzzy,
+                     bool approximation)
+{
+    require(operands.size() >= 2 && std::isfinite(fuzzy) && fuzzy >= 0);
     const char* name = op == BooleanOp::Cut ? "cut"
         : op == BooleanOp::Fuse             ? "fuse"
         : op == BooleanOp::Common           ? "common"
@@ -627,7 +737,30 @@ Frame booleanRequest(std::uint64_t id, const Shapes& operands, BooleanOp op, dou
     if (op == BooleanOp::Section) {
         data["approximation"] = approximation;
     }
-    return encodeSource(id, group, std::move(data));
+    return encodeSource(id, compound(operands), std::move(data));
+}
+
+Frame wireOffsetRequest(std::uint64_t id, const TopoDS_Shape& source, const Shapes& wires,
+                        const WireOffset& params)
+{
+    require(!wires.empty() && std::isfinite(params.distance));
+    Shapes operands;
+    if (!source.IsNull()) {
+        operands.push_back(source);
+    }
+    operands.insert(operands.end(), wires.begin(), wires.end());
+    return encodeSource(id, compound(operands),
+                        {{"operation", "wireOffset"}, {"offsetMm", params.distance},
+                         {"join", params.join}, {"openResult", params.openResult},
+                         {"planar", params.planar}, {"resetPlacement", params.resetPlacement},
+                         {"source", !source.IsNull()}, {"operands", nullptr}});
+}
+
+Frame loftRequest(std::uint64_t id, const Shapes& wires, bool solid)
+{
+    require(wires.size() >= 2);
+    return encodeSource(id, compound(wires),
+                        {{"operation", "loft"}, {"solid", solid}, {"operands", nullptr}});
 }
 
 Frame offsetRequest(std::uint64_t id, const TopoDS_Shape& source, const Offset& params)
@@ -706,14 +839,15 @@ try {
 
     // The source is added first in both shape sets, before any result objects.
     require(data.at("sourceCrc") == sourceChecksum(input.geometry));
-    require(data.at("base") == input.metadata.at("base"));
-    require(data.at("sources") == input.metadata.at("sources"));
+    const bool looseSource = isLoose(input.metadata.at("operation"));
+    require(sameReference(data.at("base"), input.metadata.at("base"), looseSource));
+    require(sameReferences(data.at("sources"), input.metadata.at("sources"), looseSource));
     BinTools_ShapeSet set;
     deserialize(reply.geometry, set);
     Result result {resolve(set, data.at("base")), resolve(set, data.at("result")), {}};
     if (input.metadata.contains("operands")) {
         // Operand order determines both the cut argument and the FreeCAD tags.
-        require(data.at("operands") == input.metadata.at("operands"));
+        require(sameReferences(data.at("operands"), input.metadata.at("operands"), looseSource));
         verifyOperands(set, result.source, data.at("operands"));
     }
     Table sources(result.source);
@@ -723,6 +857,7 @@ try {
     outputs.verify(set, data.at("outputs"));
     const auto& rows = data.at("history");
     require(rows.is_array() && rows.size() == std::size_t(sources.items.Extent()));
+    auto* loose = looseSource ? &set : nullptr;
     for (int i = 1; i <= sources.items.Extent(); ++i) {
         const auto& row = rows[i - 1];
         const auto& source = sources.items(i);
@@ -739,9 +874,9 @@ try {
                 require(image.ShapeType() == TopAbs_EDGE);
             }
         }
-        auto modified = outputs.targets(row.at("modified"));
-        auto generated = outputs.targets(row.at("generated"));
-        if (input.metadata.contains("operands") && !modified.empty()) {
+        auto modified = outputs.targets(row.at("modified"), loose);
+        auto generated = outputs.targets(row.at("generated"), loose);
+        if (isBoolean(input.metadata.at("operation")) && !modified.empty()) {
             // BRepTools_History allows generation from a removed source, but
             // modification excludes removal and the two image sets are disjoint.
             require(!row.at("deleted").get<bool>());
