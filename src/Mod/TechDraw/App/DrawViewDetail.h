@@ -112,8 +112,8 @@ protected:
     gp_Ax2 m_viewAxis;
 
     QMetaObject::Connection connectDetailWatcher;
-    QFutureWatcher<void> m_detailWatcher;
-    QFuture<void> m_detailFuture;
+    QFutureWatcher<bool> m_detailWatcher;
+    QFuture<bool> m_detailFuture;
     bool m_waitingForDetail;
     bool m_scaleAdded = false;
     bool m_refAdded = false;

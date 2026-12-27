@@ -123,7 +123,6 @@
 #include <Mod/Part/App/PartFeature.h>
 
 #include <App/FeaturePythonPyImp.h>
-#include "BackgroundTask.h"
 #include "DrawComplexSection.h"
 #include "DrawViewPartPy.h"
 #include "DrawUtil.h"
@@ -145,8 +144,7 @@ const char* DrawComplexSection::ProjectionStrategyEnums[] = {"Offset", "Aligned"
                                                              nullptr};
 //NOLINTEND
 
-DrawComplexSection::DrawComplexSection() :
-    m_waitingForAlign(false)
+DrawComplexSection::DrawComplexSection()
 {
     static const char* fgroup = "Cutting Tool";
 
@@ -158,6 +156,14 @@ DrawComplexSection::DrawComplexSection() :
     ADD_PROPERTY_TYPE(ProjectionStrategy, ((long)0), fgroup, App::Prop_None,
                       "Make a single cut, or use the profile in pieces");
 //NOLINTEND
+}
+
+DrawComplexSection::~DrawComplexSection()
+{
+    // Alignment uses members that are destroyed before the base destructor runs.
+    if (m_cutFuture.isRunning()) {
+        m_cutFuture.waitForFinished();
+    }
 }
 
 TopoDS_Shape DrawComplexSection::makeCuttingTool(double dMax)
@@ -262,44 +268,13 @@ TopoDS_Shape DrawComplexSection::prepareShape(const TopoDS_Shape& cutShape, doub
 
 void DrawComplexSection::makeSectionCut(const TopoDS_Shape& baseShape)
 {
-    if (ProjectionStrategy.getValue() == 0) {
-        //Offset. Use regular section behaviour
-        return DrawViewSection::makeSectionCut(baseShape);
+    // The cut already runs in a background task. Finish alignment in the same task
+    // so neither result can be published when the other operation fails.
+    if (ProjectionStrategy.getValue() != 0) {
+        m_alignResult.Nullify();
+        makeAlignedPieces(baseShape);
     }
-
-    try {
-        connectAlignWatcher =
-            QObject::connect(&m_alignWatcher, &QFutureWatcherBase::finished, &m_alignWatcher,
-                             [this] { this->onSectionCutFinished(); });
-
-        // We create a lambda closure to hold a copy of baseShape.
-        // This is important because this variable might be local to the calling
-        // function and might get destructed before the parallel processing finishes.
-        auto lambda = [this, baseShape]{this->makeAlignedPieces(baseShape);};
-        m_alignFuture = runInBackground(std::move(lambda), getNameInDocument());
-        m_alignWatcher.setFuture(m_alignFuture);
-        waitingForAlign(true);
-    }
-    catch (...) {
-        Base::Console().warning("{} failed to make alignedPieces\n", Label.getValue());
-        return;
-    }
-
-    return DrawViewSection::makeSectionCut(baseShape);
-}
-
-
-void DrawComplexSection::onSectionCutFinished()
-{
-    if (m_cutFuture.isRunning() ||  //waitingForCut()
-        m_alignFuture.isRunning()) {//waitingForAlign()
-        //can not continue yet.  return until the other thread ends
-        return;
-    }
-
-    DrawViewSection::onSectionCutFinished();
-
-    QObject::disconnect(connectAlignWatcher);
+    DrawViewSection::makeSectionCut(baseShape);
 }
 
 //! for Aligned strategy, cut the rawShape by each segment of the tool profile and arrange the

@@ -15,11 +15,12 @@ namespace TechDraw
 // QFuture rethrows the error of a task in waitForFinished(). The views call that in their
 // destructors, where an exception ends FreeCAD.
 template<class Task>
-QFuture<void> runInBackground(Task task, std::string view)
+QFuture<bool> runInBackground(Task task, std::string view)
 {
     return QtConcurrent::run([task = std::move(task), view = std::move(view)] {
         try {
             task();
+            return true;
         }
         catch (const Base::Exception& e) {
             Base::Console().error("{}: {}\n", view, e.what());
@@ -30,6 +31,10 @@ QFuture<void> runInBackground(Task task, std::string view)
         catch (const std::exception& e) {
             Base::Console().error("{}: {}\n", view, e.what());
         }
+        catch (...) {
+            Base::Console().error("{}: unknown background error\n", view);
+        }
+        return false;
     });
 }
 }  // namespace TechDraw

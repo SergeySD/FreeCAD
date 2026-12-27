@@ -214,8 +214,8 @@ protected:
     TopoDS_Shape m_preparedShape;//the shape after cutting, centering, scaling etc
 
     QMetaObject::Connection connectCutWatcher;
-    QFutureWatcher<void> m_cutWatcher;
-    QFuture<void> m_cutFuture;
+    QFutureWatcher<bool> m_cutWatcher;
+    QFuture<bool> m_cutFuture;
     bool m_waitingForCut;
     TopoDS_Shape m_cuttingTool;
     double m_shapeSize;

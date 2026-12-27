@@ -484,6 +484,11 @@ void DrawViewSection::sectionExec(TopoDS_Shape& baseShape)
         // https://github.com/KDE/clazy/blob/1.11/docs/checks/README-connect-3arg-lambda.md
         connectCutWatcher =
             QObject::connect(&m_cutWatcher, &QFutureWatcherBase::finished, &m_cutWatcher, [this] {
+                if (m_cutFuture.isCanceled() || !m_cutFuture.result()) {
+                    waitingForCut(false);
+                    QObject::disconnect(connectCutWatcher);
+                    return;
+                }
                 this->onSectionCutFinished();
             });
 
@@ -539,7 +544,6 @@ void DrawViewSection::makeSectionCut(const TopoDS_Shape& baseShape)
     }
 
     // cutPieces contains result of cutting each subshape in baseShape with tool
-    m_cutPieces = cutPieces;
     if (debugSection()) {
         BRepTools::Write(cutPieces, "DVSCutPieces1.brep");// debug
     }
@@ -548,12 +552,16 @@ void DrawViewSection::makeSectionCut(const TopoDS_Shape& baseShape)
     // pieces.
     if (trimAfterCut()) {
         FCBRepAlgoAPI_Cut mkCut2(cutPieces, m_cuttingTool);
-        if (mkCut2.IsDone()) {
-            m_cutPieces = mkCut2.Shape();
-            if (debugSection()) {
-                BRepTools::Write(m_cutPieces, "DVSCutPieces2.brep");// debug
-            }
+        if (!mkCut2.IsDone()) {
+            throw Base::RuntimeError("TechDraw section trim failed");
         }
+        m_cutPieces = mkCut2.Shape();
+        if (debugSection()) {
+            BRepTools::Write(m_cutPieces, "DVSCutPieces2.brep");// debug
+        }
+    }
+    else {
+        m_cutPieces = cutPieces;
     }
 
     // check for error in cut
@@ -566,8 +574,6 @@ void DrawViewSection::makeSectionCut(const TopoDS_Shape& baseShape)
                                 Label.getValue());
         return;
     }
-
-    waitingForCut(false);
 }
 
 //! position, scale and rotate shape for buildGeometryObject

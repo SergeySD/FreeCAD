@@ -291,11 +291,11 @@ private:
     bool m_waitingForHlr;
 
     QMetaObject::Connection connectHlrWatcher;
-    QFutureWatcher<void> m_hlrWatcher;
-    QFuture<void> m_hlrFuture;
+    QFutureWatcher<bool> m_hlrWatcher;
+    QFuture<bool> m_hlrFuture;
     QMetaObject::Connection connectFaceWatcher;
-    QFutureWatcher<void> m_faceWatcher;
-    QFuture<void> m_faceFuture;
+    QFutureWatcher<bool> m_faceWatcher;
+    QFuture<bool> m_faceFuture;
 
 };
 
