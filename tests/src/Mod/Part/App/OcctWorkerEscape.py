@@ -32,6 +32,18 @@ class TestWorkerEscape(unittest.TestCase):
                 yield feature
             return
 
+        if kind == "PartCut":
+            boxes = [doc.addObject("Part::Box", "Box") for _ in range(24)]
+            tool = doc.addObject("Part::Box", "Tool")
+            tool.Placement.Base = App.Vector(5, 5, 5)
+            doc.recompute()
+            for base in boxes:
+                feature = doc.addObject("Part::Cut", "Result")
+                feature.Base, feature.Tool = base, tool
+                feature.Visibility = False
+                yield feature
+            return
+
         if kind.startswith("Part"):
             boxes = [doc.addObject("Part::Box", "Box") for _ in range(24)]
             doc.recompute()
@@ -180,6 +192,12 @@ class TestWorkerEscape(unittest.TestCase):
     def test_decline_part_chamfer(self):
         self.exercise("PartChamfer", False)
 
+    def test_confirm_part_cut(self):
+        self.exercise("PartCut", True)
+
+    def test_decline_part_cut(self):
+        self.exercise("PartCut", False)
+
 
 def run(exe):
     with tempfile.TemporaryDirectory() as tmp:
@@ -191,12 +209,12 @@ def run(exe):
         proc = subprocess.run([exe, "-P", module.parent, "--log-file", log, "-t", module.stem],
                               cwd=tmp, env=env, text=True, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, timeout=75)
-        if proc.returncode or "OK" not in proc.stdout.splitlines() or "Ran 12 tests" not in proc.stdout:
+        if proc.returncode or "OK" not in proc.stdout.splitlines() or "Ran 14 tests" not in proc.stdout:
             raise RuntimeError(proc.stdout[-3500:])
         text = log.read_text(errors="replace")
         # No work lost or duplicated across the interrupted and resumed passes.
         for name, expected in (("offset", 64), ("fillet", 48), ("chamfer", 48), ("boolean", 48),
-                               ("Part fillet", 48), ("Part chamfer", 48)):
+                               ("Part fillet", 48), ("Part chamfer", 48), ("Part boolean", 48)):
             actual = text.count(f"OCCT worker: {name} completed")
             if actual != expected:
                 raise RuntimeError(f"{name} completed {actual} times, expected {expected}")

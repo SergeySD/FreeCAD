@@ -388,12 +388,34 @@ TEST_F(Worker, booleanKeepsOperandOrderAndHistory)
     EXPECT_EQ(client.exchange(input).metadata.at("status"), "INVALID_REQUEST");
 }
 
-void checkChildFaces(const Result& reply, int compoundIndex)
+TEST_F(Worker, sectionReturnsEdgesWithHistory)
+{
+    const auto rod = BRepPrimAPI_MakeSphere(gp_Pnt(5, 5, 10), 3).Shape();
+    for (bool approximation : {false, true}) {
+        const auto result = client.booleanOperation({box, rod}, BooleanOp::Section, 1e-7, approximation);
+        ASSERT_TRUE(BRepCheck_Analyzer(result.shape).IsValid());
+        EXPECT_FALSE(TopExp_Explorer(result.shape, TopAbs_FACE).More());
+        GProp_GProps properties;
+        BRepGProp::LinearProperties(result.shape, properties);
+        EXPECT_NEAR(properties.Mass(), 6 * std::acos(-1.), 1e-6);
+        int generated = 0;
+        for (const auto& row : result.history) {
+            generated += int(!row.generated.empty());
+        }
+        EXPECT_GE(generated, 2);
+    }
+    const auto far = BRepPrimAPI_MakeBox(gp_Pnt(50, 0, 0), 10, 10, 10).Shape();
+    const auto empty = client.booleanOperation({box, far}, BooleanOp::Section, 0);
+    EXPECT_FALSE(TopExp_Explorer(empty.shape, TopAbs_VERTEX).More());
+
+    auto input = booleanRequest(32, {box, rod}, BooleanOp::Section, 0);
+    input.metadata.erase("approximation");
+    EXPECT_EQ(client.exchange(input).metadata.at("status"), "INVALID_REQUEST");
+}
+
+void checkChildFaces(const Result& reply)
 {
     TopoDS_Iterator operand(reply.source);
-    if (compoundIndex) {
-        operand.Next();
-    }
     int count = 0;
     for (TopoDS_Iterator child(operand.Value()); child.More(); child.Next()) {
         NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> faces;
@@ -411,7 +433,8 @@ void checkChildFaces(const Result& reply, int compoundIndex)
     EXPECT_EQ(count, 2);
 }
 
-TEST_F(Worker, overlappingToolHistory)
+// The local cut does not trace a compound tool through its fusion. Saved links depend on that.
+TEST_F(Worker, compoundToolReportsOnlyTheCut)
 {
     BRep_Builder builder;
     TopoDS_Compound tools;
@@ -420,7 +443,14 @@ TEST_F(Worker, overlappingToolHistory)
         builder.Add(tools, BRepPrimAPI_MakeBox(gp_Pnt(2, 2, z), 4, 4, 7).Shape());
     }
     const auto reply = client.booleanOperation({box, tools}, BooleanOp::Cut, 0);
-    checkChildFaces(reply, 1);
+    TopoDS_Iterator operand(reply.source);
+    NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> faces;
+    TopExp::MapShapes(operand.Value(), TopAbs_FACE, faces);
+    int modified = 0;
+    for (const auto& row : reply.history) {
+        modified += int(faces.Contains(row.source) && !row.modified.empty());
+    }
+    EXPECT_EQ(modified, 2);
     GProp_GProps properties;
     BRepGProp::VolumeProperties(reply.shape, properties);
     EXPECT_NEAR(properties.Mass(), 840, 1e-6);
@@ -448,7 +478,7 @@ TEST_F(Worker, compoundCutUsesEveryChild)
         }
         EXPECT_EQ(solids, operands.front().IsSame(group) ? 2 : 1);
         if (operands.front().IsSame(group)) {
-            checkChildFaces(reply, 0);
+            checkChildFaces(reply);
         }
         GProp_GProps properties;
         BRepGProp::VolumeProperties(reply.shape, properties);

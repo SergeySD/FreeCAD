@@ -2585,43 +2585,6 @@ TopoShape& TopoShape::makeElementPipeShell(
     return makeElementShape(mkPipeShell, shapes, op);
 }
 
-#ifdef FC_USE_OCCT_WORKER
-namespace
-{
-void isolatedBoolean(TopoShape& result, std::vector<TopoShape> inputs,
-                     OcctWorker::BooleanOp operation, double fuzzy,
-                     const char* op, ElementMapPolicy policy)
-{
-    OcctWorker::Shapes operands;
-    for (const auto& input : inputs) {
-        operands.push_back(input.getShape());
-    }
-    try {
-        const auto reply = OcctWorker::applicationClient().booleanOperation(operands, operation, fuzzy);
-        TopoDS_Iterator it(reply.source);
-        for (auto& input : inputs) {
-            OcctWorker::require(it.More() && input.shapeType() == it.Value().ShapeType());
-            input.setShape(it.Value(), /*resetElementMap=*/false);
-            it.Next();
-        }
-        OcctWorker::require(!it.More());
-        const OcctWorker::HistoryMapper history(reply.history);
-        if (Base::Sequencer().wasCanceled()) {
-            throw Base::AbortException("User aborted");
-        }
-        result.makeShapeWithElementMap(reply.shape, history, inputs, op, policy);
-        Base::Console().log("OCCT worker: boolean completed\n");
-    }
-    catch (const OcctWorker::Error& e) {
-        if (e.code == OcctWorker::Failure::Cancelled) {
-            throw Base::AbortException("User aborted");
-        }
-        throw Base::CADKernelError(e.what());
-    }
-}
-}  // namespace
-#endif
-
 TopoShape& TopoShape::makeElementOffset(
     const TopoShape& original,
     double offset,
@@ -6290,6 +6253,11 @@ TopoShape& TopoShape::makeElementBoolean(
     }
 
     if (Base::Sequencer().wasCanceled()) {
+#ifdef FC_USE_OCCT_WORKER
+        if (OcctWorker::enabled(OcctWorker::Operation::Boolean)) {
+            throw Base::AbortException("User aborted");
+        }
+#endif
         FC_THROWM(Base::CADKernelError, "User aborted");
     }
 
@@ -6510,17 +6478,27 @@ TopoShape& TopoShape::makeElementBoolean(
         FCBRepAlgoAPIHelper::setAutoFuzzy(mk.get());
     }
 #ifdef FC_USE_OCCT_WORKER
-    if (OcctWorker::enabled(OcctWorker::Operation::Boolean) && buildShell) {
-        const auto operation = mk->Operation() == BOPAlgo_CUT ? OcctWorker::BooleanOp::Cut
-            : mk->Operation() == BOPAlgo_FUSE ? OcctWorker::BooleanOp::Fuse
-                                              : OcctWorker::BooleanOp::Common;
+    if (OcctWorker::enabled(OcctWorker::Operation::Boolean)) {
         TopoShape candidate(Tag, Hasher);
-        isolatedBoolean(candidate, inputs, operation, mk->FuzzyValue(), op, elementMapPolicy);
-        candidate.makeElementShell(true, nullptr, elementMapPolicy);
+        auto sources = inputs;
+        OcctWorker::boolean(
+            candidate,
+            sources,
+            OcctWorker::booleanOp(maker),
+            mk->FuzzyValue(),
+            /*approximation=*/false,
+            "boolean",
+            op,
+            elementMapPolicy
+        );
+        if (buildShell) {
+            candidate.makeElementShell(true, nullptr, elementMapPolicy);
+        }
         if (Base::Sequencer().wasCanceled()) {
             throw Base::AbortException("User aborted");
         }
         *this = candidate;
+        Base::Console().log("OCCT worker: boolean completed\n");
         return *this;
     }
 #endif

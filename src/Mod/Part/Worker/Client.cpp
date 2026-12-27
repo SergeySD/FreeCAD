@@ -226,10 +226,11 @@ Result Client::compute(const Frame& input) const
     }
 }
 
-Result Client::booleanOperation(const Shapes& operands, BooleanOp op, double fuzzy) const
+Result Client::booleanOperation(const Shapes& operands, BooleanOp op, double fuzzy,
+                                bool approximation) const
 {
     checkCancellation();
-    const auto input = booleanRequest(nextId.fetch_add(1), operands, op, fuzzy);
+    const auto input = booleanRequest(nextId.fetch_add(1), operands, op, fuzzy, approximation);
     return compute(input);
 }
 
