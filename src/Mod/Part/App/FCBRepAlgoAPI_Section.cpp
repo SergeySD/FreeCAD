@@ -33,6 +33,8 @@
 #include <TopoDS_Shape.hxx>
 #include <Precision.hxx>
 #include <FuzzyHelper.h>
+#include <BOPAlgo_Alerts.hxx>
+#include "OcctIsolation.h"
 
 FCBRepAlgoAPI_Section::FCBRepAlgoAPI_Section()
 {
@@ -78,6 +80,29 @@ FCBRepAlgoAPI_Section::FCBRepAlgoAPI_Section(
     }
 }
 
+void FCBRepAlgoAPI_Section::Approximation(const Standard_Boolean value)
+{
+    approximation = value;
+    BRepAlgoAPI_Section::Approximation(value);
+}
+
+void FCBRepAlgoAPI_Section::Build(const Message_ProgressRange& range)
+{
+    TopoDS_Shape result;
+    if (!Part::isolatedBoolean(
+            myArguments, myTools, BOPAlgo_SECTION, FuzzyValue(), approximation, result)) {
+        BRepAlgoAPI_Section::Build(range);
+        return;
+    }
+    Clear();
+    myHistory.Nullify();
+    if (result.IsNull()) {
+        AddError(new BOPAlgo_AlertBuilderFailed);
+        return;
+    }
+    myShape = result;
+    Done();
+}
 
 void FCBRepAlgoAPI_Section::setAutoFuzzy()
 {

@@ -8,7 +8,9 @@
 #include <utility>
 #include <vector>
 #include <gp_Dir.hxx>
+#include <gp_Pln.hxx>
 #include <TopoDS_Shape.hxx>
+#include <Mod/Part/App/OcctAlgo.h>
 
 namespace OcctWorker
 {
@@ -30,7 +32,10 @@ struct Result
     TopoDS_Shape shape;
     std::vector<History> history;
     // Pipe shell: one list with the first and the last section. General fuse: the images per operand.
+    // Prism: one list with the bottom faces. Plain operations: one list with all results.
     std::vector<Shapes> extra;
+    // Warnings of OCCT for the user.
+    std::string message;
 };
 
 enum class BooleanOp { Cut, Fuse, Common, Section };
@@ -82,6 +87,15 @@ struct PipeShell
     bool curvilinear = false;
 };
 
+struct Draft
+{
+    gp_Dir direction;
+    double angle;
+    gp_Pln neutral;
+    // Leave out the faces that OCCT rejects.
+    bool retry;
+};
+
 // Only Section uses the approximation flag.
 Frame booleanRequest(std::uint64_t id, const Shapes& operands, BooleanOp op, double fuzzy,
                      bool approximation = false);
@@ -100,6 +114,19 @@ Frame thicknessRequest(std::uint64_t id, const TopoDS_Shape& source, const Shape
                        const Offset& params);
 Frame generalFuseRequest(std::uint64_t id, const Shapes& operands, double fuzzy);
 Frame offsetRequest(std::uint64_t id, const TopoDS_Shape& source, const Offset& params);
+Frame draftRequest(std::uint64_t id, const TopoDS_Shape& source, const Shapes& faces,
+                   const Draft& params);
+Frame defeaturingRequest(std::uint64_t id, const TopoDS_Shape& source, const Shapes& faces);
+// Extrude the profile from the base up to a face. The support can be null.
+Frame prismUntilRequest(std::uint64_t id, const Shapes& named, const TopoDS_Shape& base,
+                        const TopoDS_Shape& profile, const TopoDS_Shape& support,
+                        const TopoDS_Shape& upTo, const gp_Dir& direction, int mode);
+
+// Plain operations return neither the history nor the inputs.
+Frame hiddenLinesRequest(std::uint64_t id, const TopoDS_Shape& shape,
+                         const HLRAlgo_Projector& projector, const Part::HiddenLineOptions& options);
+Frame splitFlatRequest(std::uint64_t id, const Shapes& shapes, double fuzzy, bool keepInputs);
+Frame revolutionUntilRequest(std::uint64_t id, const Part::RevolutionUntil& params);
 
 // One pair per selected edge, in millimetres. The second value of a chamfer by angle is in radians.
 using Sizes = std::vector<std::pair<double, double>>;

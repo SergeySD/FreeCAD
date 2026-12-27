@@ -36,6 +36,8 @@
 #include <Precision.hxx>
 #include <FuzzyHelper.h>
 #include "OcctFaultHandler.h"
+#include "OcctIsolation.h"
+#include <BOPAlgo_Alerts.hxx>
 #include <Base/Console.h>
 
 FCBRepAlgoAPI_BooleanOperation::FCBRepAlgoAPI_BooleanOperation()
@@ -106,6 +108,19 @@ void FCBRepAlgoAPI_BooleanOperation::Build(const Message_ProgressRange& progress
 {
     if (progressRange.UserBreak()) {
         throw Standard_ConstructionError("User aborted");
+    }
+    // The callers with element names use the worker themselves, so there is no history here.
+    if (TopoDS_Shape result; Part::isolatedBoolean(
+            myArguments, myTools, myOperation, FuzzyValue(), /*approximation=*/false, result)) {
+        Clear();
+        myHistory.Nullify();
+        if (result.IsNull()) {
+            AddError(new BOPAlgo_AlertBuilderFailed);
+            return;
+        }
+        myShape = result;
+        Done();
+        return;
     }
     if (myOperation == BOPAlgo_CUT && myArguments.Size() == 1 && myTools.Size() == 1
         && myTools.First().ShapeType() == TopAbs_COMPOUND) {

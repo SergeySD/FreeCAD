@@ -17,7 +17,10 @@
 #include <BRep_Builder.hxx>
 #include <BRepAlgoAPI_BooleanOperation.hxx>
 #include <BRepAlgoAPI_BuilderAlgo.hxx>
+#include <BRepAlgoAPI_Defeaturing.hxx>
 #include <BRepAlgoAPI_Section.hxx>
+#include <BRepFeat_MakePrism.hxx>
+#include <BRepOffsetAPI_DraftAngle.hxx>
 #include <BRepOffsetAPI_MakeOffsetShape.hxx>
 #include <BRepOffsetAPI_MakePipe.hxx>
 #include <BRepOffsetAPI_MakePipeShell.hxx>
@@ -310,7 +313,7 @@ bool isBoolean(const Json& op)
 bool isLoose(const Json& op)
 {
     return op == "wireOffset" || op == "loft" || op == "pipeShell" || op == "pipe" || op == "thickness"
-        || op == "generalFuse";
+        || op == "generalFuse" || op == "draft" || op == "defeaturing" || op == "prismUntil";
 }
 
 // As FreeCAD does locally, treat a history failure of one source as no history.
@@ -577,7 +580,9 @@ public:
                 myTools.Clear();
                 appendTools(myShape);
             }
-            require(!myTools.IsEmpty());
+            if (myTools.IsEmpty()) {
+                return;
+            }
             perform(originalTools);
             myTools = tools;
         }
@@ -622,6 +627,111 @@ Shapes operandsAfter(const TopoDS_Shape& group, int count)
     }
     require(!shapes.empty());
     return shapes;
+}
+
+Json toJson(const gp_XYZ& v)
+{
+    return {v.X(), v.Y(), v.Z()};
+}
+
+std::array<double, 3> triple(const Json& value)
+{
+    require(value.is_array() && value.size() == 3);
+    return value.get<std::array<double, 3>>();
+}
+
+gp_Dir direction(const Json& value)
+{
+    const auto d = triple(value);
+    return {d[0], d[1], d[2]};
+}
+
+bool isPlain(const Json& op)
+{
+    return op == "hiddenLines" || op == "splitFlat" || op == "revolutionUntil";
+}
+
+Json plainRefs(BinTools_ShapeSet& set, const Shapes& shapes)
+{
+    MetadataBudget budget;
+    budget.charge(9ULL * shapes.size());
+    Json refs = Json::array();
+    for (const auto& shape : shapes) {
+        refs.push_back(shape.IsNull() ? Json() : reference(set, shape));
+    }
+    return refs;
+}
+
+Shapes plainShapes(BinTools_ShapeSet& set, const Json& refs)
+{
+    require(refs.is_array());
+    Shapes shapes;
+    for (const auto& ref : refs) {
+        shapes.push_back(ref.is_null() ? TopoDS_Shape() : resolve(set, ref));
+    }
+    return shapes;
+}
+
+Frame encodePlain(std::uint64_t id, Json data, const Shapes& shapes)
+{
+    // A reply can have no shape at all, but the format needs one.
+    BRep_Builder builder;
+    TopoDS_Compound empty;
+    builder.MakeCompound(empty);
+    BinTools_ShapeSet set;
+    data["shapes"] = plainRefs(set, shapes);
+    set.Add(empty);
+    return {id, std::move(data), serialize(set)};
+}
+
+Frame constructPlain(const Frame& input)
+{
+    const auto& data = input.metadata;
+    const auto& op = data.at("operation");
+    BinTools_ShapeSet set;
+    deserialize(input.geometry, set);
+    const auto shapes = plainShapes(set, data.at("shapes"));
+    Shapes results;
+    std::string message;
+    OSD_Parallel::SetUseOcctThreads(Standard_True);
+    try {
+        if (op == "hiddenLines") {
+            require(shapes.size() == 1);
+            const auto t = data.at("transform").get<std::array<double, 12>>();
+            gp_Trsf transform;
+            transform.SetValues(t[0], t[1], t[2], t[3], t[4], t[5], t[6], t[7], t[8], t[9], t[10],
+                                t[11]);
+            const HLRAlgo_Projector projector(transform, data.at("perspective").get<bool>(),
+                                              data.at("focus").get<double>());
+            const auto lines = Part::Occt::hiddenLines(
+                shapes[0], projector,
+                {index(data.at("isoCount"), 1000, 0), data.at("polygon").get<bool>(),
+                 data.at("curves").get<bool>()});
+            results.assign(lines.visible.begin(), lines.visible.end());
+            results.insert(results.end(), lines.hidden.begin(), lines.hidden.end());
+        }
+        else if (op == "splitFlat") {
+            const double fuzzy = data.at("fuzzyMm");
+            require(std::isfinite(fuzzy) && fuzzy >= 0);
+            results = {Part::Occt::splitFlat(shapes, fuzzy, data.at("keepInputs").get<bool>(), message)};
+            message.resize(std::min<std::size_t>(message.size(), 1024));
+        }
+        else {
+            require(shapes.size() >= 4);
+            Part::RevolutionUntil params {
+                shapes[0], {shapes.begin() + 3, shapes.end()}, shapes[1], shapes[2],
+                triple(data.at("location")), triple(data.at("direction")),
+                index(data.at("mode"), 2, 0), data.at("modify").get<bool>()};
+            results = {Part::Occt::revolutionUntil(params)};
+        }
+    }
+    catch (const Standard_Failure&) {
+        return failure(input.id, Failure::Model);
+    }
+    return encodePlain(input.id,
+                       {{"status", "OK"}, {"sourceCrc", sourceChecksum(input.geometry)},
+                        {"message", message}},
+                       results);
 }
 
 Frame construct(const Frame& input, const TopoDS_Shape& base, const Table& sources)
@@ -873,6 +983,79 @@ Frame construct(const Frame& input, const TopoDS_Shape& base, const Table& sourc
             return images;
         });
     }
+    if (op == "draft") {
+        const auto d = direction(data.at("direction"));
+        const auto origin = triple(data.at("origin"));
+        const gp_Pln neutral(gp_Ax3(gp_Pnt(origin[0], origin[1], origin[2]),
+                                    direction(data.at("normal")), direction(data.at("xAxis"))));
+        const double angle = data.at("angle");
+        const bool retry = data.at("retry");
+        require(std::isfinite(angle));
+        auto faces = sources.targets(data.at("faces"));
+        const auto count = faces.size();
+        BRepOffsetAPI_DraftAngle maker;
+        for (bool done = false; !done;) {
+            if (faces.empty()) {
+                return failure(input.id, Failure::Model);
+            }
+            maker.Init(base);
+            done = true;
+            for (auto it = faces.begin(); it != faces.end(); ++it) {
+                require(it->ShapeType() == TopAbs_FACE);
+                maker.Add(TopoDS::Face(*it), d, angle, neutral);
+                if (!maker.AddDone()) {
+                    // Remove() of the maker does not work. Start again without this face.
+                    faces.erase(it);
+                    done = !retry;
+                    break;
+                }
+            }
+        }
+        maker.Build();
+        QuietHistory history(maker);
+        auto reply = finish(input, base, sources, history);
+        if (faces.size() != count && reply.metadata["status"] == "OK") {
+            reply.metadata["message"] = "Failed to add some face for drafting, skip";
+        }
+        return reply;
+    }
+    if (op == "defeaturing") {
+        OSD_Parallel::SetUseOcctThreads(Standard_True);
+        BRepAlgoAPI_Defeaturing maker;
+        maker.SetRunParallel(true);
+        maker.SetToFillHistory(true);
+        maker.SetShape(base);
+        for (const auto& face : sources.targets(data.at("faces"))) {
+            require(face.ShapeType() == TopAbs_FACE);
+            maker.AddFaceToRemove(face);
+        }
+        maker.Build();
+        if (!maker.IsDone()) {
+            return failure(input.id, Failure::Model);
+        }
+        QuietHistory history(maker);
+        return finish(input, base, sources, history);
+    }
+    if (op == "prismUntil") {
+        require(base.ShapeType() == TopAbs_COMPOUND);
+        const bool support = data.at("support");
+        const int fixed = support ? 4 : 3;
+        const int named = index(data.at("named"), base.NbChildren() - fixed, 0);
+        const auto shapes = operandsAfter(base, named);
+        require(shapes.size() == std::size_t(fixed));
+        BRepFeat_MakePrism maker;
+        maker.Init(shapes[0], shapes[1], support ? TopoDS::Face(shapes[3]) : TopoDS_Face(),
+                   direction(data.at("direction")), index(data.at("mode"), 2, 0), Standard_False);
+        maker.Perform(shapes[2]);
+        if (!maker.IsDone()) {
+            return failure(input.id, Failure::Model);
+        }
+        QuietHistory history(maker);
+        return finish(input, base, sources, history, nullptr, [&]() -> std::vector<Shapes> {
+            const auto& bottom = maker.FirstShape();
+            return {Shapes(bottom.begin(), bottom.end())};
+        });
+    }
     const bool chamfer = data.at("operation") == "chamfer";
     require(chamfer || data.at("operation") == "fillet");
     const auto& edges = data.at("edges");
@@ -929,6 +1112,9 @@ Frame construct(const Frame& input, const TopoDS_Shape& base, const Table& sourc
 Frame build(const Frame& input)
 {
     const auto& data = input.metadata;
+    if (isPlain(data.at("operation"))) {
+        return constructPlain(input);
+    }
     BinTools_ShapeSet set;
     deserialize(input.geometry, set);
     const auto base = resolve(set, data.at("base"));
@@ -1104,6 +1290,81 @@ Frame generalFuseRequest(std::uint64_t id, const Shapes& operands, double fuzzy)
                         {{"operation", "generalFuse"}, {"fuzzyMm", fuzzy}, {"operands", nullptr}});
 }
 
+Frame draftRequest(std::uint64_t id, const TopoDS_Shape& source, const Shapes& faces,
+                   const Draft& params)
+{
+    require(!faces.empty() && std::isfinite(params.angle));
+    // OCCT only intersects the neutral plane, so its handedness does not matter.
+    const auto& position = params.neutral.Position();
+    return encodeSource(id, source,
+                        {{"operation", "draft"}, {"angle", params.angle}, {"retry", params.retry},
+                         {"direction", toJson(params.direction.XYZ())},
+                         {"origin", toJson(position.Location().XYZ())},
+                         {"normal", toJson(position.Direction().XYZ())},
+                         {"xAxis", toJson(position.XDirection().XYZ())}},
+                        {}, {}, faces);
+}
+
+Frame defeaturingRequest(std::uint64_t id, const TopoDS_Shape& source, const Shapes& faces)
+{
+    require(!faces.empty());
+    return encodeSource(id, source, {{"operation", "defeaturing"}}, {}, {}, faces);
+}
+
+Frame prismUntilRequest(std::uint64_t id, const Shapes& named, const TopoDS_Shape& base,
+                        const TopoDS_Shape& profile, const TopoDS_Shape& support,
+                        const TopoDS_Shape& upTo, const gp_Dir& direction, int mode)
+{
+    auto operands = named;
+    operands.insert(operands.end(), {base, profile, upTo});
+    if (!support.IsNull()) {
+        operands.push_back(support);
+    }
+    return encodeSource(id, compound(operands),
+                        {{"operation", "prismUntil"}, {"named", named.size()}, {"mode", mode},
+                         {"support", !support.IsNull()}, {"direction", toJson(direction.XYZ())},
+                         {"operands", nullptr}});
+}
+
+Frame hiddenLinesRequest(std::uint64_t id, const TopoDS_Shape& shape,
+                         const HLRAlgo_Projector& projector, const Part::HiddenLineOptions& options)
+{
+    require(!shape.IsNull());
+    // Transformation() has no translation.
+    const auto& source = projector.FullTransformation();
+    Json transform = Json::array();
+    for (int row = 1; row <= 3; ++row) {
+        for (int column = 1; column <= 4; ++column) {
+            transform.push_back(source.Value(row, column));
+        }
+    }
+    return encodePlain(id,
+                       {{"operation", "hiddenLines"}, {"transform", transform},
+                        {"perspective", projector.Perspective()},
+                        {"focus", projector.Perspective() ? projector.Focus() : 0.0},
+                        {"isoCount", options.isoCount}, {"polygon", options.polygon},
+                        {"curves", options.curves}},
+                       {shape});
+}
+
+Frame splitFlatRequest(std::uint64_t id, const Shapes& shapes, double fuzzy, bool keepInputs)
+{
+    require(std::isfinite(fuzzy) && fuzzy >= 0);
+    return encodePlain(id, {{"operation", "splitFlat"}, {"fuzzyMm", fuzzy}, {"keepInputs", keepInputs}}, shapes);
+}
+
+Frame revolutionUntilRequest(std::uint64_t id, const Part::RevolutionUntil& params)
+{
+    require(!params.faces.empty());
+    Shapes shapes {params.base, params.support, params.upTo};
+    shapes.insert(shapes.end(), params.faces.begin(), params.faces.end());
+    return encodePlain(id,
+                       {{"operation", "revolutionUntil"}, {"location", params.location},
+                        {"direction", params.direction}, {"mode", params.mode},
+                        {"modify", params.modify}},
+                       shapes);
+}
+
 Frame offsetRequest(std::uint64_t id, const TopoDS_Shape& source, const Offset& params)
 {
     Json data = {{"operation", "offset"}, {"offsetMm", params.distance},
@@ -1179,6 +1440,19 @@ try {
             if (op == "loft") {
                 throw Error(Failure::Model, "Loft could not be built");
             }
+            if (op == "draft") {
+                throw Error(Failure::Model, "Draft could not be built");
+            }
+            if (op == "defeaturing") {
+                throw Error(Failure::Model, "Defeaturing failed");
+            }
+            if (op == "prismUntil") {
+                throw Error(Failure::Model, "BRepFeat_MakePrism: extrusion failed");
+            }
+            if (op == "revolutionUntil") {
+                throw Error(Failure::Model,
+                            "Revolution: Up to face: Could not revolve the sketch!");
+            }
             throw Error(Failure::Model, "OCCT construction failed");
         }
         if (status == "INCOMPATIBLE") {
@@ -1189,12 +1463,25 @@ try {
 
     // The source is added first in both shape sets, before any result objects.
     require(data.at("sourceCrc") == sourceChecksum(input.geometry));
+    std::string message;
+    if (data.contains("message")) {
+        message = data.at("message").get<std::string>();
+        require(message.size() <= 1024);
+    }
+    if (const auto& op = input.metadata.at("operation"); isPlain(op)) {
+        BinTools_ShapeSet set;
+        deserialize(reply.geometry, set);
+        auto shapes = plainShapes(set, data.at("shapes"));
+        require(shapes.size() == (op == "hiddenLines" ? 10 : 1));
+        return {{}, {}, {}, {std::move(shapes)}, std::move(message)};
+    }
     const bool looseSource = isLoose(input.metadata.at("operation"));
     require(sameReference(data.at("base"), input.metadata.at("base"), looseSource));
     require(sameReferences(data.at("sources"), input.metadata.at("sources"), looseSource));
     BinTools_ShapeSet set;
     deserialize(reply.geometry, set);
-    Result result {resolve(set, data.at("base")), resolve(set, data.at("result")), {}, {}};
+    Result result {resolve(set, data.at("base")), resolve(set, data.at("result")), {}, {},
+                   std::move(message)};
     if (input.metadata.contains("operands")) {
         // Operand order determines both the cut argument and the FreeCAD tags.
         require(sameReferences(data.at("operands"), input.metadata.at("operands"), looseSource));
@@ -1254,9 +1541,10 @@ try {
         require(lists.is_array());
         require(op == "generalFuse"
                     ? lists.size() == std::size_t(result.source.NbChildren())
+                    : op == "prismUntil" ? lists.size() == 1
                     : op == "pipeShell" && input.metadata.at("ends") == true && lists.size() <= 1);
         for (const auto& refs : lists) {
-            require(refs.is_array() && (op == "generalFuse" || refs.size() == 2));
+            require(refs.is_array() && (op != "pipeShell" || refs.size() == 2));
             auto& shapes = result.extra.emplace_back();
             for (const auto& ref : refs) {
                 shapes.push_back(resolve(set, ref));

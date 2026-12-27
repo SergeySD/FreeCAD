@@ -26,6 +26,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <Mod/Part/App/OcctIsolation.h>
 #include <Mod/Part/App/FCBRepAlgoAPI_Fuse.h>
 #include <BRep_Builder.hxx>
 #include <BRepAdaptor_Surface.hxx>
@@ -966,6 +967,12 @@ TopoShape FeatureExtrude::generateSingleExtrusionSide(
                 TopoShape::PrismMode::None,
                 true /*CheckUpToFaceLimits.getValue()*/
             );
+        }
+        catch (const Part::OcctWorkerError&) {
+            throw;
+        }
+        catch (const Base::AbortException&) {
+            throw;
         }
         catch (Base::Exception&) {
             if (method == "UpToShape" && faceCount > 1) {

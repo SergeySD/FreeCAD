@@ -29,6 +29,7 @@
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <Mod/Part/App/FCBRepAlgoAPI_Section.h>
+#include <Mod/Part/App/OcctAlgo.h>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakeVertex.hxx>
@@ -66,8 +67,6 @@
 #include <boost/algorithm/string/predicate.hpp>
 
 #include <HLRAlgo_Projector.hxx>
-#include <HLRBRep_Algo.hxx>
-#include <HLRBRep_HLRToShape.hxx>
 
 #include <App/Document.h>
 #include <App/ElementNamingUtils.h>
@@ -2131,18 +2130,19 @@ void processEdge(const TopoDS_Edge& edge,
 std::vector<TopoDS_Shape> projectShape(const TopoDS_Shape& inShape, const gp_Ax3& viewAxis)
 {
     std::vector<TopoDS_Shape> res;
-    Handle(HLRBRep_Algo) brep_hlr;
+    gp_Trsf aTrsf;
+    aTrsf.SetTransformation(viewAxis);
     try {
-        brep_hlr = new HLRBRep_Algo();
-        brep_hlr->Add(inShape);
-
-        gp_Trsf aTrsf;
-        aTrsf.SetTransformation(viewAxis);
-        HLRAlgo_Projector projector(aTrsf, false, 1);
-
-        brep_hlr->Projector(projector);
-        brep_hlr->Update();
-        brep_hlr->Hide();
+        const auto lines = Part::hiddenLines(
+            inShape, HLRAlgo_Projector(aTrsf, false, 1), {.curves = false});
+        for (const auto* group : {&lines.visible, &lines.hidden}) {
+            using Lines = Part::HiddenLines;
+            for (auto kind : {Lines::Sharp, Lines::Smooth, Lines::Outline, Lines::Iso}) {
+                if (!(*group)[kind].IsNull()) {
+                    res.push_back((*group)[kind]);
+                }
+            }
+        }
     }
     catch (const Standard_Failure& e) {
         Base::Console().error("GO::projectShape - OCC error - {} - while projecting shape\n",
@@ -2151,50 +2151,6 @@ std::vector<TopoDS_Shape> projectShape(const TopoDS_Shape& inShape, const gp_Ax3
     }
     catch (...) {
         throw Base::RuntimeError("SketchObject::projectShape - unknown error");
-    }
-
-    try {
-        HLRBRep_HLRToShape hlrToShape(brep_hlr);
-        if (!hlrToShape.VCompound().IsNull()) {
-            //TopAbs_COMPOUND to TopAbs_EDGE
-            res.push_back(hlrToShape.VCompound());
-        }
-
-        if (!hlrToShape.Rg1LineVCompound().IsNull()) {
-            res.push_back(hlrToShape.Rg1LineVCompound());
-        }
-
-        if (!hlrToShape.OutLineVCompound().IsNull()) {
-            res.push_back(hlrToShape.OutLineVCompound());
-        }
-
-        if (!hlrToShape.IsoLineVCompound().IsNull()) {
-            res.push_back(hlrToShape.IsoLineVCompound());
-        }
-
-        if (!hlrToShape.HCompound().IsNull()) {
-            res.push_back(hlrToShape.HCompound());
-        }
-
-        if (!hlrToShape.Rg1LineHCompound().IsNull()) {
-            res.push_back(hlrToShape.Rg1LineHCompound());
-        }
-
-        if (!hlrToShape.OutLineHCompound().IsNull()) {
-            res.push_back(hlrToShape.OutLineHCompound());
-        }
-
-        if (!hlrToShape.IsoLineHCompound().IsNull()) {
-            res.push_back(hlrToShape.IsoLineHCompound());
-        }
-    }
-    catch (const Standard_Failure&) {
-        throw Base::RuntimeError(
-            "SketchObject::projectShape - OCC error occurred while extracting edges");
-    }
-    catch (...) {
-        throw Base::RuntimeError(
-            "SketchObject::projectShape - unknown error occurred while extracting edges");
     }
 
     return res;

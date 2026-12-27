@@ -29,8 +29,6 @@
 # include <BRepLib.hxx>
 # include <BRepMesh_IncrementalMesh.hxx>
 # include <HLRAlgo_Projector.hxx>
-# include <HLRBRep_Algo.hxx>
-# include <HLRBRep_HLRToShape.hxx>
 # include <gp_Ax2.hxx>
 # include <gp_Dir.hxx>
 # include <gp_Pnt.hxx>
@@ -39,6 +37,7 @@
 # include <TopoDS_Shape.hxx>
 
 
+#include <Mod/Part/App/OcctAlgo.h>
 #include "ProjectionAlgos.h"
 #include "TechDrawExport.h"
 
@@ -76,28 +75,21 @@ ProjectionAlgos::~ProjectionAlgos()
 
 void ProjectionAlgos::execute()
 {
-    Handle( HLRBRep_Algo ) brep_hlr = new HLRBRep_Algo;
-    brep_hlr->Add(Input);
-
     gp_Ax2 transform(gp_Pnt(0, 0, 0), gp_Dir(Direction.x, Direction.y, Direction.z));
-    HLRAlgo_Projector projector( transform );
-    brep_hlr->Projector(projector);
-    brep_hlr->Update();
-    brep_hlr->Hide();
+    const auto [visible, hidden] = Part::hiddenLines(Input, HLRAlgo_Projector(transform));
+    using Lines = Part::HiddenLines;
 
     // extracting the result sets:
-    HLRBRep_HLRToShape shapes( brep_hlr );
-
-    V  = build3dCurves(shapes.VCompound       ());// hard edge visibly
-    V1 = build3dCurves(shapes.Rg1LineVCompound());// Smoth edges visibly
-    VN = build3dCurves(shapes.RgNLineVCompound());// contour edges visibly
-    VO = build3dCurves(shapes.OutLineVCompound());// contours apparents visibly
-    VI = build3dCurves(shapes.IsoLineVCompound());// isoparamtriques   visibly
-    H  = build3dCurves(shapes.HCompound       ());// hard edge       invisibly
-    H1 = build3dCurves(shapes.Rg1LineHCompound());// Smoth edges  invisibly
-    HN = build3dCurves(shapes.RgNLineHCompound());// contour edges invisibly
-    HO = build3dCurves(shapes.OutLineHCompound());// contours apparents invisibly
-    HI = build3dCurves(shapes.IsoLineHCompound());// isoparamtriques   invisibly
+    V  = visible[Lines::Sharp];// hard edge visibly
+    V1 = visible[Lines::Smooth];// Smoth edges visibly
+    VN = visible[Lines::Seam];// contour edges visibly
+    VO = visible[Lines::Outline];// contours apparents visibly
+    VI = visible[Lines::Iso];// isoparamtriques   visibly
+    H  = hidden[Lines::Sharp];// hard edge       invisibly
+    H1 = hidden[Lines::Smooth];// Smoth edges  invisibly
+    HN = hidden[Lines::Seam];// contour edges invisibly
+    HO = hidden[Lines::Outline];// contours apparents invisibly
+    HI = hidden[Lines::Iso];// isoparamtriques   invisibly
 }
 
 string ProjectionAlgos::getSVG(ExtractionType type,

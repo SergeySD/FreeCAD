@@ -67,4 +67,14 @@ public:
 
     // set fuzzyness based on size
     void setAutoFuzzy();
+
+    //! Hides the function of the base class, which keeps the flag private
+    void Approximation(Standard_Boolean value);
+
+    Standard_EXPORT void Build(
+        const Message_ProgressRange& range = Message_ProgressRange()
+    ) override;
+
+private:
+    bool approximation = false;
 };

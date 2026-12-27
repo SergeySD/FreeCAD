@@ -48,6 +48,10 @@
 #include "ShapeAnalysis_FreeBoundsFix.h"
 #include "TopoShapeOpCode.h"
 
+#ifdef FC_USE_OCCT_WORKER
+# include <Mod/Part/Worker/PartBridge.h>
+#endif
+
 
 using namespace Part;
 
@@ -291,14 +295,36 @@ void TopoCrossSection::sliceNonSolid(
     std::vector<TopoShape>& wires
 ) const
 {
-    FCBRepAlgoAPI_Section cs(shape.getShape(), gp_Pln(a, b, c, -d));
-    if (cs.IsDone()) {
-        std::string prefix(op);
-        prefix += Data::indexSuffix(idx);
-        auto res = TopoShape()
-                       .makeElementShape(cs, shape, prefix.c_str())
-                       .makeElementWires()
-                       .getSubTopoShapes(TopAbs_WIRE);
+    FCBRepAlgoAPI_Section cs(shape.getShape(), gp_Pln(a, b, c, -d), /*PerformNow=*/false);
+    std::string prefix(op);
+    prefix += Data::indexSuffix(idx);
+    TopoShape section;
+#ifdef FC_USE_OCCT_WORKER
+    if (OcctWorker::enabled(OcctWorker::Operation::Boolean)) {
+        std::vector<TopoShape> inputs {shape};
+        OcctWorker::boolean(
+            section,
+            inputs,
+            OcctWorker::BooleanOp::Section,
+            cs.FuzzyValue(),
+            /*approximation=*/false,
+            "slice",
+            prefix.c_str(),
+            ElementMapPolicy::Propagate,
+            {cs.Tools().First()}
+        );
+        Base::Console().log("OCCT worker: slice completed\n");
+    }
+    else
+#endif
+    {
+        cs.Build();
+        if (cs.IsDone()) {
+            section.makeElementShape(cs, shape, prefix.c_str());
+        }
+    }
+    if (!section.isNull()) {
+        auto res = section.makeElementWires().getSubTopoShapes(TopAbs_WIRE);
         wires.insert(wires.end(), res.begin(), res.end());
     }
 }
@@ -327,14 +353,38 @@ void TopoCrossSection::sliceSolid(
     std::string prefix(op);
     prefix += Data::indexSuffix(idx);
     solid.makeElementShape(mkSolid, face, prefix.c_str());
-    FCBRepAlgoAPI_Cut mkCut(shape.getShape(), solid.getShape());
+    TopoShape res(shape.Tag, shape.Hasher);
+    std::vector<TopoShape> shapes {shape, solid};
+#ifdef FC_USE_OCCT_WORKER
+    if (OcctWorker::enabled(OcctWorker::Operation::Boolean)) {
+        FCBRepAlgoAPI_Cut fuzzy;
+        TopTools_ListOfShape arguments, tools;
+        arguments.Append(shape.getShape());
+        tools.Append(solid.getShape());
+        fuzzy.SetArguments(arguments);
+        fuzzy.SetTools(tools);
+        fuzzy.setAutoFuzzy();
+        OcctWorker::boolean(
+            res,
+            shapes,
+            OcctWorker::BooleanOp::Cut,
+            fuzzy.FuzzyValue(),
+            /*approximation=*/false,
+            "slice",
+            prefix.c_str()
+        );
+        Base::Console().log("OCCT worker: slice completed\n");
+    }
+    else
+#endif
+    {
+        FCBRepAlgoAPI_Cut mkCut(shape.getShape(), solid.getShape());
+        if (mkCut.IsDone()) {
+            res.makeElementShape(mkCut, shapes, prefix.c_str());
+        }
+    }
 
-    if (mkCut.IsDone()) {
-        TopoShape res(shape.Tag, shape.Hasher);
-        std::vector<TopoShape> shapes;
-        shapes.push_back(shape);
-        shapes.push_back(solid);
-        res.makeElementShape(mkCut, shapes, prefix.c_str());
+    if (!res.isNull()) {
         for (auto& face : res.getSubTopoShapes(TopAbs_FACE)) {
             BRepAdaptor_Surface adapt(TopoDS::Face(face.getShape()));
             if (adapt.GetType() == GeomAbs_Plane) {

@@ -84,7 +84,6 @@
 #include <IntTools_Context.hxx>
 #include <QFuture>
 #include <QFutureWatcher>
-#include <QtConcurrentRun>
 #include <ShapeExtend_WireData.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
@@ -124,6 +123,7 @@
 #include <Mod/Part/App/PartFeature.h>
 
 #include <App/FeaturePythonPyImp.h>
+#include "BackgroundTask.h"
 #include "DrawComplexSection.h"
 #include "DrawViewPartPy.h"
 #include "DrawUtil.h"
@@ -276,7 +276,7 @@ void DrawComplexSection::makeSectionCut(const TopoDS_Shape& baseShape)
         // This is important because this variable might be local to the calling
         // function and might get destructed before the parallel processing finishes.
         auto lambda = [this, baseShape]{this->makeAlignedPieces(baseShape);};
-        m_alignFuture = QtConcurrent::run(std::move(lambda));
+        m_alignFuture = runInBackground(std::move(lambda), getNameInDocument());
         m_alignWatcher.setFuture(m_alignFuture);
         waitingForAlign(true);
     }

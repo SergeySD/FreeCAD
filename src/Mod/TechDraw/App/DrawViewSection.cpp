@@ -56,7 +56,6 @@
 #include <BRepTools.hxx>
 #include <BRep_Builder.hxx>
 #include <Bnd_Box.hxx>
-#include <QtConcurrentRun>
 #include <ShapeAnalysis.hxx>
 #include <ShapeFix_Shape.hxx>
 #include <TopExp.hxx>
@@ -85,6 +84,7 @@
 
 #include <Mod/Part/App/PartFeature.h>
 
+#include "BackgroundTask.h"
 #include "DrawGeomHatch.h"
 #include "DrawHatch.h"
 #include "DrawUtil.h"
@@ -491,7 +491,7 @@ void DrawViewSection::sectionExec(TopoDS_Shape& baseShape)
         // This is important because this variable might be local to the calling
         // function and might get destructed before the parallel processing finishes.
         auto lambda = [this, baseShape]{this->makeSectionCut(baseShape);};
-        m_cutFuture = QtConcurrent::run(std::move(lambda));
+        m_cutFuture = runInBackground(std::move(lambda), getNameInDocument());
         m_cutWatcher.setFuture(m_cutFuture);
         waitingForCut(true);
     }
@@ -523,6 +523,10 @@ void DrawViewSection::makeSectionCut(const TopoDS_Shape& baseShape)
     BRep_Builder builder;
     TopoDS_Compound cutPieces;
     builder.MakeCompound(cutPieces);
+    // Do not show the previous cut if this one fails
+    TopoDS_Compound empty;
+    builder.MakeCompound(empty);
+    m_cutPieces = empty;
     TopExp_Explorer expl(myShape, TopAbs_SOLID);
     for (; expl.More(); expl.Next()) {
         const TopoDS_Solid& s = TopoDS::Solid(expl.Current());
@@ -628,6 +632,7 @@ TopoDS_Shape DrawViewSection::makeCuttingTool(double shapeSize)
 
 void DrawViewSection::onSectionCutFinished()
 {
+    waitingForCut(false);  // Also after a failure, so that the next recompute tries again
     if (DU::isGuiUp()) {
         QObject::disconnect(connectCutWatcher);
         showProgressMessage(getNameInDocument(), "has finished making section cut");

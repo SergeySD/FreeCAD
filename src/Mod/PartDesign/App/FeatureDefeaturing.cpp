@@ -20,8 +20,8 @@
  ******************************************************************************/
 
 
-#include <BRepAlgoAPI_Cut.hxx>
-#include <BRepAlgoAPI_Fuse.hxx>
+#include <Mod/Part/App/FCBRepAlgoAPI_Cut.h>
+#include <Mod/Part/App/FCBRepAlgoAPI_Fuse.h>
 #include <Standard_Failure.hxx>
 #include <TopTools_ListOfShape.hxx>
 
@@ -87,6 +87,9 @@ App::DocumentObjectExecReturn* Defeaturing::execute()
 
         this->Shape.setValue(getSolid(res));
     }
+    catch (const Base::AbortException&) {
+        throw;
+    }
     catch (Base::Exception& e) {
         return new App::DocumentObjectExecReturn(e.what());
     }
@@ -119,7 +122,7 @@ void Defeaturing::updatePreviewShape()
 
     try {
         // Removed volume: material in base but not in result (e.g. defeature a fillet)
-        BRepAlgoAPI_Cut removedCut;
+        FCBRepAlgoAPI_Cut removedCut;
         removedCut.SetRunParallel(true);
         TopTools_ListOfShape args1, tools1;
         args1.Append(baseShape.getShape());
@@ -129,7 +132,7 @@ void Defeaturing::updatePreviewShape()
         removedCut.Build();
 
         // Added volume: material in result but not in base (e.g. defeature a hole)
-        BRepAlgoAPI_Cut addedCut;
+        FCBRepAlgoAPI_Cut addedCut;
         addedCut.SetRunParallel(true);
         TopTools_ListOfShape args2, tools2;
         args2.Append(resultShape.getShape());
@@ -148,7 +151,7 @@ void Defeaturing::updatePreviewShape()
 
         TopoDS_Shape previewShape;
         if (hasRemoved && hasAdded) {
-            BRepAlgoAPI_Fuse fuse;
+            FCBRepAlgoAPI_Fuse fuse;
             fuse.SetRunParallel(true);
             TopTools_ListOfShape fuseArgs, fuseTools;
             fuseArgs.Append(removedCut.Shape());

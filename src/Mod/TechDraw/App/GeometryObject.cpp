@@ -34,17 +34,12 @@
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepLProp_CLProps.hxx>
 #include <BRepLib.hxx>
-#include <BRepMesh_IncrementalMesh.hxx>
 #include <BRepTools.hxx>
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
 #include <Bnd_Box.hxx>
 #include <HLRAlgo_Projector.hxx>
 #include <HLRBRep.hxx>
-#include <HLRBRep_Algo.hxx>
-#include <HLRBRep_HLRToShape.hxx>
-#include <HLRBRep_PolyAlgo.hxx>
-#include <HLRBRep_PolyHLRToShape.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
@@ -148,18 +143,27 @@ HLRAlgo_Projector GeometryObject::getProjector(const gp_Ax2& viewAxis) const
     return HLRAlgo_Projector(viewAxis);
 }
 
+void GeometryObject::setLines(const Part::HiddenLines& lines)
+{
+    using Lines = Part::HiddenLines;
+    visHard = ShapeUtils::invertGeometry(lines.visible[Lines::Sharp]);
+    visSmooth = ShapeUtils::invertGeometry(lines.visible[Lines::Smooth]);
+    visSeam = ShapeUtils::invertGeometry(lines.visible[Lines::Seam]);
+    visOutline = ShapeUtils::invertGeometry(lines.visible[Lines::Outline]);
+    visIso = ShapeUtils::invertGeometry(lines.visible[Lines::Iso]);
+    hidHard = ShapeUtils::invertGeometry(lines.hidden[Lines::Sharp]);
+    hidSmooth = ShapeUtils::invertGeometry(lines.hidden[Lines::Smooth]);
+    hidSeam = ShapeUtils::invertGeometry(lines.hidden[Lines::Seam]);
+    hidOutline = ShapeUtils::invertGeometry(lines.hidden[Lines::Outline]);
+    hidIso = ShapeUtils::invertGeometry(lines.hidden[Lines::Iso]);
+}
+
 void GeometryObject::projectShape(const TopoDS_Shape& inShape, const gp_Ax2& viewAxis)
 {
     clear();
 
-    Handle(HLRBRep_Algo) brep_hlr;
     try {
-        brep_hlr = new HLRBRep_Algo();
-        //        brep_hlr->Debug(true);
-        brep_hlr->Add(inShape, m_isoCount);
-        brep_hlr->Projector(getProjector(viewAxis));
-        brep_hlr->Update();
-        brep_hlr->Hide();
+        setLines(Part::hiddenLines(inShape, getProjector(viewAxis), {.isoCount = m_isoCount}));
     }
     catch (const Standard_Failure& e) {
         Base::Console().error("GO::projectShape - OCC error - {} - while projecting shape\n",
@@ -168,80 +172,6 @@ void GeometryObject::projectShape(const TopoDS_Shape& inShape, const gp_Ax2& vie
     }
     catch (...) {
         throw Base::RuntimeError("GeometryObject::projectShape - unknown error");
-    }
-
-    try {
-        HLRBRep_HLRToShape hlrToShape(brep_hlr);
-
-        if (!hlrToShape.VCompound().IsNull()) {
-            visHard = hlrToShape.VCompound();
-            BRepLib::BuildCurves3d(visHard);
-            visHard =ShapeUtils::invertGeometry(visHard);
-            //            BRepTools::Write(visHard, "GOvisHard.brep");            //debug
-        }
-
-        if (!hlrToShape.Rg1LineVCompound().IsNull()) {
-            visSmooth = hlrToShape.Rg1LineVCompound();
-            BRepLib::BuildCurves3d(visSmooth);
-            visSmooth =ShapeUtils::invertGeometry(visSmooth);
-        }
-
-        if (!hlrToShape.RgNLineVCompound().IsNull()) {
-            visSeam = hlrToShape.RgNLineVCompound();
-            BRepLib::BuildCurves3d(visSeam);
-            visSeam =ShapeUtils::invertGeometry(visSeam);
-        }
-
-        if (!hlrToShape.OutLineVCompound().IsNull()) {
-            //            BRepTools::Write(hlrToShape.OutLineVCompound(), "GOOutLineVCompound.brep");            //debug
-            visOutline = hlrToShape.OutLineVCompound();
-            BRepLib::BuildCurves3d(visOutline);
-            visOutline =ShapeUtils::invertGeometry(visOutline);
-        }
-
-        if (!hlrToShape.IsoLineVCompound().IsNull()) {
-            visIso = hlrToShape.IsoLineVCompound();
-            BRepLib::BuildCurves3d(visIso);
-            visIso =ShapeUtils::invertGeometry(visIso);
-        }
-
-        if (!hlrToShape.HCompound().IsNull()) {
-            hidHard = hlrToShape.HCompound();
-            BRepLib::BuildCurves3d(hidHard);
-            hidHard =ShapeUtils::invertGeometry(hidHard);
-        }
-
-        if (!hlrToShape.Rg1LineHCompound().IsNull()) {
-            hidSmooth = hlrToShape.Rg1LineHCompound();
-            BRepLib::BuildCurves3d(hidSmooth);
-            hidSmooth =ShapeUtils::invertGeometry(hidSmooth);
-        }
-
-        if (!hlrToShape.RgNLineHCompound().IsNull()) {
-            hidSeam = hlrToShape.RgNLineHCompound();
-            BRepLib::BuildCurves3d(hidSeam);
-            hidSeam =ShapeUtils::invertGeometry(hidSeam);
-        }
-
-        if (!hlrToShape.OutLineHCompound().IsNull()) {
-            hidOutline = hlrToShape.OutLineHCompound();
-            BRepLib::BuildCurves3d(hidOutline);
-            hidOutline =ShapeUtils::invertGeometry(hidOutline);
-        }
-
-        if (!hlrToShape.IsoLineHCompound().IsNull()) {
-            hidIso = hlrToShape.IsoLineHCompound();
-            BRepLib::BuildCurves3d(hidIso);
-            hidIso =ShapeUtils::invertGeometry(hidIso);
-        }
-    }
-    catch (const Standard_Failure&) {
-        throw Base::RuntimeError(
-            "GeometryObject::projectShape - OCC error occurred while extracting edges");
-    }
-    catch (...) {
-        throw Base::RuntimeError(
-            "GeometryObject::projectShape - unknown error occurred while extracting edges");
     }
 
     makeTDGeometry();
@@ -307,26 +237,8 @@ void GeometryObject::projectShapeWithPolygonAlgo(const TopoDS_Shape& input, cons
         inCopy = BuilderCopy.Shape();
     }
 
-    Handle(HLRBRep_PolyAlgo) brep_hlrPoly;
-
     try {
-        // HLRBRep_PolyAlgo will fail if the whole input shape has not been meshed.
-        // meshing the faces is not sufficient.
-        BRepMesh_IncrementalMesh(inCopy, 0.10);
-
-        brep_hlrPoly = new HLRBRep_PolyAlgo();
-        brep_hlrPoly->Load(inCopy);
-
-        if (m_isPersp) {
-            double fLength = std::max(Precision::Confusion(), m_focus);
-            HLRAlgo_Projector projector(viewAxis, fLength);
-            brep_hlrPoly->Projector(projector);
-        }
-        else {// non perspective
-            HLRAlgo_Projector projector(viewAxis);
-            brep_hlrPoly->Projector(projector);
-        }
-        brep_hlrPoly->Update();
+        setLines(Part::hiddenLines(inCopy, getProjector(viewAxis), {.polygon = true}));
     }
     catch (const Standard_Failure& e) {
         Base::Console().error(
@@ -336,56 +248,6 @@ void GeometryObject::projectShapeWithPolygonAlgo(const TopoDS_Shape& input, cons
     }
     catch (...) {
         throw Base::RuntimeError("GeometryObject::projectShapeWithPolygonAlgo - unknown error");
-    }
-
-    try {
-        HLRBRep_PolyHLRToShape polyhlrToShape;
-        polyhlrToShape.Update(brep_hlrPoly);
-
-        visHard = polyhlrToShape.VCompound();
-        BRepLib::BuildCurves3d(visHard);
-        visHard =ShapeUtils::invertGeometry(visHard);
-        //        BRepTools::Write(visHard, "GOvisHardi.brep");            //debug
-
-        visSmooth = polyhlrToShape.Rg1LineVCompound();
-        BRepLib::BuildCurves3d(visSmooth);
-        visSmooth =ShapeUtils::invertGeometry(visSmooth);
-
-        visSeam = polyhlrToShape.RgNLineVCompound();
-        BRepLib::BuildCurves3d(visSeam);
-        visSeam =ShapeUtils::invertGeometry(visSeam);
-
-        visOutline = polyhlrToShape.OutLineVCompound();
-        BRepLib::BuildCurves3d(visOutline);
-        visOutline =ShapeUtils::invertGeometry(visOutline);
-
-        hidHard = polyhlrToShape.HCompound();
-        BRepLib::BuildCurves3d(hidHard);
-        hidHard =ShapeUtils::invertGeometry(hidHard);
-        //        BRepTools::Write(hidHard, "GOhidHardi.brep");            //debug
-
-        hidSmooth = polyhlrToShape.Rg1LineHCompound();
-        BRepLib::BuildCurves3d(hidSmooth);
-        hidSmooth =ShapeUtils::invertGeometry(hidSmooth);
-
-        hidSeam = polyhlrToShape.RgNLineHCompound();
-        BRepLib::BuildCurves3d(hidSeam);
-        hidSeam =ShapeUtils::invertGeometry(hidSeam);
-
-        hidOutline = polyhlrToShape.OutLineHCompound();
-        BRepLib::BuildCurves3d(hidOutline);
-        hidOutline =ShapeUtils::invertGeometry(hidOutline);
-    }
-    catch (const Standard_Failure& e) {
-        Base::Console().error(
-            "GO::projectShapeWithPolygonAlgo - OCC error - {} - while extracting edges\n",
-            e.GetMessageString());
-        throw Base::RuntimeError("GeometryObject::projectShapeWithPolygonAlgo - OCC error occurred "
-                                 "while extracting edges");
-    }
-    catch (...) {
-        throw Base::RuntimeError("GeometryObject::projectShapeWithPolygonAlgo - unknown error "
-                                 "occurred while extracting edges");
     }
 
     makeTDGeometry();
@@ -402,16 +264,8 @@ TopoDS_Shape GeometryObject::projectSimpleShape(const TopoDS_Shape& shape, const
         throw Base::ValueError("GO::projectSimpleShape - input shape is NULL");
     }
 
-    HLRBRep_Algo* brep_hlr = new HLRBRep_Algo();
-    brep_hlr->Add(shape);
-    HLRAlgo_Projector projector(CS);
-    brep_hlr->Projector(projector);
-    brep_hlr->Update();
-    brep_hlr->Hide();
-
-    HLRBRep_HLRToShape hlrToShape(brep_hlr);
-    TopoDS_Shape hardEdges = hlrToShape.VCompound();
-    BRepLib::BuildCurves3d(hardEdges);
+    TopoDS_Shape hardEdges
+        = Part::hiddenLines(shape, HLRAlgo_Projector(CS)).visible[Part::HiddenLines::Sharp];
     if (invertYRequired) {
         hardEdges =ShapeUtils::invertGeometry(hardEdges);
     }
@@ -438,16 +292,8 @@ TopoDS_Shape GeometryObject::projectFace(const TopoDS_Shape& face, const gp_Ax2&
         throw Base::ValueError("GO::projectFace - input Face is NULL");
     }
 
-    HLRBRep_Algo* brep_hlr = new HLRBRep_Algo();
-    brep_hlr->Add(face);
-    HLRAlgo_Projector projector(CS);
-    brep_hlr->Projector(projector);
-    brep_hlr->Update();
-    brep_hlr->Hide();
-
-    HLRBRep_HLRToShape hlrToShape(brep_hlr);
-    TopoDS_Shape hardEdges = hlrToShape.VCompound();
-    BRepLib::BuildCurves3d(hardEdges);
+    TopoDS_Shape hardEdges
+        = Part::hiddenLines(face, HLRAlgo_Projector(CS)).visible[Part::HiddenLines::Sharp];
     hardEdges =ShapeUtils::invertGeometry(hardEdges);
 
     return hardEdges;

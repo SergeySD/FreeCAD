@@ -44,6 +44,7 @@
 #include <Base/Exception.h>
 #include <Base/Tools.h>
 #include <Base/Translation.h>
+#include <Mod/Part/App/OcctIsolation.h>
 #include <Mod/Part/App/Tools.h>
 #include <Mod/Part/App/TopoShapeOpCode.h>
 
@@ -213,6 +214,9 @@ App::DocumentObjectExecReturn* Revolved::executeRevolved(Part::RevolMode revolMo
         }
 
         return new App::DocumentObjectExecReturn(e.GetMessageString());
+    }
+    catch (const Base::AbortException&) {
+        throw;
     }
     catch (const Base::Exception& e) {
         return new App::DocumentObjectExecReturn(e.what());
@@ -599,6 +603,12 @@ TopoShape Revolved::tryToRevolveToFace(
         try {
             return makeRemovedVolume(makeRevolution(revolMode, Standard_True));
         }
+        catch (const Part::OcctWorkerError&) {
+            throw;
+        }
+        catch (const Base::AbortException&) {
+            throw;
+        }
         catch (const Base::Exception&) {
             // If the groove side removes no material, keep trying to return the cutter tool
             // itself so a no-op side behaves like an angle-based groove.
@@ -611,6 +621,12 @@ TopoShape Revolved::tryToRevolveToFace(
     try {
         return makeGeneratedTool(makeRevolution(Part::RevolMode::None, Standard_False));
     }
+    catch (const Part::OcctWorkerError&) {
+        throw;
+    }
+    catch (const Base::AbortException&) {
+        throw;
+    }
     catch (const Base::Exception&) {
         // Some OCCT cases require a feature mode. Falling back keeps up-to-face usable.
     }
@@ -620,6 +636,12 @@ TopoShape Revolved::tryToRevolveToFace(
 
     try {
         return makeGeneratedTool(makeRevolution(Part::RevolMode::FuseWithBase, Standard_True));
+    }
+    catch (const Part::OcctWorkerError&) {
+        throw;
+    }
+    catch (const Base::AbortException&) {
+        throw;
     }
     catch (const Base::Exception&) {
         throw Base::RuntimeError("Could not revolve the sketch!");

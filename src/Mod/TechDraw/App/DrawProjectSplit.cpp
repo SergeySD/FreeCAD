@@ -44,10 +44,11 @@
 #include <TopoDS.hxx>
 #include <TopoDS_Shape.hxx>
 
-#include <BOPAlgo_Builder.hxx>
 
 #include <Base/Console.h>
 #include <Base/Parameter.h>
+
+#include <Mod/Part/App/OcctAlgo.h>
 
 #include "DrawProjectSplit.h"
 #include "DrawUtil.h"
@@ -442,41 +443,21 @@ std::vector<TopoDS_Edge> DrawProjectSplit::scrubEdges(std::vector<TopoDS_Edge>& 
         return openEdges;
     }
 
-    TopTools_ListOfShape edgeList;
-    for (auto edge : origEdges) {
-        edgeList.Append(edge);
+    // The edges can change in place, scrubEdges() caller is expected to back them up
+    const std::vector<TopoDS_Shape> edgeList(origEdges.begin(), origEdges.end());
+    TopoDS_Shape bopResult;
+    try {
+        std::string warnings;
+        bopResult = Part::splitFlat(edgeList, FUZZYADJUST*EWTOLERANCE, /*keepInputs=*/false, warnings);
+        if (!warnings.empty()) {
+            Base::Console().warning("DrawProjectSplit::scrubEdges - OCC fuse raised warning(s):\n{}\n", warnings);
+        }
     }
-
-    BOPAlgo_Builder bopBuilder;
-    bopBuilder.SetArguments(edgeList);
-    bopBuilder.SetFuzzyValue(FUZZYADJUST*EWTOLERANCE);
-    // Allow modifying edges in place, scrubEdges() caller is expected to back them up
-    bopBuilder.SetNonDestructive(Standard_False);
-    // Because we are interested only in edges, we do not need gluing
-    bopBuilder.SetGlue(BOPAlgo_GlueOff);
-    // No solids in the input list
-    bopBuilder.SetCheckInverted(Standard_False);
-    // Use oriented bound boxes
-    bopBuilder.SetUseOBB(Standard_True);
-    bopBuilder.SetRunParallel(Standard_True);
-
-    bopBuilder.Perform();
-    if (bopBuilder.HasErrors()) {
-        Standard_SStream errorStream;
-        bopBuilder.DumpErrors(errorStream);
-        const std::string &errorStr = errorStream.str();
-        Base::Console().error("DrawProjectSplit::scrubEdges - OCC fuse failed with error(s):\n{}\n", errorStr);
+    catch (const Standard_Failure& e) {
+        Base::Console().error("DrawProjectSplit::scrubEdges - OCC fuse failed with error(s):\n{}\n", e.GetMessageString());
         return std::vector<TopoDS_Edge>();
     }
 
-    if (bopBuilder.HasWarnings()) {
-        Standard_SStream warnStream;
-        bopBuilder.DumpWarnings(warnStream);
-        const std::string &warnStr = warnStream.str();
-        Base::Console().warning("DrawProjectSplit::scrubEdges - OCC fuse raised warning(s):\n{}\n", warnStr);
-    }
-
-    const TopoDS_Shape &bopResult = bopBuilder.Shape();
     if (!bopResult.IsNull()) {
         for (TopExp_Explorer explorer(bopResult, TopAbs_EDGE); explorer.More(); explorer.Next()) {
             const TopoDS_Edge &edge = TopoDS::Edge(explorer.Current());
