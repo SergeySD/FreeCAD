@@ -266,17 +266,11 @@ class polygonTracker(Tracker):
     def __init__(self, dotted=False, scolor=None, swidth=None, face=False, sides=None):
         self.origin = Vector(0, 0, 0)
         self.line = coin.SoLineSet()
-        self.sides = sides if sides is not None else 3
         self.base_angle = None
-        self.line.numVertices.setValue(self.sides + 1)
-        self.coords = coin.SoCoordinate3()  # this is the coordinate
-        # fmt: off
-        # setNumVertices can use more points before the next _drawPolygon
-        self.coords.point.setValues(0, 50, [[0, 0, 0],
-                                            [2, 0, 0],
-                                            [1, 2, 0],
-                                            [0, 0, 0]] + [[0, 0, 0]] * 46)
-        # fmt: on
+        self.coords = coin.SoCoordinate3()
+        points = [[0, 0, 0], [2, 0, 0], [1, 2, 0], [0, 0, 0]]
+        self.coords.point.setValues(0, len(points), points)
+        self.setNumVertices(sides if sides is not None else 3)
         if face:
             m1 = coin.SoMaterial()
             m1.transparency.setValue(0.5)
@@ -292,6 +286,11 @@ class polygonTracker(Tracker):
             )
 
     def setNumVertices(self, num):
+        # Coin may redraw before the next mouse move fills in the polygon.
+        count = self.coords.point.getNum()
+        missing = num + 1 - count
+        if missing > 0:
+            self.coords.point.setValues(count, missing, [[0, 0, 0]] * missing)
         self.line.numVertices.setValue(num + 1)
         self.sides = num
 
