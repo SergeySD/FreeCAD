@@ -42,6 +42,8 @@ struct Client
     Frame exchange(const Frame& input) const;
     Result booleanOperation(const Shapes& operands, BooleanOp op, double fuzzy,
                             bool approximation = false) const;
+    Result wireOffset(const TopoDS_Shape& source, const Shapes& wires, const WireOffset& params) const;
+    Result loft(const Shapes& wires, bool solid) const;
     Result offset(const TopoDS_Shape& source, const Offset& params) const;
     Result chamfer(const TopoDS_Shape& base, const Shapes& edges, const Sizes& sizes,
                    const Chamfer& params) const;

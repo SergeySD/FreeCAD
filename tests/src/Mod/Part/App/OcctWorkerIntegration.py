@@ -5,6 +5,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import subprocess
@@ -188,7 +189,7 @@ def part_feature(doc, kind, base, edges, name="Result"):
 
 def describe(shape):
     """Volume, counts and the geometry behind every mapped name."""
-    assert shape.isValid() and shape.ElementMap
+    assert shape.isValid()
     names = {}
     for name, index in shape.ElementMap.items():
         element = shape.getElement(index)
@@ -437,11 +438,36 @@ PART_ROUTES = {
     "MultiFuse": ("Part::MultiFuse", {"Shapes": ["@Left", "@Right", "@Rod"]}, "Part boolean"),
     "MultiFuseCompound": ("Part::MultiFuse", {"Shapes": ["@Pair"], "Refine": True}, "Part boolean"),
     "MultiCommon": ("Part::MultiCommon", {"Shapes": ["@Left", "@Right"]}, "boolean"),
+    "OffsetFace": ("Part::Offset2D", {"Source": "@Ring", "Value": 0.5}, "2D offset"),
+    "OffsetFaceIn": ("Part::Offset2D", {"Source": "@Ring", "Value": -0.5}, "2D offset"),
+    "OffsetFaceSharp": ("Part::Offset2D", {"Source": "@Ring", "Value": 0.5, "Join": 2},
+                        "2D offset"),
+    "OffsetFill": ("Part::Offset2D", {"Source": "@Ring", "Value": 0.5, "Fill": True}, "2D offset"),
+    "OffsetCircle": ("Part::Offset2D", {"Source": "@Circle", "Value": 1.5}, "2D offset"),
+    "OffsetOpen": ("Part::Offset2D", {"Source": "@Path", "Value": 1, "Mode": 0}, "2D offset"),
+    "OffsetOpenFill": ("Part::Offset2D",
+                       {"Source": "@Path", "Value": 1, "Mode": 0, "Fill": True}, "2D offset"),
+    "OffsetTogether": ("Part::Offset2D",
+                       {"Source": "@Outlines", "Value": 0.5, "Intersection": True}, "2D offset"),
+    "Taper": ("Part::Extrusion", {"Base": "@Ring", "LengthFwd": 5, "TaperAngle": 5,
+                                  "Solid": True}, "extrusion loft"),
+    "TaperBoth": ("Part::Extrusion", {"Base": "@Ring", "LengthFwd": 5, "LengthRev": 3,
+                                      "TaperAngle": -5, "TaperAngleRev": 4, "Solid": True},
+                  "extrusion loft"),
+    "TaperShell": ("Part::Extrusion", {"Base": "@Square", "LengthFwd": 5, "TaperAngle": 5},
+                   "extrusion loft"),
+    "TaperCircle": ("Part::Extrusion", {"Base": "@Circle", "LengthFwd": 5, "TaperAngle": 10,
+                                        "Solid": True}, "extrusion offset"),
 }
+
+
+# FreeCAD makes duplicate names unique with a random number. A hashed name keeps only its length.
+DUPLICATE = re.compile(";D[0-9a-f]*(?=;|$)(;:H[0-9a-f]+:[0-9a-f]+)?")
 
 
 def route_sources(doc):
     import FreeCAD as App
+    import Part
 
     left = doc.addObject("Part::Box", "Left")
     right = doc.addObject("Part::Box", "Right")
@@ -456,6 +482,30 @@ def route_sources(doc):
     bar.Placement = App.Placement(App.Vector(-5, 5, 5), App.Rotation(App.Vector(0, 1, 0), 80))
     rods = doc.addObject("Part::Compound", "Rods")
     rods.Links = [rod, bar]
+    circle = doc.addObject("Part::Circle", "Circle")
+    circle.Radius = 3
+    circle.Placement = right.Placement
+    # The sources must not need the worker, because some checks break it.
+    ring = doc.addObject("Part::Face", "Ring")
+    ring.FaceMakerClass = "Part::FaceMakerBullseye"
+    frame = doc.addObject("Part::Feature", "Frame")
+    frame.Shape = Part.makePolygon([App.Vector(*xy, 0) for xy in
+                                    ((0, 0), (10, 0), (10, 10), (0, 10), (0, 0))])
+    hole = doc.addObject("Part::Feature", "Hole")
+    hole.Shape = Part.makePolygon([App.Vector(*xy, 0) for xy in
+                                   ((3, 3), (6, 3), (6, 6), (3, 6), (3, 3))])
+    ring.Sources = [frame, hole]
+    path = doc.addObject("Part::Feature", "Path")
+    path.Shape = Part.makePolygon([App.Vector(0, 0, 0), App.Vector(10, 0, 0),
+                                   App.Vector(10, 8, 0), App.Vector(3, 9, 0)])
+    square = doc.addObject("Part::Feature", "Square")
+    square.Shape = Part.makePolygon([App.Vector(20, 0, 0), App.Vector(25, 0, 0),
+                                     App.Vector(25, 5, 0), App.Vector(20, 0, 0)])
+    other = doc.addObject("Part::Feature", "Other")
+    other.Shape = Part.makePolygon([App.Vector(30, 0, 0), App.Vector(35, 0, 0),
+                                    App.Vector(35, 5, 0), App.Vector(30, 0, 0)])
+    outlines = doc.addObject("Part::Compound", "Outlines")
+    outlines.Links = [square, other]
     doc.recompute()
 
 
@@ -469,6 +519,9 @@ def route_feature(doc, name):
     feature = doc.addObject(kind, name)
     if hasattr(feature, "Refine"):
         feature.Refine = False
+    if kind == "Part::Extrusion":
+        feature.DirMode = "Custom"
+        feature.Dir = (0, 0, 1)
     for key, item in properties.items():
         setattr(feature, key, value(item))
     return feature
@@ -477,6 +530,10 @@ def route_feature(doc, name):
 def route_move(doc, step):
     """Change the shared inputs, so that every route must compute a new result."""
     doc.Left.Length = 10 + step
+    doc.Circle.Radius = 3 + step
+    for name in ("Path", "Square", "Hole"):
+        doc.getObject(name).Placement.Base.x += 0.1 * step
+        doc.getObject(name).touch()
     doc.recompute()
 
 
@@ -495,7 +552,9 @@ def check_routes(case, folder):
         for name in PART_ROUTES:
             feature = doc.getObject(name)
             assert feature.isValid(), (name, feature.getStatusString())
-            for i, label in enumerate(feature.Shape.ElementMap.values()):
+            for i, (mapped, label) in enumerate(feature.Shape.ElementMap.items()):
+                if DUPLICATE.search(mapped):
+                    continue  # A local recompute breaks this link too.
                 refs.addProperty("App::PropertyLinkSubGlobal", f"{name}Link{i}")
                 setattr(refs, f"{name}Link{i}", (feature, [label]))
         doc.recompute()
@@ -510,7 +569,10 @@ def check_routes(case, folder):
             feature = doc.getObject(name)
             assert feature.isValid(), (name, feature.getStatusString())
             assert "Touched" not in feature.State, name
-            found[name] = [describe(feature.Shape), [round(x, 6) for x in feature.Placement.Matrix.A]]
+            assert feature.Shape.ElementMap or name == "OffsetCircle", name
+            shape = describe(feature.Shape)
+            shape[-1] = {DUPLICATE.sub(";D", key): item for key, item in shape[-1].items()}
+            found[name] = [shape, [round(x, 6) for x in feature.Placement.Matrix.A]]
         for prop in doc.References.PropertiesList:
             if "Link" in prop:
                 feature, (name,) = getattr(doc.References, prop)
@@ -918,8 +980,10 @@ def run(command, fixture, cancel):
             if case == "off":
                 assert not launches.exists()
             if case == "default":
-                # All operations and all saved documents share one worker.
-                assert len(launches.read_text().splitlines()) == 1
+                # All operations and all saved documents share one worker, up to 64 requests.
+                requests = len(re.findall(r"OCCT worker: [\w ]+ completed", text))
+                started = len(launches.read_text().splitlines())
+                assert requests > 64 and started == math.ceil(requests / 64), (requests, started)
             if case == "crash":
                 if "OCCT worker exited abnormally" not in text:
                     raise RuntimeError("Missing worker crash diagnostic")
@@ -927,6 +991,8 @@ def run(command, fixture, cancel):
             if case == "all":
                 for op in ("fillet", "chamfer", "Part fillet", "Part chamfer",
                            *{route for *_, route in PART_ROUTES.values()}):
+                    if op == "extrusion loft":
+                        continue  # A cancelled taper stops at its first request, the offset.
                     replies = text.count(f"OCCT worker: {op} reply received")
                     published = text.count(f"OCCT worker: {op} completed")
                     if replies <= published:

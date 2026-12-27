@@ -3,6 +3,7 @@
 #include <Python.h>
 #include <Base/Console.h>
 #include <Base/Sequencer.h>
+#include <memory>
 
 namespace
 {
@@ -12,6 +13,8 @@ public:
     explicit CancelSequence(bool afterReply)
     {
         Base::Console().attachObserver(this);
+        // As in a document recompute, nested progress must not reset the cancel request.
+        launcher = std::make_unique<Base::SequencerLauncher>("Cancel", 1);
         if (!afterReply) {
             tryToCancel();
         }
@@ -19,6 +22,7 @@ public:
 
     ~CancelSequence() override
     {
+        launcher.reset();
         Base::Console().detachObserver(this);
     }
 
@@ -33,6 +37,9 @@ public:
     }
 
     bool received = false;
+
+private:
+    std::unique_ptr<Base::SequencerLauncher> launcher;
 };
 
 PyObject* cancelRecompute(PyObject*, PyObject* args)

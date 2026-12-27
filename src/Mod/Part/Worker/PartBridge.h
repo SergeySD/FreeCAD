@@ -17,7 +17,7 @@
 
 namespace OcctWorker
 {
-enum class Operation { Fillet, Chamfer, Boolean, Offset };
+enum class Operation { Fillet, Chamfer, Boolean, Offset, Extrusion };
 
 // One policy for both Part and PartDesign, fixed when Part is loaded.
 PartExport bool enabled(Operation operation);
@@ -67,6 +67,15 @@ private:
     NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> indices;
 };
 
+// Do not repeat an operation that may have killed the child in FreeCAD.
+[[noreturn]] inline void raise(const Error& error)
+{
+    if (error.code == Failure::Cancelled) {
+        throw Base::AbortException("User aborted");
+    }
+    throw Base::CADKernelError(error.what());
+}
+
 // Write the named shape to result only after a valid reply. Rebind source to the
 // decoded copy that shares topology with it. The caller's name goes to the log.
 inline void dressUp(
@@ -103,11 +112,7 @@ inline void dressUp(
         result = candidate;
     }
     catch (const Error& error) {
-        if (error.code == Failure::Cancelled) {
-            throw Base::AbortException("User aborted");
-        }
-        // Do not repeat an operation that may have killed the child in FreeCAD.
-        throw Base::CADKernelError(error.what());
+        raise(error);
     }
 }
 
@@ -128,7 +133,43 @@ inline BooleanOp booleanOp(const char* code)
     throw Base::CADKernelError("Unknown boolean operation");
 }
 
-// Like dressUp, for two or more operands. Return the reply for callers that need its history.
+// Rebind each input to its decoded copy, then write the named shape to result.
+inline void publish(
+    Part::TopoShape& result,
+    std::vector<Part::TopoShape>& inputs,
+    const Client& client,
+    const Result& reply,
+    const char* caller,
+    const char* op,
+    Part::ElementMapPolicy policy = Part::ElementMapPolicy::Propagate
+)
+{
+    // The operands of a request can continue after the named inputs.
+    TopoDS_Iterator it(reply.source);
+    for (auto& input : inputs) {
+        require(it.More() && input.shapeType() == it.Value().ShapeType());
+        input.setShape(it.Value(), /*resetElementMap=*/false);
+        it.Next();
+    }
+    const HistoryMapper history(reply.history);
+    Part::TopoShape candidate(result.Tag, result.Hasher);
+    candidate.makeShapeWithElementMap(reply.shape, history, inputs, op, policy);
+    Base::Console().log("OCCT worker: {} reply received\n", caller);
+    client.checkCancellation();
+    result = candidate;
+}
+
+inline Shapes plainShapes(const std::vector<Part::TopoShape>& inputs)
+{
+    Shapes shapes;
+    shapes.reserve(inputs.size());
+    for (const auto& input : inputs) {
+        shapes.push_back(input.getShape());
+    }
+    return shapes;
+}
+
+// Return the reply for callers that need its history.
 inline Result boolean(
     Part::TopoShape& result,
     std::vector<Part::TopoShape>& inputs,
@@ -140,34 +181,80 @@ inline Result boolean(
     Part::ElementMapPolicy policy = Part::ElementMapPolicy::Propagate
 )
 {
-    Shapes operands;
-    operands.reserve(inputs.size());
-    for (const auto& input : inputs) {
-        operands.push_back(input.getShape());
-    }
     try {
         const auto client = applicationClient();
-        auto reply = client.booleanOperation(operands, operation, fuzzy, approximation);
-        TopoDS_Iterator it(reply.source);
-        for (auto& input : inputs) {
-            require(it.More() && input.shapeType() == it.Value().ShapeType());
-            input.setShape(it.Value(), /*resetElementMap=*/false);
-            it.Next();
-        }
-        require(!it.More());
-        const HistoryMapper history(reply.history);
-        Part::TopoShape candidate(result.Tag, result.Hasher);
-        candidate.makeShapeWithElementMap(reply.shape, history, inputs, op, policy);
-        Base::Console().log("OCCT worker: {} reply received\n", caller);
-        client.checkCancellation();
-        result = candidate;
+        auto reply
+            = client.booleanOperation(plainShapes(inputs), operation, fuzzy, approximation);
+        publish(result, inputs, client, reply, caller, op, policy);
         return reply;
     }
     catch (const Error& error) {
-        if (error.code == Failure::Cancelled) {
-            throw Base::AbortException("User aborted");
+        raise(error);
+    }
+}
+
+// Leave result null if OCCT finds no offset. The callers have their own messages for that.
+inline void wireOffset(
+    Part::TopoShape& result,
+    const Part::TopoShape& source,
+    const std::vector<Part::TopoShape>& wires,
+    const WireOffset& params,
+    const char* caller,
+    const char* op
+)
+{
+    try {
+        const auto client = applicationClient();
+        const auto reply = client.wireOffset(source.getShape(), plainShapes(wires), params);
+        std::vector<Part::TopoShape> inputs {source};
+        publish(result, inputs, client, reply, caller, op);
+    }
+    catch (const Error& error) {
+        if (error.code != Failure::Model) {
+            raise(error);
         }
-        throw Base::CADKernelError(error.what());
+    }
+}
+
+// The same without element names.
+inline TopoDS_Shape wireOffset(
+    const Shapes& wires,
+    const WireOffset& params,
+    const char* caller,
+    int timeoutMs = Client {}.timeoutMs
+)
+{
+    try {
+        auto client = applicationClient();
+        client.timeoutMs = timeoutMs;
+        const auto reply = client.wireOffset({}, wires, params);
+        Base::Console().log("OCCT worker: {} reply received\n", caller);
+        client.checkCancellation();
+        return reply.shape;
+    }
+    catch (const Error& error) {
+        if (error.code != Failure::Model) {
+            raise(error);
+        }
+        return {};
+    }
+}
+
+inline void loft(
+    Part::TopoShape& result,
+    std::vector<Part::TopoShape>& sections,
+    bool solid,
+    const char* caller,
+    const char* op = nullptr
+)
+{
+    try {
+        const auto client = applicationClient();
+        const auto reply = client.loft(plainShapes(sections), solid);
+        publish(result, sections, client, reply, caller, op);
+    }
+    catch (const Error& error) {
+        raise(error);
     }
 }
 

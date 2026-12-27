@@ -176,6 +176,8 @@ bool enabled(Operation operation)
             return mode == "boolean";
         case Operation::Offset:
             return mode == "offset";
+        case Operation::Extrusion:
+            return mode == "extrusion";
     }
     return false;
 }
@@ -2631,10 +2633,7 @@ TopoShape& TopoShape::makeElementOffset(
             Base::Console().log("OCCT worker: offset completed\n");
         }
         catch (const OcctWorker::Error& e) {
-            if (e.code == OcctWorker::Failure::Cancelled) {
-                throw Base::AbortException("User aborted");
-            }
-            throw Base::CADKernelError(e.what());
+            OcctWorker::raise(e);
         }
     }
     else
@@ -2986,6 +2985,24 @@ TopoShape& TopoShape::makeElementOffset2D(
 
         // do the offset..
         TopoShape offsetShape;
+#ifdef FC_USE_OCCT_WORKER
+        if (fabs(offset) > Precision::Confusion()
+            && OcctWorker::enabled(OcctWorker::Operation::Offset)) {
+            const OcctWorker::WireOffset params {
+                offset,
+                static_cast<int>(joinType),
+                allowOpenResult == OpenResult::allowOpenResult
+            };
+            offsetShape = TopoShape(0, shape.Hasher);
+            OcctWorker::wireOffset(offsetShape, shape, sourceWires, params, "2D offset", op);
+            if (offsetShape.isNull()) {
+                FC_THROWM(NullShapeException, "makeOffset2D: result of offsetting is null!");
+            }
+            offsetShape = offsetShape.makeElementCopy();
+            Base::Console().log("OCCT worker: 2D offset completed\n");
+        }
+        else
+#endif
         if (fabs(offset) > Precision::Confusion()) {
             BRepOffsetAPI_MakeOffsetFix mkOffset(
                 GeomAbs_JoinType(joinType),

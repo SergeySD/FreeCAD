@@ -234,6 +234,19 @@ Result Client::booleanOperation(const Shapes& operands, BooleanOp op, double fuz
     return compute(input);
 }
 
+Result Client::wireOffset(const TopoDS_Shape& source, const Shapes& wires,
+                          const WireOffset& params) const
+{
+    checkCancellation();
+    return compute(wireOffsetRequest(nextId.fetch_add(1), source, wires, params));
+}
+
+Result Client::loft(const Shapes& wires, bool solid) const
+{
+    checkCancellation();
+    return compute(loftRequest(nextId.fetch_add(1), wires, solid));
+}
+
 Result Client::offset(const TopoDS_Shape& source, const Offset& params) const
 {
     checkCancellation();

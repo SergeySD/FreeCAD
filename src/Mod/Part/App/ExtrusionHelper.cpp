@@ -52,6 +52,10 @@
 #include "OcctFaultHandler.h"
 #include "Geometry.h"
 
+#ifdef FC_USE_OCCT_WORKER
+# include <Mod/Part/Worker/PartBridge.h>
+#endif
+
 using namespace Part;
 
 ExtrusionHelper::ExtrusionHelper() = default;
@@ -506,6 +510,18 @@ void ExtrusionHelper::createTaperedPrismOffset(
     TopoDS_Wire movedSourceWire = TopoDS::Wire(sourceWire.Moved(loc));
 
     TopoDS_Shape offsetShape;
+#ifdef FC_USE_OCCT_WORKER
+    if (fabs(offset) > Precision::Confusion()
+        && OcctWorker::enabled(OcctWorker::Operation::Extrusion)) {
+        offsetShape = OcctWorker::wireOffset(
+            {movedSourceWire},
+            {offset, static_cast<int>(GeomAbs_Intersection)},
+            "extrusion offset"
+        );
+        Base::Console().log("OCCT worker: extrusion offset completed\n");
+    }
+    else
+#endif
     if (fabs(offset) > Precision::Confusion()) {
         TopLoc_Location edgeLocation;
         // create the offset shape
@@ -685,6 +701,16 @@ void ExtrusionHelper::makeElementDraft(
             );
             list_of_sections.push_back(TopoShape(offsetWire, sourceWire.Tag));
         }
+
+#ifdef FC_USE_OCCT_WORKER
+        if (OcctWorker::enabled(OcctWorker::Operation::Extrusion)) {
+            TopoShape loft(0, hasher);
+            OcctWorker::loft(loft, list_of_sections, params.solid, "extrusion loft");
+            drafts.push_back(loft);
+            Base::Console().log("OCCT worker: extrusion loft completed\n");
+            return;
+        }
+#endif
 
         try {
             // make loft

@@ -14,6 +14,10 @@
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepFilletAPI_MakeChamfer.hxx>
 #include <BRepFilletAPI_MakeFillet.hxx>
+#include <BRepBuilderAPI_MakeEdge.hxx>
+#include <BRepBuilderAPI_MakePolygon.hxx>
+#include <BRepBuilderAPI_MakeWire.hxx>
+#include <gp_Circ.hxx>
 #include <BRepGProp.hxx>
 #include <TopoDS.hxx>
 #include <BRep_Tool.hxx>
@@ -431,6 +435,61 @@ void checkChildFaces(const Result& reply)
         ++count;
     }
     EXPECT_EQ(count, 2);
+}
+
+TEST_F(Worker, wireOffsetKeepsPlacementAndHistory)
+{
+    gp_Trsf move;
+    move.SetTranslation({20, 0, 5});
+    const TopoDS_Wire circle = BRepBuilderAPI_MakeWire(
+        BRepBuilderAPI_MakeEdge(gp_Circ(gp::XOY(), 3)).Edge()).Wire();
+    const auto moved = circle.Moved(move);
+    const auto length = [](const TopoDS_Shape& shape) {
+        GProp_GProps properties;
+        BRepGProp::LinearProperties(shape, properties);
+        return properties;
+    };
+    const auto result = length(client.wireOffset(moved, {moved}, {.distance = 2, .join = 0}).shape);
+    EXPECT_NEAR(result.Mass(), 10 * std::acos(-1.), 1e-6);
+    EXPECT_NEAR(result.CentreOfMass().X(), 20, 1e-6);
+    EXPECT_NEAR(result.CentreOfMass().Z(), 5, 1e-6);
+
+    // Only the planar mode can offset a single line, because the line has no plane.
+    const TopoDS_Shape line = BRepBuilderAPI_MakeWire(
+        BRepBuilderAPI_MakeEdge(gp_Pnt(0, 0, 0), gp_Pnt(10, 0, 0)).Edge()).Wire();
+    WireOffset params {.distance = 1, .join = 0, .planar = true, .resetPlacement = false};
+    const auto reply = client.wireOffset({}, {line}, params);
+    EXPECT_GT(length(reply.shape).Mass(), 20);
+    int generated = 0;
+    for (const auto& row : reply.history) {
+        generated += int(!row.generated.empty());
+    }
+    EXPECT_GE(generated, 1);
+
+    auto input = wireOffsetRequest(33, {}, {line}, params);
+    input.metadata["join"] = 7;
+    EXPECT_EQ(client.exchange(input).metadata.at("status"), "INVALID_REQUEST");
+    expectFailure(Failure::Invalid, [&] { client.wireOffset({}, {box}, params); });
+}
+
+TEST_F(Worker, loftRejectsForgedHistory)
+{
+    const auto square = [](double z, double size) -> TopoDS_Shape {
+        return BRepBuilderAPI_MakePolygon(gp_Pnt(0, 0, z), gp_Pnt(size, 0, z), gp_Pnt(size, size, z),
+                                          gp_Pnt(0, size, z), true).Wire();
+    };
+    const Shapes sections {square(0, 10), square(5, 10)};
+    EXPECT_NEAR(std::abs(volume(client.loft(sections, true).shape)), 500, 1e-6);
+    const auto input = loftRequest(34, sections, true);
+    const auto reply = client.exchange(input);
+    ASSERT_EQ(reply.metadata.at("status"), "OK");
+    EXPECT_NO_THROW(decode(reply, input));
+    for (const Json& forged : {Json {9999, 0}, Json {0, 1}, Json {0, 0, 0}, Json {9999, 0, 0, 1},
+                               reply.metadata.at("outputs").at(0)}) {
+        auto bad = reply;
+        bad.metadata["history"][0]["generated"] = Json::array({forged});
+        expectFailure(Failure::Invalid, [&] { decode(bad, input); });
+    }
 }
 
 // The local cut does not trace a compound tool through its fusion. Saved links depend on that.
