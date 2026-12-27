@@ -15,6 +15,12 @@
 #include <BRepFilletAPI_MakeChamfer.hxx>
 #include <BRepFilletAPI_MakeFillet.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
+#include <BRepBuilderAPI_MakeFace.hxx>
+#include <BRepBndLib.hxx>
+#include <Bnd_Box.hxx>
+#include <HLRAlgo_Projector.hxx>
+#include <TopoDS_Face.hxx>
+#include <gp_Pln.hxx>
 #include <BRepBuilderAPI_MakePolygon.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
 #include <gp_Circ.hxx>
@@ -522,6 +528,71 @@ TEST_F(Worker, pipeShellReturnsEndSections)
         EXPECT_EQ(client.exchange(forged).metadata.at("status"), "INVALID_REQUEST") << key;
     }
     expectFailure(Failure::Invalid, [&] { client.pipeShell({}, box, {square}, params); });
+}
+
+TEST_F(Worker, draftDefeaturingAndPrism)
+{
+    NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> faces;
+    TopExp::MapShapes(box, TopAbs_FACE, faces);
+    const gp_Pln ground(gp::XOY());
+    const auto draft = client.draft(box, {faces(1)}, {gp::DZ(), 0.1, ground, false});
+    EXPECT_NE(volume(draft.shape), volume(box));
+    EXPECT_TRUE(draft.message.empty());
+    // OCCT rejects the bottom face. With retry the other face still gets its draft.
+    const auto partial = client.draft(box, {faces(5), faces(1)}, {gp::DZ(), 0.1, ground, true});
+    EXPECT_FALSE(partial.message.empty());
+    EXPECT_NEAR(volume(partial.shape), volume(draft.shape), 1e-6);
+    expectFailure(Failure::Invalid, [&] { client.defeaturing(box, {}); });
+
+    const TopoDS_Face profile = BRepBuilderAPI_MakeFace(gp_Pln(gp::XOY()), 0, 2, 0, 3);
+    const TopoDS_Face roof = BRepBuilderAPI_MakeFace(gp_Pln(gp_Pnt(0, 0, 5), gp::DZ()));
+    const auto prism = client.prismUntil({profile}, profile, profile, {}, roof, gp::DZ(), 2);
+    EXPECT_NEAR(std::abs(volume(prism.shape)), 30, 1e-6);
+    ASSERT_EQ(prism.extra.size(), 1);
+    EXPECT_EQ(prism.extra.front().size(), 1);
+}
+
+TEST_F(Worker, plainOperations)
+{
+    const HLRAlgo_Projector projector(gp_Ax2(gp::Origin(), gp_Dir(1, 2, 3)));
+    const auto count = [](const TopoDS_Shape& shape) {
+        NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> edges;
+        if (!shape.IsNull()) {
+            TopExp::MapShapes(shape, TopAbs_EDGE, edges);
+        }
+        return edges.Extent();
+    };
+    for (bool polygon : {false, true}) {
+        const auto lines = client.hiddenLines(box, projector, {.polygon = polygon});
+        EXPECT_EQ(count(lines.visible[Part::HiddenLines::Sharp]), 9);
+        EXPECT_EQ(count(lines.hidden[Part::HiddenLines::Sharp]), 3);
+        EXPECT_TRUE(lines.visible[Part::HiddenLines::Iso].IsNull());
+    }
+    // The projection plane does not go through the origin, and the perspective has a focus.
+    for (const auto& moved : {HLRAlgo_Projector(gp_Ax2(gp_Pnt(7, -3, 5), gp_Dir(1, 2, 3))),
+                              HLRAlgo_Projector(gp_Ax2(gp_Pnt(7, -3, 5), gp_Dir(1, 2, 3)), 200)}) {
+        const auto bounds = [](const TopoDS_Shape& shape) {
+            Bnd_Box box;
+            BRepBndLib::Add(shape, box);
+            return box;
+        };
+        const auto kind = Part::HiddenLines::Sharp;
+        const auto actual = bounds(client.hiddenLines(box, moved, {}).visible[kind]);
+        const auto expected = bounds(Part::Occt::hiddenLines(box, moved, {}).visible[kind]);
+        EXPECT_LT(actual.CornerMin().Distance(expected.CornerMin()), 1e-6);
+        EXPECT_LT(actual.CornerMax().Distance(expected.CornerMax()), 1e-6);
+    }
+    std::string warnings;
+    const Shapes cross {BRepBuilderAPI_MakeEdge(gp_Pnt(-1, 0, 0), gp_Pnt(1, 0, 0)).Shape(),
+                        BRepBuilderAPI_MakeEdge(gp_Pnt(0, -1, 0), gp_Pnt(0, 1, 0)).Shape()};
+    EXPECT_EQ(count(client.splitFlat(cross, 1e-7, true, warnings)), 4);
+    EXPECT_TRUE(warnings.empty());
+    expectFailure(Failure::Model, [&] { client.splitFlat({cross[0]}, 1e-7, true, warnings); });
+
+    const auto input = splitFlatRequest(40, cross, 1e-7, true);
+    auto bad = client.exchange(input);
+    bad.metadata["shapes"].push_back(nullptr);
+    expectFailure(Failure::Invalid, [&] { decode(bad, input); });
 }
 
 TEST_F(Worker, thicknessAndGeneralFuse)

@@ -37,7 +37,6 @@
 // actual drawing routines in Gui
 
 
-#include <BOPAlgo_Builder.hxx>
 #include <BRepAlgo_NormalProjection.hxx>
 #include <BRepClass_FaceClassifier.hxx>
 #include <BRepBndLib.hxx>
@@ -50,7 +49,6 @@
 #include <BRep_Tool.hxx>
 #include <Bnd_Box.hxx>
 #include <HLRAlgo_Projector.hxx>
-#include <QtConcurrentRun>
 #include <ShapeAnalysis.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
@@ -75,6 +73,9 @@
 #include <Base/Parameter.h>
 #include <Base/Tools.h>
 
+#include <Mod/Part/App/OcctAlgo.h>
+
+#include "BackgroundTask.h"
 #include "Cosmetic.h"
 #include "CenterLine.h"
 #include "DrawGeomHatch.h"
@@ -383,7 +384,7 @@ TechDraw::GeometryObjectPtr DrawViewPart::buildGeometryObject(const TopoDS_Shape
     // This is important because those variables might be local to the calling
     // function and might get destructed before the parallel processing finishes.
     auto lambda = [go, shape, viewAxis]{go->projectShape(shape, viewAxis);};
-    m_hlrFuture = QtConcurrent::run(std::move(lambda));
+    m_hlrFuture = runInBackground(std::move(lambda), getNameInDocument());
     m_hlrWatcher.setFuture(m_hlrFuture);
     waitingForHlr(true);
 
@@ -435,7 +436,7 @@ void DrawViewPart::onHlrFinished()
                                  [this] { this->onFacesFinished(); });
 
             auto lambda = [this]{this->extractFaces();};
-            m_faceFuture = QtConcurrent::run(std::move(lambda));
+            m_faceFuture = runInBackground(std::move(lambda), getNameInDocument());
             m_faceWatcher.setFuture(m_faceFuture);
             waitingForFaces(true);
         }
@@ -540,36 +541,25 @@ void DrawViewPart::findFacesV26_3(const std::vector<BaseGeomPtr> &goEdges)
     geometryObject->clearFaceGeom();
 
     // Run the General Fuse algorithm on unbounded planar face and use our edges to split it into smaller faces
-    BOPAlgo_Builder builder;
-    builder.SetFuzzyValue(FUZZYADJUST*EWTOLERANCE);
-    builder.SetNonDestructive(Standard_True); // Do not modify any edges passed as arguments
-    builder.SetGlue(BOPAlgo_GlueOff);         // No gluing needed as all intersections are real
-    builder.SetCheckInverted(Standard_False); // No solids in the input list
-    builder.SetUseOBB(Standard_True);         // Use oriented bound boxes
-    builder.SetRunParallel(Standard_True);    // Speed up the process, if possible
-
-    builder.AddArgument(BRepBuilderAPI_MakeFace(gp_Pln()));
-    for (auto edge : goEdges) {
-        builder.AddArgument(edge->getOCCEdge());
+    std::vector<TopoDS_Shape> arguments {BRepBuilderAPI_MakeFace(gp_Pln()).Shape()};
+    for (const auto& edge : goEdges) {
+        arguments.push_back(edge->getOCCEdge());
     }
 
-    builder.Perform();
-    if (builder.HasErrors()) {
-        Standard_SStream errStream;
-        builder.DumpErrors(errStream);
-        const std::string &errStr = errStream.str();
-        Base::Console().error("FaceFinder v26.3: OCC General Fuse algorithm failed with error(s):\n{}\n", errStr);
+    TopoDS_Shape resultShape;
+    try {
+        std::string warnings;
+        resultShape = Part::splitFlat(arguments, FUZZYADJUST*EWTOLERANCE, /*keepInputs=*/true, warnings);
+        if (!warnings.empty()) {
+            Base::Console().warning("FaceFinder v26.3: OCC General Fuse algorithm raised warning(s):\n{}\n", warnings);
+        }
+    }
+    catch (const Standard_Failure& e) {
+        Base::Console().error("FaceFinder v26.3: OCC General Fuse algorithm failed with error(s):\n{}\n", e.GetMessageString());
         return;
-    }
-    if (builder.HasWarnings()) {
-        Standard_SStream warnStream;
-        builder.DumpWarnings(warnStream);
-        const std::string &warnStr = warnStream.str();
-        Base::Console().warning("FaceFinder v26.3: OCC General Fuse algorithm raised warning(s):\n{}\n", warnStr);
     }
 
     // Go through the resulting faces while discarding the hole-in-plane face and the really tiny ones
-    const TopoDS_Shape& resultShape = builder.Shape();
     if (resultShape.IsNull()) {
         Base::Console().warning("FaceFinder v26.3: OCC General Fuse resulting shape is null\n");
         return;

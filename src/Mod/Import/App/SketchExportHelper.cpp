@@ -25,9 +25,7 @@
 //! a class to assist with exporting sketches to dxf
 
 
-#include <HLRBRep_Algo.hxx>
 #include <HLRAlgo_Projector.hxx>
-#include <HLRBRep_HLRToShape.hxx>
 #include <BRep_Builder.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 
@@ -37,6 +35,8 @@
 #include <Base/Vector3D.h>
 
 #include <Mod/Part/App/PartFeature.h>
+
+#include <Mod/Part/App/OcctAlgo.h>
 
 #include "SketchExportHelper.h"
 
@@ -48,21 +48,17 @@ using namespace Import;
 //! are not returned.
 TopoDS_Shape SketchExportHelper::projectShape(const TopoDS_Shape& inShape, const gp_Ax2& projectionCS)
 {
-    Handle(HLRBRep_Algo) brep_hlr = new HLRBRep_Algo();
-    brep_hlr->Add(inShape);
-    HLRAlgo_Projector projector(projectionCS);
-    brep_hlr->Projector(projector);
-    brep_hlr->Update();
-    brep_hlr->Hide();
-    HLRBRep_HLRToShape hlrToShape(brep_hlr);
+    const auto lines = Part::hiddenLines(inShape, HLRAlgo_Projector(projectionCS), {.curves = false});
+    const auto& sharp = lines.visible[Part::HiddenLines::Sharp];
+    const auto& outline = lines.visible[Part::HiddenLines::Outline];
     BRep_Builder builder;
     TopoDS_Compound comp;
     builder.MakeCompound(comp);
-    if (!hlrToShape.VCompound().IsNull()) {
-        builder.Add(comp, hlrToShape.VCompound());
+    if (!sharp.IsNull()) {
+        builder.Add(comp, sharp);
     }
-    if (!hlrToShape.OutLineVCompound().IsNull()) {
-        builder.Add(comp, hlrToShape.OutLineVCompound());
+    if (!outline.IsNull()) {
+        builder.Add(comp, outline);
     }
     return comp;
 }

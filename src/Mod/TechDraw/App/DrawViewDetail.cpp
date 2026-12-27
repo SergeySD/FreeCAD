@@ -33,7 +33,6 @@
 #include <BRepTools.hxx>
 #include <BRep_Builder.hxx>
 #include <Bnd_Box.hxx>
-#include <QtConcurrentRun>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Compound.hxx>
@@ -55,6 +54,7 @@
 #include <Base/Parameter.h>
 #include <Base/UnitsApi.h>
 
+#include "BackgroundTask.h"
 #include "DrawComplexSection.h"
 #include "DrawPage.h"
 #include "DrawUtil.h"
@@ -231,6 +231,7 @@ void DrawViewDetail::detailExec(TopoDS_Shape& shape, DrawViewPart* dvp, DrawView
         makeDetailShape(shape, dvp, dvs);
         onMakeDetailFinished();
         waitingForDetail(false);
+        return;
     }
 
     //note that &m_detailWatcher in the third parameter is not strictly required, but using the
@@ -245,7 +246,7 @@ void DrawViewDetail::detailExec(TopoDS_Shape& shape, DrawViewPart* dvp, DrawView
     // function and might get destructed before the parallel processing finishes.
     // TODO: What about dvp and dvs? Do they live past makeDetailShape?
     auto lambda = [this, shape, dvp, dvs]{this->makeDetailShape(shape, dvp, dvs);};
-    m_detailFuture = QtConcurrent::run(std::move(lambda));
+    m_detailFuture = runInBackground(std::move(lambda), getNameInDocument());
     m_detailWatcher.setFuture(m_detailFuture);
     waitingForDetail(true);
 }
@@ -260,6 +261,11 @@ void DrawViewDetail::makeDetailShape(const TopoDS_Shape& shape3d, DrawViewPart* 
     Base::Vector3d dirDetail = dvp->Direction.getValue();
     Base::Vector3d dirXDetail = dvp->XDirection.getValue();
     double radius = getFudgeRadius();
+
+    // Do not show the previous detail if this one fails
+    TopoDS_Compound empty;
+    BRep_Builder().MakeCompound(empty);
+    m_scaledShape = empty;
 
     //make a copy of the input shape so we don't inadvertently change it
     BRepBuilderAPI_Copy BuilderCopy(shape3d);

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
 """Run each policy in a fresh FreeCADCmd, with all operations per process."""
+from collections import Counter
 import contextlib
 import json
 import math
@@ -523,11 +524,38 @@ PART_ROUTES = {
                      {"BaseFeature": "@Block", "Profile": ("@Spot", [""]), "Threaded": True,
                       "ThreadType": 1, "ThreadSize": "M6x1.0", "ModelThread": True, "DepthType": 0,
                       "Depth": 4, "ThreadDepthType": 0}, "thread"),
+    "DesignDraft": ("PartDesign::Draft",
+                    {"Base": ("@Left", ["Face1", "Face3"]), "Angle": 5,
+                     "NeutralPlane": ("@Left", ["Face5"])}, "draft"),
+    "DesignDraftReversed": ("PartDesign::Draft",
+                            {"Base": ("@Left", ["Face2"]), "Angle": 3, "Reversed": True,
+                             "NeutralPlane": ("@Left", ["Face6"])}, "draft"),
+    "DesignDefeaturing": ("PartDesign::Defeaturing", {"Base": ("@Notched", ["Face3"])},
+                          "defeaturing"),
+    "DesignPadUpTo": ("PartDesign::Pad",
+                      {"Profile": ("@LowSketch", [""]), "Type": "UpToFace",
+                       "UpToFace": ("@Roof", ["Face1"])}, "extrusion up to"),
+    "DesignPadUpToMany": ("PartDesign::Pad",
+                          {"BaseFeature": "@Block", "Profile": ("@Dots", [""]), "Type": "UpToFace",
+                           "AllowMultiFace": True, "UpToFace": ("@Cover", ["Face1"])}, "extrusion up to"),
+    "DesignPadUpToBase": ("PartDesign::Pad",
+                          {"BaseFeature": "@Block", "Profile": ("@Spot", [""]), "Type": "UpToFace",
+                           "UpToFace": ("@Cover", ["Face1"])}, "extrusion up to"),
+    "DesignPocketUpTo": ("PartDesign::Pocket",
+                         {"BaseFeature": "@Block", "Profile": ("@Spot", [""]), "Type": "UpToFace",
+                          "UpToFace": ("@Roof", ["Face1"])}, "extrusion up to"),
+    "DesignRevolutionUpTo": ("PartDesign::Revolution",
+                             {"Profile": ("@CoilSketch", [""]), "Type": "UpToFace",
+                              "ReferenceAxis": ("@CoilSketch", ["V_Axis"]),
+                              "BaseFeature": "@Block", "UpToFace": ("@Block", ["Face5"])},
+                             "revolution up to"),
 }
 # These results have no element names of their own in OFF either.
 UNNAMED = ("OffsetCircle", "DesignHelix")
 # OCCT gives these results another element order in each local run. Names and geometry are the same.
 UNORDERED = ("Thickness",)
+# OCCT also gives other names here in each local run, so only the geometry is comparable.
+RENAMED = ("DesignDefeaturing",)
 
 
 # FreeCAD makes duplicate names unique with a random number. A hashed name keeps only its length.
@@ -643,6 +671,17 @@ def route_sources(doc):
     spot = doc.addObject("Sketcher::SketchObject", "Spot")
     spot.addGeometry(Part.Circle(App.Vector(0, 0, 0), App.Vector(0, 0, 1), 1))
     spot.Placement.Base = App.Vector(0, 0, 12)
+    dots = doc.addObject("Sketcher::SketchObject", "Dots")
+    dots.Placement.Base = App.Vector(0, 0, 12)
+    for x in (-3, 0, 3):
+        dots.addGeometry(Part.Circle(App.Vector(x, 0, 0), App.Vector(0, 0, 1), 1))
+    corners = [App.Vector(*xy, 0) for xy in ((0, 0), (10, 0), (10, 7), (7, 10), (0, 10))]
+    notched = doc.addObject("Part::Feature", "Notched")
+    notched.Shape = Part.Face(Part.makePolygon(corners + corners[:1])).extrude(App.Vector(0, 0, 8))
+    for name, z in (("Roof", 8), ("Cover", 18)):
+        plane = doc.addObject("Part::Feature", name)
+        plane.Shape = Part.makePlane(40, 40, App.Vector(-20, -20, 0))
+        plane.Placement = App.Placement(App.Vector(0, 0, z), App.Rotation(App.Vector(1, 0, 0), 10))
     doc.recompute()
 
 
@@ -665,7 +704,8 @@ def route_feature(doc, name):
 
 
 # Together with the box, the circle and the rod, these are inputs of every route.
-MOVED = ("Path", "Square", "Hole", "Low", "LowSketch", "CoilSketch", "HollowLow", "Wall", "Spot")
+MOVED = ("Path", "Square", "Hole", "Low", "LowSketch", "CoilSketch", "HollowLow", "Wall", "Spot", "Dots",
+         "Notched")
 
 
 def route_move(doc, step):
@@ -694,6 +734,8 @@ def check_routes(case, folder):
         for name in PART_ROUTES:
             feature = doc.getObject(name)
             assert feature.isValid(), (name, feature.getStatusString())
+            if name in RENAMED:
+                continue
             for i, (mapped, label) in enumerate(feature.Shape.ElementMap.items()):
                 if DUPLICATE.search(resolve_name(feature.Shape, mapped)):
                     continue  # A local recompute breaks this link too.
@@ -719,6 +761,9 @@ def check_routes(case, folder):
                 if name in UNORDERED or not orientation:
                     item[2] = ""
             shape[-1] = stable_names(feature.Shape, shape[-1])
+            if name in RENAMED:
+                shape[-1] = {"": sorted([item[1], *item[3:]] for items in shape[-1].values()
+                                        for item in items)}
             found[name] = [shape, [round(x, 6) for x in feature.Placement.Matrix.A]]
         for prop in doc.References.PropertiesList:
             if "Link" in prop:
@@ -738,11 +783,18 @@ def check_routes(case, folder):
     assert not same(snapshot(orientation=False), saved)
 
     left, right, rod = doc.Left.Shape, doc.Right.Shape, doc.Rod.Shape
+    upward, levels = App.Vector(0, 0, 1), [1, 4.5, 9]
+    shell = left.Shells[0]
     fused, fuse_map = left.generalFuse([right, rod], 1e-6)
     scripts = {
         "section": describe(left.section(rod)),
         "sectionMany": describe(left.section([right, rod], 1e-5)),
         "sectionAuto": describe(left.section(rod, -1)),
+        "slices": describe(left.slices(upward, levels)),
+        "slicesRound": describe(rod.slices(App.Vector(1, 1, 1), [2, 4])),
+        "slicesShell": describe(shell.slices(upward, levels)),
+        **{f"slice{i}": describe(wire) for i, wire in enumerate(
+            left.slice(upward, 5) + rod.slice(App.Vector(0, 1, 1), 3) + shell.slice(upward, 5))},
         **{f"fuse{i}": describe(part) for i, part in enumerate(
             [fused] + [piece for pieces in fuse_map for piece in pieces])},
     }
@@ -758,6 +810,106 @@ def check_routes(case, folder):
         expected = json.loads(baseline.read_text())
         differ(changed, expected[0])
         differ(scripts, expected[1])
+
+
+def view_edges(edges):
+    """The projected edges in their order, because TechDraw names them by their index."""
+    return [[edge.Curve.TypeId, edge.Length, *([round(x, 6) for x in v.Point] for v in edge.Vertexes)]
+            for edge in edges]
+
+
+def check_views(case, folder):
+    """Compare the TechDraw views with OFF. Without a helper, expect errors instead."""
+    import FreeCAD as App
+    import TechDraw
+
+    doc = App.newDocument("Views")
+    route_sources(doc)
+    # A view without a page does not compute, and a page needs a template.
+    page = doc.addObject("TechDraw::DrawPage", "Page")
+    page.Template = doc.addObject("TechDraw::DrawSVGTemplate", "Template")
+    views = {}
+
+    def view(name, kind, **properties):
+        item = views[name] = doc.addObject("TechDraw::DrawView" + kind, name)
+        page.addView(item)
+        for key, value in properties.items():
+            setattr(item, key, value)
+        return item
+
+    hidden = {key + "Hidden": True for key in ("Hard", "Smooth", "Seam", "Iso")}
+    solids = [doc.Left, doc.Right, doc.Rod]
+    front = view("Front", "Part", Source=solids, Direction=(0, -1, 0), XDirection=(1, 0, 0))
+    view("Lines", "Part", Source=[doc.Rod, doc.Notched], Direction=(1, 2, 3), XDirection=(2, -1, 0),
+         SeamVisible=True, IsoVisible=True, IsoCount=3, **hidden)
+    view("Perspective", "Part", Source=solids, Direction=(1, 1, 1), XDirection=(1, -1, 0),
+         Perspective=True, Focus=100, HardHidden=True)
+    view("Coarse", "Part", Source=solids, Direction=(1, 1, 1), XDirection=(1, -1, 0),
+         CoarseView=True, HardHidden=True)
+    view("Turn", "Part", Source=solids, Direction=(0, 0, 1), XDirection=(1, 0, 0), Rotation=30, Scale=2)
+    doc.recompute()
+    section = view("Cut", "Section", Source=solids, BaseView=front, SectionNormal=(1, 0, 0),
+                   Direction=(1, 0, 0), XDirection=(0, 1, 0), SectionOrigin=(5, 5, 5),
+                   SectionDirection="Right")
+    view("Fused", "Section", Source=solids, BaseView=front, SectionNormal=(1, 0, 0),
+         Direction=(1, 0, 0), XDirection=(0, 1, 0), SectionOrigin=(5, 5, 5),
+         SectionDirection="Right", FuseBeforeCut=True, TrimAfterCut=True)
+    view("Detail", "Detail", BaseView=front, Source=solids, Direction=(0, -1, 0),
+         XDirection=(1, 0, 0), AnchorPoint=(1, 1, 0), Radius=4)
+    doc.recompute()
+    found = {}
+
+    def project():
+        return TechDraw.projectEx(doc.Notched.Shape, App.Vector(1, 2, 3))
+
+    if case == "missing":
+        for name, item in views.items():
+            # A section or detail does nothing while its base view has no geometry.
+            assert not item.isValid() or name in ("Cut", "Fused", "Detail"), name
+            assert not item.getVisibleEdges(), name
+        assert "Cannot start OCCT worker" in raised(project)
+        App.closeDocument(doc.Name)
+        return
+    if case == "crash":
+        for name, item in views.items():
+            before = view_edges(item.getVisibleEdges())
+            with crashing_helper():
+                item.touch()
+                item.recompute()
+                assert not item.isValid(), name
+                assert "OCCT worker exited abnormally" in raised(project)
+            item.touch()
+            item.recompute()
+            assert item.isValid(), (name, item.getStatusString())
+            assert same(view_edges(item.getVisibleEdges()), before, 1e-6), name
+        App.closeDocument(doc.Name)
+        return
+    for name, item in views.items():
+        assert item.isValid(), (name, item.getStatusString())
+        found[name] = [view_edges(item.getVisibleEdges()), view_edges(item.getHiddenEdges())]
+        assert found[name][0], name
+    for name in ("Lines", "Perspective", "Coarse"):
+        assert found[name][1], name
+    found["faces"] = [[face.Area, *face.CenterOfMass] for face in
+                      section.getSectionFaces()] if hasattr(section, "getSectionFaces") else []
+    found["project"] = [view_edges(shape.Edges) for shape in
+                        project() if not shape.isNull()]
+    found["svg"] = len(TechDraw.projectToSVG(doc.Rod.Shape, App.Vector(1, 2, 3)))
+    sketch = doc.addObject("Sketcher::SketchObject", "External")
+    sketch.Placement = App.Placement(App.Vector(0, 0, 5), App.Rotation(App.Vector(1, 0, 0), 25))
+    sketch.addExternal("Wall", "Face1", False, False)
+    sketch.addExternal("Left", "Face1", False, True)
+    doc.recompute()
+    assert sketch.isValid(), sketch.getStatusString()
+    found["sketch"] = view_edges([item.toShape() for item in sketch.ExternalGeo[2:]
+                                  if item.TypeId != "Part::GeomPoint"])
+    App.closeDocument(doc.Name)
+    baseline = folder / "views.json"
+    if case == "off":
+        baseline.write_text(json.dumps(found))
+    else:
+        for key, expected in json.loads(baseline.read_text()).items():
+            assert same(found[key], expected, 1e-6), (key, found[key], expected)
 
 
 def differ(actual, expected):
@@ -1009,6 +1161,7 @@ def exercise(case):
         check_crash()
         check_part_crash()
         check_route_crash()
+        check_views(case, None)
         print("WORKER_TEST_OK", case)
         return
 
@@ -1063,9 +1216,11 @@ def exercise(case):
     if case == "missing":
         check_part_missing()
         check_route_missing()
+        check_views(case, None)
     else:
         check_part(case, Path.cwd().parent)
         check_routes(case, Path.cwd().parent)
+        check_views(case, Path.cwd().parent)
         check_fillet(case, Path.cwd().parent)
         check_chamfer_links(case, Path.cwd().parent)
     if case in ("off", "all"):
@@ -1134,7 +1289,10 @@ def run(command, fixture, cancel):
                 assert not launches.exists()
             if case == "default":
                 # All operations and all saved documents share one worker, up to 1000 requests.
-                requests = len(re.findall(r"OCCT worker: [\w ]+ completed", text))
+                # Some operations log only the reply, others only the end.
+                done, replies = (Counter(re.findall(rf"OCCT worker: ([\w ]+) {end}", text))
+                                 for end in ("completed", "reply received"))
+                requests = (done | replies).total()
                 started = len(launches.read_text().splitlines())
                 assert requests > 64 and started == math.ceil(requests / 1000), (requests, started)
             if case == "crash":

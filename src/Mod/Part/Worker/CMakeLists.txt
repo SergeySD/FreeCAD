@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
 
-# Compile the wire offset wrapper into the worker, so that both sides use the same algorithm.
+# Compile these wrappers into the worker, so that both sides use the same algorithms.
 set(offset_fix ${CMAKE_CURRENT_SOURCE_DIR}/../App/BRepOffsetAPI_MakeOffsetFix)
-add_library(OcctWorkerProtocol STATIC Protocol.cpp Geometry.cpp ${offset_fix}.cpp)
+set(occt_algo ${CMAKE_CURRENT_SOURCE_DIR}/../App/OcctAlgo)
+add_library(OcctWorkerProtocol STATIC Protocol.cpp Geometry.cpp ${offset_fix}.cpp ${occt_algo}.cpp)
 target_compile_definitions(OcctWorkerProtocol PRIVATE PartExport=)
 target_include_directories(OcctWorkerProtocol PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_BINARY_DIR}/src)
 target_include_directories(OcctWorkerProtocol SYSTEM PUBLIC ${OCC_INCLUDE_DIR} ${nlohmann_json_INCLUDE_DIRS})
@@ -14,7 +15,8 @@ if(TARGET nlohmann_json::nlohmann_json)
 endif()
 # Reconfigure when either end of the wire contract changes.
 set(worker_sources Protocol.cpp Protocol.h Geometry.cpp Geometry.h Client.cpp Client.h Main.cpp PartBridge.h ProcessCleanup.h
-    ../App/BRepOffsetAPI_MakeOffsetFix.cpp ../App/BRepOffsetAPI_MakeOffsetFix.h)
+    ../App/BRepOffsetAPI_MakeOffsetFix.cpp ../App/BRepOffsetAPI_MakeOffsetFix.h
+    ../App/OcctAlgo.cpp ../App/OcctAlgo.h)
 set(worker_hashes "")
 foreach(source IN LISTS worker_sources)
     set(path "${CMAKE_CURRENT_SOURCE_DIR}/${source}")

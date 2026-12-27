@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+#pragma once
+
+#include <BOPAlgo_Operation.hxx>
+#include <TopTools_ListOfShape.hxx>
+#include <TopoDS_Shape.hxx>
+#include <Base/Exception.h>
+#include <Mod/Part/PartGlobal.h>
+
+namespace Part
+{
+/// The worker itself failed, not the model. Do not try again with other parameters.
+class PartExport OcctWorkerError: public Base::CADKernelError
+{
+public:
+    using CADKernelError::CADKernelError;
+};
+
+/// Build a Boolean operation without history in the OCCT worker. A null result is a modelling error.
+/// Return false if the caller must build it: the policy, the inputs or the size exclude the worker.
+bool isolatedBoolean(
+    const TopTools_ListOfShape& arguments,
+    const TopTools_ListOfShape& tools,
+    BOPAlgo_Operation operation,
+    double fuzzy,
+    bool approximation,
+    TopoDS_Shape& result
+);
+}  // namespace Part

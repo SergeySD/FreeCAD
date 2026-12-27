@@ -46,6 +46,7 @@
 #include <BRepTools.hxx>
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
+#include <Mod/Part/App/OcctIsolation.h>
 #include <Mod/Part/App/FCBRepAlgoAPI_BooleanOperation.h>
 #ifdef FC_USE_OCCT_WORKER
 # include <Mod/Part/Worker/PartBridge.h>
@@ -184,6 +185,14 @@ bool enabled(Operation operation)
             return mode == "pipe";
         case Operation::Thickness:
             return mode == "thickness";
+        case Operation::Projection:
+            return mode == "projection";
+        case Operation::Draft:
+            return mode == "draft";
+        case Operation::Defeaturing:
+            return mode == "defeaturing";
+        case Operation::UpTo:
+            return mode == "upto";
     }
     return false;
 }
@@ -3860,20 +3869,17 @@ struct MapperThruSections: MapperMaker
     }
 };
 
-struct MapperPrism: MapperMaker
+struct MapperPrism: TopoShape::Mapper
 {
+    const Mapper& maker;
     std::unordered_map<TopoDS_Shape, TopoDS_Shape, ShapeHasher, ShapeHasher> vertexMap;
     ShapeMapper::ShapeMap edgeMap;
 
-    MapperPrism(BRepFeat_MakePrism& maker, const TopoShape& upTo)
-        : MapperMaker(maker)
+    template<class Shapes>
+    MapperPrism(const Mapper& maker, const Shapes& firstShape, const TopoDS_Shape& result)
+        : maker(maker)
     {
-        (void)upTo;
-
-        std::vector<TopoShape> shapes;
-        for (TopTools_ListIteratorOfListOfShape it(maker.FirstShape()); it.More(); it.Next()) {
-            shapes.push_back(it.Value());
-        }
+        std::vector<TopoShape> shapes(firstShape.begin(), firstShape.end());
 
         if (shapes.size()) {
             // It seems that BRepFeat_MakePrism::newEdges() does not return
@@ -3890,7 +3896,7 @@ struct MapperPrism: MapperMaker
                 nullptr,
                 TopoShape::SingleShapeCompoundCreationPolicy::returnShape
             );
-            TopoShape shape(maker.Shape());
+            TopoShape shape(result);
             for (auto& vertex : bottom.getSubShapes(TopAbs_VERTEX)) {
                 for (auto& e : shape.findAncestorsShapes(vertex, TopAbs_EDGE)) {
                     // Make sure to not visit the same edge twice.
@@ -3945,6 +3951,10 @@ struct MapperPrism: MapperMaker
             }
         }
     }
+    const std::vector<TopoDS_Shape>& modified(const TopoDS_Shape& s) const override
+    {
+        return maker.modified(s);
+    }
     const std::vector<TopoDS_Shape>& generated(const TopoDS_Shape& s) const override
     {
         _res.clear();
@@ -3967,8 +3977,7 @@ struct MapperPrism: MapperMaker
             default:
                 break;
         }
-        MapperMaker::generated(s);
-        return _res;
+        return maker.generated(s);
     }
 };
 
@@ -4476,6 +4485,10 @@ TopoShape& TopoShape::makeElementDefeaturing(
         FC_THROWM(NullShapeException, "Null input shape");
     }
 
+#ifdef FC_USE_OCCT_WORKER
+    const bool isolated = OcctWorker::enabled(OcctWorker::Operation::Defeaturing);
+    OcctWorker::Shapes removed;
+#endif
     BRepAlgoAPI_Defeaturing mkDefeaturing;
     mkDefeaturing.SetRunParallel(true);
     mkDefeaturing.SetToFillHistory(true);
@@ -4492,7 +4505,26 @@ TopoShape& TopoShape::makeElementDefeaturing(
             FC_THROWM(Base::CADKernelError, "defeaturing face does not belong to the shape");
         }
         mkDefeaturing.AddFaceToRemove(faceShape);
+#ifdef FC_USE_OCCT_WORKER
+        removed.push_back(faceShape);
+#endif
     }
+
+#ifdef FC_USE_OCCT_WORKER
+    if (isolated) {
+        auto source = shape;
+        OcctWorker::single(
+            *this,
+            source,
+            [&](const auto& client) { return client.defeaturing(source.getShape(), removed); },
+            "defeaturing",
+            op,
+            elementMapPolicy
+        );
+        Base::Console().log("OCCT worker: defeaturing completed\n");
+        return *this;
+    }
+#endif
 
 #if OCC_VERSION_HEX >= 0x070600
     mkDefeaturing.Build(std::make_unique<Part::ProgressIndicator>()->Start());
@@ -4745,7 +4777,9 @@ TopoShape& TopoShape::makeElementShape(
     if (!op) {
         op = Part::OpCodes::Prism;
     }
-    MapperPrism mapper(mkShape, upTo);
+    (void)upTo;
+    const MapperMaker history(mkShape);
+    MapperPrism mapper(history, mkShape.FirstShape(), mkShape.Shape());
     makeShapeWithElementMap(mkShape.Shape(), mapper, sources, op);
     return *this;
 }
@@ -5062,6 +5096,32 @@ TopoShape& TopoShape::makeElementPrismUntil(
                     result = face;
                 }
 
+#ifdef FC_USE_OCCT_WORKER
+                if (OcctWorker::enabled(OcctWorker::Operation::UpTo)) {
+                    OcctWorker::prismUntil(
+                        result,
+                        srcShapes,
+                        [&](const auto& client) {
+                            return client.prismUntil(
+                                OcctWorker::plainShapes(srcShapes),
+                                result.getShape(),
+                                face.getShape(),
+                                supportFace.getShape(),
+                                uptoface.getShape(),
+                                direction,
+                                mode
+                            );
+                        },
+                        [&](const OcctWorker::Mapper& history, const OcctWorker::Result& reply) {
+                            return MapperPrism(history, reply.extra.front(), reply.shape);
+                        },
+                        op
+                    );
+                    mode = PrismMode::FuseWithBase;
+                    continue;
+                }
+#endif
+
                 PrismMaker.Init(
                     result.getShape(),
                     face.getShape(),
@@ -5081,6 +5141,12 @@ TopoShape& TopoShape::makeElementPrismUntil(
                 result.makeElementShape(PrismMaker, srcShapes, uptoface, op);
             }
             break;
+        }
+        catch (const Part::OcctWorkerError&) {
+            throw;
+        }
+        catch (const Base::AbortException&) {
+            throw;
         }
         catch (Base::Exception&) {
             if (!retry()) {
@@ -5162,6 +5228,28 @@ TopoShape& TopoShape::makeElementRevolution(
         base = base.makeElementFace(nullptr, face_maker, nullptr);
     }
 
+#ifdef FC_USE_OCCT_WORKER
+    if (OcctWorker::enabled(OcctWorker::Operation::UpTo)) {
+        const auto values = [](const gp_XYZ& v) { return std::array {v.X(), v.Y(), v.Z()}; };
+        RevolutionUntil params {
+            base.getShape(),
+            {},
+            supportface,
+            uptoface,
+            values(axis.Location().XYZ()),
+            values(axis.Direction().XYZ()),
+            static_cast<int>(Mode),
+            Modify
+        };
+        for (TopExp_Explorer xp(profile, TopAbs_FACE); xp.More(); xp.Next()) {
+            params.faces.push_back(xp.Current());
+        }
+        base = OcctWorker::revolutionUntil(params);
+        Base::Console().log("OCCT worker: revolution up to completed\n");
+        return makeShapeWithElementMap(base.getShape(), Mapper(), {base}, op);
+    }
+#endif
+
     auto mode = Mode;
     BRepFeat_MakeRevol mkRevol;
     for (TopExp_Explorer xp(profile, TopAbs_FACE); xp.More(); xp.Next()) {
@@ -5195,6 +5283,30 @@ TopoShape& TopoShape::makeElementDraft(
     if (shape.isNull()) {
         FC_THROWM(NullShapeException, "Null shape");
     }
+
+#ifdef FC_USE_OCCT_WORKER
+    if (OcctWorker::enabled(OcctWorker::Operation::Draft)) {
+        if (_faces.empty()) {
+            FC_THROWM(Base::CADKernelError, "no faces can be used");
+        }
+        auto source = shape;
+        OcctWorker::single(
+            *this,
+            source,
+            [&, faces = OcctWorker::plainShapes(_faces)](const auto& client) {
+                return client.draft(
+                    source.getShape(),
+                    faces,
+                    {pullDirection, angle, neutralPlane, retry}
+                );
+            },
+            "draft",
+            op
+        );
+        Base::Console().log("OCCT worker: draft completed\n");
+        return *this;
+    }
+#endif
 
     std::vector<TopoShape> faces(_faces);
     bool done = true;

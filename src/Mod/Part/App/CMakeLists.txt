@@ -571,6 +571,10 @@ SET(Part_SRCS
     BRepMesh.h
     BRepOffsetAPI_MakeOffsetFix.cpp
     BRepOffsetAPI_MakeOffsetFix.h
+    OcctAlgo.cpp
+    OcctAlgo.h
+    OcctIsolation.cpp
+    OcctIsolation.h
     ShapeAnalysis_FreeBoundsFix.cpp
     ShapeAnalysis_FreeBoundsFix.h
     BSplineCurveBiArcs.cpp
@@ -662,8 +666,8 @@ target_sources(Part PRIVATE ${Part_SRCS} ${FCBRepAlgoAPI_SRCS})
 target_link_libraries(Part ${Part_LIBS})
 if(TARGET OcctWorkerClient)
     target_link_libraries(Part OcctWorkerClient)
-    set_property(SOURCE AppPart.cpp ExtrusionHelper.cpp FeatureChamfer.cpp FeatureFillet.cpp
-        FeaturePartBoolean.cpp FeaturePartFuse.cpp TopoShapeExpansion.cpp
+    set_property(SOURCE AppPart.cpp CrossSection.cpp ExtrusionHelper.cpp FeatureChamfer.cpp FeatureFillet.cpp
+        FeaturePartBoolean.cpp FeaturePartFuse.cpp OcctIsolation.cpp TopoShapeExpansion.cpp
         APPEND PROPERTY COMPILE_DEFINITIONS FC_USE_OCCT_WORKER)
     add_dependencies(Part FreeCADOcctWorker)
 endif()

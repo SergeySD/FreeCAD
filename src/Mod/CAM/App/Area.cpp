@@ -59,8 +59,6 @@ using namespace std;
 #include <Geom_TrimmedCurve.hxx>
 #include <gp_Circ.hxx>
 #include <HLRAlgo_Projector.hxx>
-#include <HLRBRep_Algo.hxx>
-#include <HLRBRep_HLRToShape.hxx>
 #include <Precision.hxx>
 #include <ShapeAnalysis_FreeBounds.hxx>
 #include <Mod/Part/App/ShapeAnalysis_FreeBoundsFix.h>
@@ -83,6 +81,7 @@ using namespace std;
 #include <Mod/Part/App/Geometry.h>
 #include <Mod/Part/App/FaceMakerBullseye.h>
 #include <Mod/Part/App/FuzzyHelper.h>
+#include <Mod/Part/App/OcctAlgo.h>
 #include <Mod/Part/App/PartFeature.h>
 #include <Mod/CAM/App/PathSegmentWalker.h>
 #include <Mod/CAM/libarea/Area.h>
@@ -1749,37 +1748,21 @@ int Area::project(
     const TopoDS_Shape* work_plane
 )
 {
-    Handle(HLRBRep_Algo) brep_hlr;
-    gp_Dir dir(0, 0, 1);
+    Part::HiddenLines lines;
     try {
-        brep_hlr = new HLRBRep_Algo();
-        brep_hlr->Add(shape_in, 0);
-        HLRAlgo_Projector projector(gp_Ax2(gp_Pnt(), dir));
-        brep_hlr->Projector(projector);
-        brep_hlr->Update();
-        brep_hlr->Hide();
+        lines = Part::hiddenLines(shape_in, HLRAlgo_Projector(gp_Ax2(gp_Pnt(), gp_Dir(0, 0, 1))));
     }
     catch (...) {
         AREA_ERR("error occurred while projecting shape");
         return -1;
     }
     WireJoiner joiner;
-    try {
-#define ADD_HLR_SHAPE(_name) \
-    shape = hlrToShape._name##Compound(); \
-    if (!shape.IsNull()) { \
-        BRepLib::BuildCurves3d(shape); \
-        joiner.add(shape, true); \
-        showShape(shape, "raw_" #_name); \
-    }
-        TopoDS_Shape shape;
-        HLRBRep_HLRToShape hlrToShape(brep_hlr);
-        ADD_HLR_SHAPE(V);
-        ADD_HLR_SHAPE(OutLineV);
-    }
-    catch (...) {
-        AREA_ERR("error occurred while extracting edges");
-        return -1;
+    for (auto kind : {Part::HiddenLines::Sharp, Part::HiddenLines::Outline}) {
+        const auto& shape = lines.visible[kind];
+        if (!shape.IsNull()) {
+            joiner.add(shape, true);
+            showShape(shape, kind == Part::HiddenLines::Sharp ? "raw_V" : "raw_OutLineV");
+        }
     }
     joiner.splitEdges();
     for (const auto& v : joiner.edges) {

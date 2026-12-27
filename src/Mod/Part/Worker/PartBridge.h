@@ -7,9 +7,12 @@
 #include <Base/Console.h>
 #include <Base/Exception.h>
 #include <Base/Sequencer.h>
+#include <Mod/Part/App/OcctIsolation.h>
 #include <Mod/Part/App/TopoShape.h>
 #include <Mod/Part/App/TopoShapeOpCode.h>
+#include <QCoreApplication>
 #include <QDir>
+#include <QThread>
 #include <cstring>
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
@@ -27,19 +30,30 @@
 
 namespace OcctWorker
 {
-enum class Operation { Fillet, Chamfer, Boolean, Offset, Extrusion, Loft, Pipe, Thickness };
+enum class Operation { Fillet, Chamfer, Boolean, Offset, Extrusion, Loft, Pipe, Thickness,
+                       Projection, Draft, Defeaturing, UpTo };
 
 // One policy for both Part and PartDesign, fixed when Part is loaded.
 PartExport bool enabled(Operation operation);
 
 PartExport Session* applicationSession();
 
+// Work in the background does not block the user, and TechDraw expects long runs there.
+constexpr int backgroundTimeoutMs = 600000;
+
 inline Client applicationClient()
 {
     const QDir home(QString::fromStdString(App::Application::getHomePath()));
     Client client {home.filePath(QStringLiteral("bin/FreeCADOcctWorker"))};
     client.session = applicationSession();
-    client.cancelRequested = [] { return Base::Sequencer().wasCanceled(); };
+    const auto* app = QCoreApplication::instance();
+    if (app && QThread::currentThread() != app->thread()) {
+        // The progress bar belongs to another operation.
+        client.timeoutMs = backgroundTimeoutMs;
+    }
+    else {
+        client.cancelRequested = [] { return Base::Sequencer().wasCanceled(); };
+    }
     return client;
 }
 
@@ -83,7 +97,10 @@ private:
     if (error.code == Failure::Cancelled) {
         throw Base::AbortException("User aborted");
     }
-    throw Base::CADKernelError(error.what());
+    if (error.code == Failure::Model) {
+        throw Base::CADKernelError(error.what());
+    }
+    throw Part::OcctWorkerError(error.what());
 }
 
 // Write the named shape to result only after a valid reply. Rebind source to the
@@ -143,6 +160,17 @@ inline BooleanOp booleanOp(const char* code)
     throw Base::CADKernelError("Unknown boolean operation");
 }
 
+// The operands of a request can continue after the named inputs.
+inline void rebind(std::vector<Part::TopoShape>& inputs, const Result& reply)
+{
+    TopoDS_Iterator it(reply.source);
+    for (auto& input : inputs) {
+        require(it.More() && input.shapeType() == it.Value().ShapeType());
+        input.setShape(it.Value(), /*resetElementMap=*/false);
+        it.Next();
+    }
+}
+
 // Rebind each input to its decoded copy, then write the named shape to result.
 inline void publish(
     Part::TopoShape& result,
@@ -154,13 +182,7 @@ inline void publish(
     Part::ElementMapPolicy policy = Part::ElementMapPolicy::Propagate
 )
 {
-    // The operands of a request can continue after the named inputs.
-    TopoDS_Iterator it(reply.source);
-    for (auto& input : inputs) {
-        require(it.More() && input.shapeType() == it.Value().ShapeType());
-        input.setShape(it.Value(), /*resetElementMap=*/false);
-        it.Next();
-    }
+    rebind(inputs, reply);
     const HistoryMapper history(reply.history);
     Part::TopoShape candidate(result.Tag, result.Hasher);
     candidate.makeShapeWithElementMap(reply.shape, history, inputs, op, policy);
@@ -179,7 +201,7 @@ inline Shapes plainShapes(const std::vector<Part::TopoShape>& inputs)
     return shapes;
 }
 
-// Return the reply for callers that need its history.
+// Return the reply for callers that need its history. The unnamed tools follow the inputs.
 inline Result boolean(
     Part::TopoShape& result,
     std::vector<Part::TopoShape>& inputs,
@@ -188,13 +210,15 @@ inline Result boolean(
     bool approximation,
     const char* caller,
     const char* op,
-    Part::ElementMapPolicy policy = Part::ElementMapPolicy::Propagate
+    Part::ElementMapPolicy policy = Part::ElementMapPolicy::Propagate,
+    const Shapes& unnamed = {}
 )
 {
     try {
         const auto client = applicationClient();
-        auto reply
-            = client.booleanOperation(plainShapes(inputs), operation, fuzzy, approximation);
+        auto operands = plainShapes(inputs);
+        operands.insert(operands.end(), unnamed.begin(), unnamed.end());
+        auto reply = client.booleanOperation(operands, operation, fuzzy, approximation);
         publish(result, inputs, client, reply, caller, op, policy);
         return reply;
     }
@@ -385,6 +409,36 @@ inline void share(Part::TopoShape& target, const TopoDS_Shape& original, const T
     target.setShape(shaper.Apply(target.getShape()), /*resetElementMap=*/false);
 }
 
+// Run an operation on one named shape.
+template<class Call>
+void single(
+    Part::TopoShape& result,
+    Part::TopoShape& source,
+    Call&& call,
+    const char* caller,
+    const char* op,
+    Part::ElementMapPolicy policy = Part::ElementMapPolicy::Propagate
+)
+{
+    try {
+        const auto client = applicationClient();
+        const auto reply = call(client);
+        source.setShape(reply.source, /*resetElementMap=*/false);
+        const HistoryMapper history(reply.history);
+        Part::TopoShape candidate(result.Tag, result.Hasher);
+        candidate.makeShapeWithElementMap(reply.shape, history, {source}, op, policy);
+        Base::Console().log("OCCT worker: {} reply received\n", caller);
+        client.checkCancellation();
+        if (!reply.message.empty()) {
+            Base::Console().error("{}\n", reply.message);
+        }
+        result = candidate;
+    }
+    catch (const Error& error) {
+        raise(error);
+    }
+}
+
 inline void thickness(
     Part::TopoShape& result,
     Part::TopoShape& source,
@@ -394,16 +448,53 @@ inline void thickness(
     const char* op
 )
 {
+    single(
+        result,
+        source,
+        [&](const Client& client) { return client.thickness(source.getShape(), faces, params); },
+        caller,
+        op
+    );
+}
+
+using Mapper = Part::TopoShape::Mapper;
+
+// The prism has its own rules for the names of the extruded elements.
+template<class Call, class MakeMapper>
+void prismUntil(
+    Part::TopoShape& result,
+    std::vector<Part::TopoShape>& inputs,
+    Call&& call,
+    MakeMapper&& makeMapper,
+    const char* op
+)
+{
     try {
         const auto client = applicationClient();
-        const auto reply = client.thickness(source.getShape(), faces, params);
-        source.setShape(reply.source, /*resetElementMap=*/false);
+        const auto reply = call(client);
+        rebind(inputs, reply);
         const HistoryMapper history(reply.history);
+        const auto mapper = makeMapper(history, reply);
         Part::TopoShape candidate(result.Tag, result.Hasher);
-        candidate.makeShapeWithElementMap(reply.shape, history, {source}, op);
-        Base::Console().log("OCCT worker: {} reply received\n", caller);
+        candidate.makeShapeWithElementMap(reply.shape, mapper, inputs, op);
+        Base::Console().log("OCCT worker: extrusion up to reply received\n");
         client.checkCancellation();
+        Base::Console().log("OCCT worker: extrusion up to completed\n");
         result = candidate;
+    }
+    catch (const Error& error) {
+        raise(error);
+    }
+}
+
+inline TopoDS_Shape revolutionUntil(const Part::RevolutionUntil& params)
+{
+    try {
+        const auto client = applicationClient();
+        auto shape = client.revolutionUntil(params);
+        Base::Console().log("OCCT worker: revolution up to reply received\n");
+        client.checkCancellation();
+        return shape;
     }
     catch (const Error& error) {
         raise(error);

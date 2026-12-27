@@ -49,6 +49,16 @@ struct Client
     Result pipe(const TopoDS_Shape& spine, const TopoDS_Shape& profile) const;
     Result thickness(const TopoDS_Shape& source, const Shapes& faces, const Offset& params) const;
     Result generalFuse(const Shapes& operands, double fuzzy) const;
+    Result draft(const TopoDS_Shape& source, const Shapes& faces, const Draft& params) const;
+    Result defeaturing(const TopoDS_Shape& source, const Shapes& faces) const;
+    Result prismUntil(const Shapes& named, const TopoDS_Shape& base, const TopoDS_Shape& profile,
+                      const TopoDS_Shape& support, const TopoDS_Shape& upTo, const gp_Dir& direction,
+                      int mode) const;
+    Part::HiddenLines hiddenLines(const TopoDS_Shape& shape, const HLRAlgo_Projector& projector,
+                                  const Part::HiddenLineOptions& options) const;
+    TopoDS_Shape splitFlat(const Shapes& shapes, double fuzzy, bool keepInputs,
+                           std::string& warnings) const;
+    TopoDS_Shape revolutionUntil(const Part::RevolutionUntil& params) const;
     Result offset(const TopoDS_Shape& source, const Offset& params) const;
     Result chamfer(const TopoDS_Shape& base, const Shapes& edges, const Sizes& sizes,
                    const Chamfer& params) const;

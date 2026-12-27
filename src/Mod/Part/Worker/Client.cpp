@@ -272,6 +272,55 @@ Result Client::generalFuse(const Shapes& operands, double fuzzy) const
     return compute(generalFuseRequest(nextId.fetch_add(1), operands, fuzzy));
 }
 
+Result Client::draft(const TopoDS_Shape& source, const Shapes& faces, const Draft& params) const
+{
+    checkCancellation();
+    return compute(draftRequest(nextId.fetch_add(1), source, faces, params));
+}
+
+Result Client::defeaturing(const TopoDS_Shape& source, const Shapes& faces) const
+{
+    checkCancellation();
+    return compute(defeaturingRequest(nextId.fetch_add(1), source, faces));
+}
+
+Result Client::prismUntil(const Shapes& named, const TopoDS_Shape& base, const TopoDS_Shape& profile,
+                          const TopoDS_Shape& support, const TopoDS_Shape& upTo,
+                          const gp_Dir& direction, int mode) const
+{
+    checkCancellation();
+    return compute(prismUntilRequest(nextId.fetch_add(1), named, base, profile, support, upTo,
+                                     direction, mode));
+}
+
+Part::HiddenLines Client::hiddenLines(const TopoDS_Shape& shape, const HLRAlgo_Projector& projector,
+                                      const Part::HiddenLineOptions& options) const
+{
+    checkCancellation();
+    const auto reply = compute(hiddenLinesRequest(nextId.fetch_add(1), shape, projector, options));
+    const auto& shapes = reply.extra.front();
+    Part::HiddenLines lines;
+    const auto middle = shapes.begin() + lines.visible.size();
+    std::copy(shapes.begin(), middle, lines.visible.begin());
+    std::copy(middle, shapes.end(), lines.hidden.begin());
+    return lines;
+}
+
+TopoDS_Shape Client::splitFlat(const Shapes& shapes, double fuzzy, bool keepInputs,
+                               std::string& warnings) const
+{
+    checkCancellation();
+    auto reply = compute(splitFlatRequest(nextId.fetch_add(1), shapes, fuzzy, keepInputs));
+    warnings = std::move(reply.message);
+    return reply.extra.front().front();
+}
+
+TopoDS_Shape Client::revolutionUntil(const Part::RevolutionUntil& params) const
+{
+    checkCancellation();
+    return compute(revolutionUntilRequest(nextId.fetch_add(1), params)).extra.front().front();
+}
+
 Result Client::offset(const TopoDS_Shape& source, const Offset& params) const
 {
     checkCancellation();
