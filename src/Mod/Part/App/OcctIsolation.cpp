@@ -100,9 +100,7 @@ Part::HiddenLines Part::hiddenLines(
 #ifdef FC_USE_OCCT_WORKER
     HiddenLines lines;
     if (OcctWorker::enabled(OcctWorker::Operation::Projection)
-        && isolated("projection", [&](auto client) {
-               // Projections of large models are slow. TechDraw runs them in the background.
-               client.timeoutMs = OcctWorker::backgroundTimeoutMs;
+        && isolated("projection", [&](const auto& client) {
                lines = client.hiddenLines(shape, projector, options);
            })) {
         return lines;

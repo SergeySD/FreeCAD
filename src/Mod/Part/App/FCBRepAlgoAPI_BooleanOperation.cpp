@@ -110,14 +110,18 @@ void FCBRepAlgoAPI_BooleanOperation::Build()
 
 void FCBRepAlgoAPI_BooleanOperation::Build(const Message_ProgressRange& progressRange)
 {
+    NotDone();
+    myShape.Nullify();
+    Clear();
     if (progressRange.UserBreak()) {
         throw Standard_ConstructionError("User aborted");
     }
     // The callers with element names use the worker themselves, so there is no history here.
     if (TopoDS_Shape result; Part::isolatedBoolean(
             myArguments, myTools, myOperation, FuzzyValue(), /*approximation=*/false, result)) {
-        Clear();
-        myHistory.Nullify();
+        if (progressRange.UserBreak()) {
+            throw Standard_ConstructionError("User aborted");
+        }
         if (result.IsNull()) {
             AddError(new BOPAlgo_AlertBuilderFailed);
             return;

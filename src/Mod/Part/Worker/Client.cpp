@@ -71,6 +71,7 @@ Frame Client::exchange(const Frame& input) const
 {
     require(QFileInfo(executable).isAbsolute() && timeoutMs > 0);
     QDeadlineTimer deadline(timeoutMs, Qt::PreciseTimer);
+    const bool longRequest = timeoutMs > 60000;
     if (session) {
         // The package may be upgraded or removed while a process is idle.
         struct stat info {};
@@ -82,6 +83,7 @@ Frame Client::exchange(const Frame& input) const
             // Poll once for exit even on a thread without a Qt event loop.
             if (session->expires.hasExpired() || idle.program() != executable || !present
                 || session->device != device || session->inode != inode
+                || idle.processEnvironment().contains(QStringLiteral("FCOW_LONG_REQUEST")) != longRequest
                 || idle.waitForFinished(0) || idle.state() != QProcess::Running
                 || idle.bytesAvailable()) {
                 session->reset();
@@ -96,6 +98,9 @@ Frame Client::exchange(const Frame& input) const
         process = std::make_unique<QProcess>();
         QProcessEnvironment environment;
         environment.insert(QStringLiteral("LC_ALL"), QStringLiteral("C"));
+        if (longRequest) {
+            environment.insert(QStringLiteral("FCOW_LONG_REQUEST"), QStringLiteral("1"));
+        }
         process->setProcessEnvironment(environment);
     }
 

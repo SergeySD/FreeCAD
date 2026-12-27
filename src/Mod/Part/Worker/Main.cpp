@@ -3,6 +3,7 @@
 
 #include <cerrno>
 #include <csignal>
+#include <cstdlib>
 #include <iostream>
 #include <sys/resource.h>
 #include <unistd.h>
@@ -53,7 +54,9 @@ int main(int argc, char** argv)
         || sigprocmask(SIG_UNBLOCK, &signals, nullptr) != 0) {
         return 1;
     }
-    alarm(60);
+    // Allow the background client's ten-minute deadline to expire before the watchdog.
+    const unsigned watchdog = std::getenv("FCOW_LONG_REQUEST") ? 630 : 60;
+    alarm(watchdog);
 
     // Keep library diagnostics out of the reply stream.
     const int output = dup(STDOUT_FILENO);
@@ -66,7 +69,7 @@ int main(int argc, char** argv)
                 if (std::cin.peek() == std::char_traits<char>::eof()) {
                     return std::cin.bad() ? 1 : 0;
                 }
-                alarm(60);  // Independent watchdog for each computation.
+                alarm(watchdog);  // Independent watchdog for each computation.
             }
             std::uint64_t id = 0;
             bool success = false;

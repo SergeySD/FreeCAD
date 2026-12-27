@@ -64,6 +64,7 @@
 #include <Mod/Part/App/Tools.h>
 
 #include "FeatureHole.h"
+#include <Mod/Part/App/OcctIsolation.h>
 #ifdef FC_USE_OCCT_WORKER
 # include <Mod/Part/Worker/PartBridge.h>
 #endif
@@ -2099,6 +2100,9 @@ App::DocumentObjectExecReturn* Hole::execute()
                               << e.GetMessageString() << "), retry…"
             );
         }
+        catch (const Part::OcctWorkerError&) {
+            throw;
+        }
         catch (const Base::AbortException&) {
             throw;
         }
@@ -2121,6 +2125,9 @@ App::DocumentObjectExecReturn* Hole::execute()
                     );
                     msg += std::to_string(i);
                     return new App::DocumentObjectExecReturn(msg.c_str());
+                }
+                catch (const Part::OcctWorkerError&) {
+                    throw;
                 }
                 catch (const Base::AbortException&) {
                     throw;

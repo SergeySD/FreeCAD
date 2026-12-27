@@ -1757,12 +1757,18 @@ int Area::project(
         return -1;
     }
     WireJoiner joiner;
-    for (auto kind : {Part::HiddenLines::Sharp, Part::HiddenLines::Outline}) {
-        const auto& shape = lines.visible[kind];
-        if (!shape.IsNull()) {
-            joiner.add(shape, true);
-            showShape(shape, kind == Part::HiddenLines::Sharp ? "raw_V" : "raw_OutLineV");
+    try {
+        for (auto kind : {Part::HiddenLines::Sharp, Part::HiddenLines::Outline}) {
+            const auto& shape = lines.visible[kind];
+            if (!shape.IsNull()) {
+                joiner.add(shape, true);
+                showShape(shape, kind == Part::HiddenLines::Sharp ? "raw_V" : "raw_OutLineV");
+            }
         }
+    }
+    catch (...) {
+        AREA_ERR("error occurred while extracting edges");
+        return -1;
     }
     joiner.splitEdges();
     for (const auto& v : joiner.edges) {

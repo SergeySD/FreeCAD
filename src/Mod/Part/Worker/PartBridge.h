@@ -255,12 +255,14 @@ inline TopoDS_Shape wireOffset(
     const Shapes& wires,
     const WireOffset& params,
     const char* caller,
-    int timeoutMs = Client {}.timeoutMs
+    int timeoutMs = 0
 )
 {
     try {
         auto client = applicationClient();
-        client.timeoutMs = timeoutMs;
+        if (timeoutMs > 0) {
+            client.timeoutMs = timeoutMs;
+        }
         const auto reply = client.wireOffset({}, wires, params);
         Base::Console().log("OCCT worker: {} reply received\n", caller);
         client.checkCancellation();
