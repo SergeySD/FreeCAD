@@ -26,7 +26,6 @@
 
 #include <Standard_ErrorHandler.hxx>
 #include <Standard_Failure.hxx>
-#include <Standard_Version.hxx>
 
 #include <Base/Console.h>
 
@@ -39,13 +38,6 @@
 // Without it Abort throws from the handler instead of jumping to the OCC_CATCH_SIGNALS frame
 # ifndef OCC_CONVERT_SIGNALS
 #  error "Part must be compiled with OCC_CONVERT_SIGNALS"
-# endif
-
-// OCCT 8 removed NewInstance/Jump in favor of Standard_ErrorHandler::Abort
-# if OCC_VERSION_HEX >= 0x080000
-#  define OSD_SIGNAL_JUMP(Type, msg) Standard_ErrorHandler::Abort(Type(msg))
-# else
-#  define OSD_SIGNAL_JUMP(Type, msg) Type::NewInstance(msg)->Jump()
 # endif
 
 namespace
@@ -63,10 +55,12 @@ void processFaultHandler(const int signal, siginfo_t* info, void* context)
         sigprocmask(SIG_UNBLOCK, &set, nullptr);
         // Throwing from a signal handler cannot be caught on macOS arm64, so jump instead
         if (signal == SIGBUS) {
-            OSD_SIGNAL_JUMP(OSD_SIGBUS, "SIGBUS 'bus error' detected.");
+            Standard_ErrorHandler::Abort(OSD_SIGBUS("SIGBUS 'bus error' detected."));
         }
         else {
-            OSD_SIGNAL_JUMP(OSD_SIGSEGV, "SIGSEGV 'segmentation violation' detected.");
+            Standard_ErrorHandler::Abort(
+                OSD_SIGSEGV("SIGSEGV 'segmentation violation' detected.")
+            );
         }
         return;
     }
@@ -116,12 +110,7 @@ void Part::catchOcctFaults(const std::function<void()>& operation)
             "Recovered from a crash in OpenCASCADE. The application state may be damaged. "
             "Save the document under a new name and restart.\n"
         );
-# if OCC_VERSION_HEX >= 0x080000
         handler.Raise();
-# else
-        handler.Catches(STANDARD_TYPE(Standard_Failure));
-        handler.Error()->Reraise();
-# endif
     }
 #endif
     operation();
