@@ -299,15 +299,19 @@ is still in the object list of the running recompute (the CAM tool bit observer 
 this). The tree view then reads freed memory in `DocumentItem::slotRecomputed`.
 
 **Implementation.** Cherry-pick of commit `06ea3538f8a9` by paddle from
-https://github.com/AstoCAD/FreeCAD (not in upstream `main`). `Document::recompute`
-defers the destruction of removed objects until it no longer needs the list
-(`src/App/Document.cpp`, `src/App/private/DocumentP.h`).
+https://github.com/AstoCAD/FreeCAD, extended locally for cross-document links.
+`Document::recompute` shares a deferred deletion queue across the documents
+that own objects in the dependency list. Nested recomputes keep the outer
+queue alive. Removed objects survive the remaining observers and error
+reporting (`src/App/Document.cpp`, `src/App/private/DocumentP.h`).
 
 **Recreate.** `git fetch https://github.com/AstoCAD/FreeCAD.git 06ea3538f8a9cfc7a4e201f44c0bb71d8ca5cefc`,
-then cherry-pick it.
+then cherry-pick it and replay the cross-document changes from this branch.
 
-**Tests.** `bin/FreeCADCmd -t Document`, and `bin/FreeCAD -t CAMTests.TestPathHelix` in
-the sanitizer build.
+**Tests.** `bin/FreeCADCmd -t Document` checks deletion in the same document and
+through an external `App::Link`. The second observer can read the removed object
+until recompute returns. Also run `bin/FreeCAD -t CAMTests.TestPathHelix` in the
+sanitizer build.
 
 ---
 
@@ -317,10 +321,14 @@ the sanitizer build.
 a count of 50, so Coin3D read past the end of the array.
 
 **Implementation.** `src/Mod/Draft/draftguitools/gui_trackers.py`: the rectangle uses a
-count of 5. The polygon keeps 50 points, filled with zeros, because `setNumVertices` can
-raise the vertex count before the next `_drawPolygon`.
+count of 5. The polygon starts with four points. On construction and each change
+of side count, `setNumVertices` adds zero-filled coordinates as needed before
+publishing the vertex count to Coin. This includes the closing point even when
+the polygon has 50 or more sides.
 
-**Tests.** `bin/FreeCAD -t drafttests.test_pivy` (2 new tests).
+**Tests.** Run `bin/FreeCAD -t drafttests.test_pivy` with a fresh profile.
+The rectangle test initializes its working plane. Polygon tests check point
+initialization and resizing through 99 sides before the next redraw.
 
 ---
 
