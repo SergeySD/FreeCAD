@@ -492,7 +492,7 @@ fixture at radius 34 exercises a self-intersecting result without a crash.
 
 ## 20. patch/occt-worker-persistent
 
-Reuses a child on the calling thread for up to 64 requests. The caller expires
+Reuses a child on the calling thread for up to 1000 requests. The caller expires
 an idle slot after 30 seconds. The child has a 35-second idle timeout and retires
 after a request if peak RSS reaches 256 MiB. Crashes, exchange failures and
 cancellation during a request discard the process. A separate child handles
