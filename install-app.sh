@@ -21,25 +21,15 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 </dict></plist>
 PLIST
 
-# macOS ends the child processes of an app when its launcher ends, so Runner.app stays open
-# without an icon. `open -n` starts a new one for each click.
-RUN="$RES/Runner.app/Contents"
-mkdir -p "$RUN/MacOS"
-cp "$APP/Contents/Info.plist" "$RUN/"
-plutil -replace CFBundleIdentifier -string local.freecad-mine.runner "$RUN/Info.plist"
-plutil -insert LSUIElement -bool true "$RUN/Info.plist"
-
-cat > "$APP/Contents/MacOS/launch" <<'SH'
-#!/bin/sh
-exec open -n "$(dirname "$0")/../Resources/Runner.app"
-SH
+# This script stays open until FreeCAD ends and its crash report is done. If it ended early,
+# macOS would stop the processes that it left.
 # The Dock gives a short PATH, so add the folders of pixi, gh, python3 and claude
-cat > "$RUN/MacOS/launch" <<SH
+cat > "$APP/Contents/MacOS/launch" <<SH
 #!/bin/sh
 export PATH="/opt/homebrew/bin:\$HOME/.local/bin:\$PATH" PYTHONUNBUFFERED=1
 exec $(printf %q "$TOOLS/fc-crash") app </dev/null >>"\$HOME/Library/Logs/fc-crash.log" 2>&1
 SH
-chmod +x "$APP/Contents/MacOS/launch" "$RUN/MacOS/launch"
-rm -f "$RES/FreeCAD Mine.command"
+chmod +x "$APP/Contents/MacOS/launch"
+rm -rf "$RES/Runner.app"
 
 echo "Created: $APP"
