@@ -211,6 +211,13 @@ target_include_directories(
 
 target_link_libraries(SketcherGui ${SketcherGui_LIBS})
 
+if(TARGET OcctWorkerClient)
+    target_link_libraries(SketcherGui OcctWorkerClient)
+    set_property(SOURCE CommandSketcherTools.cpp
+        APPEND PROPERTY COMPILE_DEFINITIONS FC_USE_OCCT_WORKER)
+    add_dependencies(SketcherGui FreeCADOcctWorker)
+endif()
+
 if(CMAKE_SYSTEM_NAME MATCHES "^(Linux|FreeBSD|OpenBSD|NetBSD)$")
     find_package(Fontconfig REQUIRED)
     target_link_libraries(SketcherGui Fontconfig::Fontconfig)

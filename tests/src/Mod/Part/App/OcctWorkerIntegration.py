@@ -980,10 +980,10 @@ def run(command, fixture, cancel):
             if case == "off":
                 assert not launches.exists()
             if case == "default":
-                # All operations and all saved documents share one worker, up to 64 requests.
+                # All operations and all saved documents share one worker, up to 1000 requests.
                 requests = len(re.findall(r"OCCT worker: [\w ]+ completed", text))
                 started = len(launches.read_text().splitlines())
-                assert requests > 64 and started == math.ceil(requests / 64), (requests, started)
+                assert requests > 64 and started == math.ceil(requests / 1000), (requests, started)
             if case == "crash":
                 if "OCCT worker exited abnormally" not in text:
                     raise RuntimeError("Missing worker crash diagnostic")
