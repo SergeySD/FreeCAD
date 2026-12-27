@@ -7,14 +7,18 @@
 #include <fstream>
 #include <QTemporaryDir>
 #include <cmath>
+#include <limits>
 #include <sstream>
 #include <thread>
 #include <BRep_Builder.hxx>
 #include <BRepCheck_Analyzer.hxx>
+#include <BRepFilletAPI_MakeChamfer.hxx>
 #include <BRepFilletAPI_MakeFillet.hxx>
 #include <BRepGProp.hxx>
 #include <TopoDS.hxx>
+#include <BRep_Tool.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
+#include <BRepPrimAPI_MakeSphere.hxx>
 #include <BRepTools.hxx>
 #include <GProp_GProps.hxx>
 #include <TopExp.hxx>
@@ -40,6 +44,26 @@ void expectFailure(Failure code, F operation)
     }
 }
 
+double volume(const TopoDS_Shape& shape)
+{
+    GProp_GProps properties;
+    BRepGProp::VolumeProperties(shape, properties);
+    return properties.Mass();
+}
+
+// The reference face as Part::Chamfer selects it: the first one that uses the edge.
+TopoDS_Shape firstFace(const TopoDS_Shape& source, const TopoDS_Shape& edge)
+{
+    for (TopExp_Explorer face(source, TopAbs_FACE); face.More(); face.Next()) {
+        for (TopExp_Explorer it(face.Current(), TopAbs_EDGE); it.More(); it.Next()) {
+            if (it.Current().IsSame(edge)) {
+                return face.Current();
+            }
+        }
+    }
+    return {};
+}
+
 class Worker: public ::testing::Test
 {
 protected:
@@ -60,7 +84,7 @@ protected:
 
     Frame sample() const
     {
-        return request(0x0102030405060708ULL, box, edges(box, {1}), 1);
+        return request(0x0102030405060708ULL, box, edges(box, {1}), {{1, 1}});
     }
 
     void simulate(const char* mode, Failure expected, int timeout = 30000)
@@ -70,13 +94,13 @@ protected:
         auto test = fixture;
         test.timeoutMs = timeout;
         expectFailure(expected, [&] { decode(test.exchange(input), input); });
-        EXPECT_FALSE(client.fillet(box, edges(box, {1}), 1).shape.IsNull());
+        EXPECT_FALSE(client.fillet(box, edges(box, {1}), {{1, 1}}).shape.IsNull());
     }
 };
 
 TEST_F(Worker, validGeometryAndHistory)
 {
-    auto result = client.fillet(box, edges(box, {1}), 1);
+    auto result = client.fillet(box, edges(box, {1}), {{1, 1}});
     ASSERT_TRUE(BRepCheck_Analyzer(result.shape).IsValid());
     EXPECT_FALSE(result.source.IsPartner(box));
     GProp_GProps properties;
@@ -99,7 +123,7 @@ TEST_F(Worker, validGeometryAndHistory)
 
 TEST_F(Worker, deletedMatchesOcct)
 {
-    const auto result = client.fillet(box, edges(box, {1}), 1);
+    const auto result = client.fillet(box, edges(box, {1}), {{1, 1}});
     BRepFilletAPI_MakeFillet maker(result.source);
     maker.Add(1., 1., TopoDS::Edge(edges(result.source, {1}).front()));
     maker.Build();
@@ -166,14 +190,14 @@ TEST_F(Worker, regression25134)
     auto selection = edges(shape, {4, 7, 21, 10});
     // Different OCCT versions may reject the radius normally or crash.
     try {
-        client.fillet(shape, selection, 35);
+        client.fillet(shape, selection, Sizes(4, {35, 35}));
         FAIL() << "Invalid radius accepted";
     }
     catch (const Error& error) {
         EXPECT_TRUE(error.code == Failure::Crash || error.code == Failure::Model) << error.what();
         RecordProperty("oversized", error.code == Failure::Crash ? "crash" : "model_error");
     }
-    auto result = client.fillet(shape, selection, 1);
+    auto result = client.fillet(shape, selection, Sizes(4, {1, 1}));
     EXPECT_TRUE(BRepCheck_Analyzer(result.shape).IsValid());
 }
 
@@ -182,9 +206,10 @@ TEST_F(Worker, invalidRequestAndModelFailure)
     auto input = sample();
     input.metadata["edges"][0][0] = 0;
     EXPECT_EQ(client.exchange(input).metadata.at("status"), "INVALID_REQUEST");
-    expectFailure(Failure::Invalid, [&] { request(1, box, {}, 1); });
-    expectFailure(Failure::Invalid, [&] { request(1, box, edges(box, {1}), -1); });
-    expectFailure(Failure::Model, [&] { client.fillet(box, edges(box, {1}), 100); });
+    expectFailure(Failure::Invalid, [&] { request(1, box, {}, {{1, 1}}); });
+    // OCCT judges the values, as in a local run.
+    expectFailure(Failure::Model, [&] { client.fillet(box, edges(box, {1}), {{-1, -1}}); });
+    expectFailure(Failure::Model, [&] { client.fillet(box, edges(box, {1}), {{100, 100}}); });
 }
 
 TEST_F(Worker, chamferChecksFaceAndUnits)
@@ -207,7 +232,7 @@ TEST_F(Worker, chamferChecksFaceAndUnits)
     ASSERT_EQ(adjacent.size(), 2U);
     ASSERT_FALSE(unrelated.IsNull());
     for (const auto& face : adjacent) {
-        const auto reply = client.chamfer(box, selected, {{face}, 1, 2, false});
+        const auto reply = client.chamfer(box, selected, {{1, 2}}, {{face}, false});
         EXPECT_TRUE(BRepCheck_Analyzer(reply.shape).IsValid());
         EXPECT_FALSE(reply.history.empty());
         // Both orientations have identical volume. Match each original face
@@ -232,18 +257,108 @@ TEST_F(Worker, chamferChecksFaceAndUnits)
         }
         EXPECT_EQ(checked, 2);
     }
-    auto input = chamferRequest(21, box, selected, {{unrelated}, 1, 2, false});
+    auto input = chamferRequest(21, box, selected, {{1, 2}}, {{unrelated}, false});
     EXPECT_EQ(client.exchange(input).metadata.at("status"), "INVALID_REQUEST");
-    input = chamferRequest(22, box, selected, {{adjacent.front()}, 1, 0.5, true});
-    input.metadata["secondMm"] = 1;
+    input = chamferRequest(22, box, selected, {{1, 0.5}}, {{adjacent.front()}, true});
+    input.metadata["byAngle"] = 1;
     EXPECT_EQ(client.exchange(input).metadata.at("status"), "INVALID_REQUEST");
-    input.metadata.erase("secondMm");
-    input.metadata["angleRad"] = 45;
+    input.metadata.erase("byAngle");
     EXPECT_EQ(client.exchange(input).metadata.at("status"), "INVALID_REQUEST");
-    input.metadata["angleRad"] = 0.5;
+    input.metadata["byAngle"] = true;
     input.metadata["faces"] = Json::array();
     EXPECT_EQ(client.exchange(input).metadata.at("status"), "INVALID_REQUEST");
-    EXPECT_FALSE(client.chamfer(box, selected, {{adjacent.front()}, 1, 0.5, true}).shape.IsNull());
+    const auto angled = client.chamfer(box, selected, {{1, 0.5}}, {{adjacent.front()}, true});
+    EXPECT_NEAR(volume(angled.shape), 1000 - 5 * std::tan(0.5), 1e-6);
+}
+
+TEST_F(Worker, sizePairPerEdge)
+{
+    // BRepFilletAPI keeps the order and the direction of both sizes of every edge.
+    const auto selected = edges(box, {1, 5, 9});
+    const Sizes sizes {{1, 1}, {2, 1}, {1, 3}};
+    BRepFilletAPI_MakeFillet fillet(box);
+    BRepFilletAPI_MakeChamfer chamfer(box);
+    Chamfer params {{}, false};
+    for (std::size_t i = 0; i < selected.size(); ++i) {
+        const auto& edge = TopoDS::Edge(selected[i]);
+        params.faces.push_back(firstFace(box, edge));
+        fillet.Add(sizes[i].first, sizes[i].second, edge);
+        chamfer.Add(sizes[i].first, sizes[i].second, edge, TopoDS::Face(params.faces.back()));
+    }
+    const std::pair<TopoDS_Shape, Result> results[] = {
+        {fillet.Shape(), client.fillet(box, selected, sizes)},
+        {chamfer.Shape(), client.chamfer(box, selected, sizes, params)},
+    };
+    for (const auto& [local, remote] : results) {
+        EXPECT_TRUE(BRepCheck_Analyzer(remote.shape).IsValid());
+        EXPECT_NEAR(volume(remote.shape), volume(local), 1e-7);
+        NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> expected, actual;
+        TopExp::MapShapes(local, TopAbs_VERTEX, expected);
+        TopExp::MapShapes(remote.shape, TopAbs_VERTEX, actual);
+        ASSERT_EQ(actual.Extent(), expected.Extent());
+        for (int i = 1; i <= expected.Extent(); ++i) {
+            EXPECT_TRUE(BRep_Tool::Pnt(TopoDS::Vertex(actual(i)))
+                            .IsEqual(BRep_Tool::Pnt(TopoDS::Vertex(expected(i))), 1e-7));
+        }
+    }
+}
+
+TEST_F(Worker, zeroSizeAtOneEnd)
+{
+    const auto selected = edges(box, {1});
+    for (const Sizes& sizes : {Sizes {{0, 1}}, Sizes {{1, 0}}}) {
+        const auto result = client.fillet(box, selected, sizes);
+        EXPECT_TRUE(BRepCheck_Analyzer(result.shape).IsValid());
+        EXPECT_NEAR(volume(result.shape), 999.24045, 1e-5);
+        expectFailure(Failure::Model, [&] {
+            client.chamfer(box, selected, sizes, {{firstFace(box, selected.front())}, false});
+        });
+    }
+}
+
+TEST_F(Worker, rejectsMalformedSizes)
+{
+    const auto selected = edges(box, {1, 5});
+    const Sizes sizes {{1, 1}, {1, 2}};
+    const Chamfer params {{firstFace(box, selected[0]), firstFace(box, selected[1])}, false};
+    const double inf = std::numeric_limits<double>::infinity();
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    for (const Sizes& bad : {Sizes {}, Sizes {{1, 1}}, Sizes {{1, 1}, {1, 1}, {1, 1}},
+                             Sizes {{1, 1}, {1, inf}}, Sizes {{nan, 1}, {1, 1}}}) {
+        expectFailure(Failure::Invalid, [&] { request(1, box, selected, bad); });
+        expectFailure(Failure::Invalid, [&] { chamferRequest(1, box, selected, bad, params); });
+    }
+    // The worker must not rely on the checks of the sender.
+    for (auto input : {request(1, box, selected, sizes), chamferRequest(1, box, selected, sizes, params)}) {
+        ASSERT_EQ(client.exchange(input).metadata.at("status"), "OK");
+        for (const char* bad : {"null", "1", "[]", "[[1,1]]", "[[1,1],[1,1],[1,1]]", "[[1,1],[1]]",
+                                "[[1,1],[1,1,1]]", "[[1,1],1]", "[[1,1],[1,null]]", "[[1,1],[1,\"1\"]]",
+                                "[[1,1],[1,true]]"}) {
+            SCOPED_TRACE(bad);
+            input.metadata["sizes"] = Json::parse(bad);
+            EXPECT_EQ(client.exchange(input).metadata.at("status"), "INVALID_REQUEST");
+        }
+        input.metadata.erase("sizes");
+        EXPECT_EQ(client.exchange(input).metadata.at("status"), "INVALID_REQUEST");
+    }
+}
+
+TEST_F(Worker, unsuitableEdgeIsModelError)
+{
+    // A sphere has one seam and two degenerated edges.
+    const auto sphere = BRepPrimAPI_MakeSphere(5).Shape();
+    int degenerated = 0;
+    for (int i : {1, 2, 3}) {
+        SCOPED_TRACE(i);
+        const auto selected = edges(sphere, {i});
+        degenerated += BRep_Tool::Degenerated(TopoDS::Edge(selected.front()));
+        const Sizes sizes {{0.3, 0.3}};
+        expectFailure(Failure::Model, [&] { client.fillet(sphere, selected, sizes); });
+        expectFailure(Failure::Model, [&] {
+            client.chamfer(sphere, selected, sizes, {{firstFace(sphere, selected.front())}, false});
+        });
+    }
+    EXPECT_EQ(degenerated, 2);
 }
 
 TEST_F(Worker, booleanKeepsOperandOrderAndHistory)
@@ -396,7 +511,7 @@ TEST_F(Worker, persistentReusesThenRetires)
     worker.session = &session;
     pid_t first = 0;
     for (unsigned i = 1; i <= maxRequests; ++i) {
-        auto result = worker.fillet(box, edges(box, {1}), 1);
+        auto result = worker.fillet(box, edges(box, {1}), {{1, 1}});
         ASSERT_TRUE(BRepCheck_Analyzer(result.shape).IsValid());
         if (i == 1) {
             first = static_cast<pid_t>(session.pid());
@@ -405,14 +520,14 @@ TEST_F(Worker, persistentReusesThenRetires)
         EXPECT_EQ(session.pid(), i == maxRequests ? 0 : first);
     }
     EXPECT_TRUE(OcctWorker::Test::waitForExit(first));
-    worker.fillet(box, edges(box, {1}), 1);
+    worker.fillet(box, edges(box, {1}), {{1, 1}});
     const auto next = static_cast<pid_t>(session.pid());
     ASSERT_GT(next, 0);
     EXPECT_NE(first, next);
-    expectFailure(Failure::Model, [&] { worker.fillet(box, edges(box, {1}), 100); });
+    expectFailure(Failure::Model, [&] { worker.fillet(box, edges(box, {1}), {{100, 100}}); });
     EXPECT_EQ(session.pid(), 0);
     EXPECT_TRUE(OcctWorker::Test::waitForExit(next));
-    EXPECT_TRUE(BRepCheck_Analyzer(worker.fillet(box, edges(box, {1}), 1).shape).IsValid());
+    EXPECT_TRUE(BRepCheck_Analyzer(worker.fillet(box, edges(box, {1}), {{1, 1}}).shape).IsValid());
 }
 
 TEST_F(Worker, persistentFailureDiscardsWarmProcess)
@@ -459,7 +574,7 @@ TEST_F(Worker, persistentCrashThenFreshProcess)
     expectFailure(Failure::Crash, [&] { worker.exchange(input); });
     EXPECT_TRUE(OcctWorker::Test::waitForExit(pid));
     worker.executable = client.executable;
-    auto result = worker.fillet(box, edges(box, {1}), 1);
+    auto result = worker.fillet(box, edges(box, {1}), {{1, 1}});
     ASSERT_TRUE(BRepCheck_Analyzer(result.shape).IsValid());
     ASSERT_GT(session.pid(), 0);
     EXPECT_NE(session.pid(), pid);
@@ -519,7 +634,7 @@ TEST_F(Worker, persistentCancelDuringSecondRequest)
     EXPECT_TRUE(OcctWorker::Test::waitForExit(pid));
     cancel.store(false);
     worker.executable = client.executable;
-    EXPECT_TRUE(BRepCheck_Analyzer(worker.fillet(box, edges(box, {1}), 1).shape).IsValid());
+    EXPECT_TRUE(BRepCheck_Analyzer(worker.fillet(box, edges(box, {1}), {{1, 1}}).shape).IsValid());
 }
 
 TEST_F(Worker, crashThenFreshProcess)
@@ -546,7 +661,7 @@ TEST_F(Worker, timeoutDuringComputation)
     pid_t pid = 0;
     ASSERT_TRUE(std::ifstream(ready) >> pid);
     EXPECT_TRUE(OcctWorker::Test::waitForExit(pid));
-    EXPECT_FALSE(client.fillet(box, edges(box, {1}), 1).shape.IsNull());
+    EXPECT_FALSE(client.fillet(box, edges(box, {1}), {{1, 1}}).shape.IsNull());
 }
 
 TEST_F(Worker, cancelAndMissingExecutable)
@@ -554,10 +669,10 @@ TEST_F(Worker, cancelAndMissingExecutable)
     std::atomic_bool cancelled {true};
     Client stopped {client.executable, 1000, &cancelled};
     expectFailure(Failure::Cancelled, [&] { stopped.exchange(sample()); });
-    EXPECT_FALSE(client.fillet(box, edges(box, {1}), 1).shape.IsNull());
+    EXPECT_FALSE(client.fillet(box, edges(box, {1}), {{1, 1}}).shape.IsNull());
     Client missing {client.executable + QStringLiteral(".missing")};
     expectFailure(Failure::Launch, [&] { missing.exchange(sample()); });
-    EXPECT_FALSE(client.fillet(box, edges(box, {1}), 1).shape.IsNull());
+    EXPECT_FALSE(client.fillet(box, edges(box, {1}), {{1, 1}}).shape.IsNull());
 }
 
 TEST_F(Worker, cancelDuringComputation)
@@ -590,7 +705,7 @@ TEST_F(Worker, cancelDuringComputation)
     ASSERT_GT(pid, 0);
     EXPECT_LT(returned - started, std::chrono::milliseconds(1500));
     EXPECT_TRUE(OcctWorker::Test::waitForExit(pid));
-    EXPECT_FALSE(client.fillet(box, edges(box, {1}), 1).shape.IsNull());
+    EXPECT_FALSE(client.fillet(box, edges(box, {1}), {{1, 1}}).shape.IsNull());
 }
 
 TEST_F(Worker, rejectsInvalidShapeAndHistoryReferences)
@@ -718,7 +833,7 @@ TEST_F(Worker, substitutedSource)
 {
     const auto input = sample();
     const auto larger = BRepPrimAPI_MakeBox(12, 10, 10).Shape();
-    const auto other = request(input.id, larger, edges(larger, {1}), 1);
+    const auto other = request(input.id, larger, edges(larger, {1}), {{1, 1}});
     ASSERT_EQ(input.metadata, other.metadata);
     auto reply = client.exchange(other);
     const auto correct = client.exchange(input);
@@ -734,12 +849,12 @@ TEST_F(Worker, productionCancellationHook)
     auto stopped = client;
     stopped.cancelRequested = [] { return true; };
     // Invalid operands would fail validation if preparation ran first.
-    expectFailure(Failure::Cancelled, [&] { stopped.fillet({}, {}, -1); });
-    expectFailure(Failure::Cancelled, [&] { stopped.chamfer({}, {}, {}); });
+    expectFailure(Failure::Cancelled, [&] { stopped.fillet({}, {}, {}); });
+    expectFailure(Failure::Cancelled, [&] { stopped.chamfer({}, {}, {}, {}); });
     expectFailure(Failure::Cancelled, [&] { stopped.offset({}, {}); });
     expectFailure(Failure::Cancelled, [&] { stopped.booleanOperation({}, BooleanOp::Cut, 0); });
     expectFailure(Failure::Cancelled, [&] { stopped.exchange(sample()); });
-    EXPECT_FALSE(client.fillet(box, edges(box, {1}), 1).shape.IsNull());
+    EXPECT_FALSE(client.fillet(box, edges(box, {1}), {{1, 1}}).shape.IsNull());
 }
 
 TEST_F(Worker, boundedSerialization)

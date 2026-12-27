@@ -21,7 +21,6 @@
 #include <TopoDS_Compound.hxx>
 #include <TopoDS_Iterator.hxx>
 #include <TopExp_Explorer.hxx>
-#include <numbers>
 #include <Standard_Failure.hxx>
 #include <TopExp.hxx>
 #include <TopoDS.hxx>
@@ -481,11 +480,17 @@ Frame construct(const Frame& input, const TopoDS_Shape& base, const Table& sourc
     }
     const bool chamfer = data.at("operation") == "chamfer";
     require(chamfer || data.at("operation") == "fillet");
-    const auto& size = data.at(chamfer ? "distanceMm" : "radiusMm");
-    require(size.is_number());
-    const double radius = size;
     const auto& edges = data.at("edges");
-    require(std::isfinite(radius) && radius > 0 && edges.is_array() && !edges.empty());
+    require(edges.is_array() && !edges.empty());
+    const auto& pairs = data.at("sizes");
+    require(pairs.is_array() && pairs.size() == edges.size());
+    // Only OCCT judges the values, so that the result matches a local run.
+    Sizes sizes;
+    for (const auto& pair : pairs) {
+        require(pair.is_array() && pair.size() == 2);
+        sizes.emplace_back(pair[0].get<double>(), pair[1].get<double>());
+        require(std::isfinite(sizes.back().first) && std::isfinite(sizes.back().second));
+    }
     Shapes selected;
     for (const auto& edge : edges) {
         require(edge.is_array() && edge.size() == 2);
@@ -498,12 +503,7 @@ Frame construct(const Frame& input, const TopoDS_Shape& base, const Table& sourc
     if (chamfer) {
         const auto faces = sources.targets(data.at("faces"));
         require(faces.size() == selected.size());
-        const bool byAngle = data.contains("angleRad");
-        require(byAngle != data.contains("secondMm"));
-        const auto& value = data.at(byAngle ? "angleRad" : "secondMm");
-        require(value.is_number());
-        const double second = value;
-        require(std::isfinite(second) && second > 0 && (!byAngle || second < std::numbers::pi));
+        const bool byAngle = data.at("byAngle");
         BRepFilletAPI_MakeChamfer maker(base);
         for (std::size_t i = 0; i < selected.size(); ++i) {
             require(faces[i].ShapeType() == TopAbs_FACE);
@@ -513,19 +513,20 @@ Frame construct(const Frame& input, const TopoDS_Shape& base, const Table& sourc
             while (it.More() && !it.Current().IsSame(edge)) {
                 it.Next();
             }
-            require(it.More() && !BRep_Tool::Degenerated(edge));
+            require(it.More());
+            const auto [first, second] = sizes[i];
             if (byAngle) {
-                maker.AddDA(radius, second, edge, face);
+                maker.AddDA(first, second, edge, face);
             }
             else {
-                maker.Add(radius, second, edge, face);
+                maker.Add(first, second, edge, face);
             }
         }
         return finish(input, base, sources, maker);
     }
     BRepFilletAPI_MakeFillet maker(base);
-    for (const auto& edge : selected) {
-        maker.Add(radius, radius, TopoDS::Edge(edge));
+    for (std::size_t i = 0; i < selected.size(); ++i) {
+        maker.Add(sizes[i].first, sizes[i].second, TopoDS::Edge(selected[i]));
     }
     return finish(input, base, sources, maker);
 }
@@ -551,7 +552,7 @@ Frame build(const Frame& input)
 }
 
 Frame encodeSource(std::uint64_t id, const TopoDS_Shape& base, Json data,
-                   const Shapes& edges = {}, const Shapes& faces = {})
+                   const Shapes& edges = {}, const Sizes& sizes = {}, const Shapes& faces = {})
 {
     require(!base.IsNull());
     BinTools_ShapeSet set;
@@ -575,6 +576,12 @@ Frame encodeSource(std::uint64_t id, const TopoDS_Shape& base, Json data,
     };
     if (!edges.empty()) {
         data["edges"] = select(edges, TopAbs_EDGE);
+        budget.charge(9ULL * sizes.size());
+        auto& pairs = data["sizes"] = Json::array();
+        for (const auto& [first, second] : sizes) {
+            require(std::isfinite(first) && std::isfinite(second));
+            pairs.push_back({first, second});
+        }
     }
     if (!faces.empty()) {
         data["faces"] = select(faces, TopAbs_FACE);
@@ -617,19 +624,19 @@ Frame offsetRequest(std::uint64_t id, const TopoDS_Shape& source, const Offset& 
     return encodeSource(id, source, std::move(data));
 }
 
-Frame request(std::uint64_t id, const TopoDS_Shape& base, const Shapes& edges, double radius)
+Frame request(std::uint64_t id, const TopoDS_Shape& base, const Shapes& edges, const Sizes& radii)
 {
-    require(!edges.empty() && std::isfinite(radius) && radius > 0);
-    return encodeSource(id, base, {{"operation", "fillet"}, {"radiusMm", radius}}, edges);
+    require(!edges.empty() && radii.size() == edges.size());
+    return encodeSource(id, base, {{"operation", "fillet"}}, edges, radii);
 }
 
 Frame chamferRequest(std::uint64_t id, const TopoDS_Shape& base, const Shapes& edges,
-                     const Chamfer& params)
+                     const Sizes& sizes, const Chamfer& params)
 {
-    require(!edges.empty() && params.faces.size() == edges.size());
-    Json data = {{"operation", "chamfer"}, {"distanceMm", params.distance}};
-    data[params.byAngle ? "angleRad" : "secondMm"] = params.second;
-    return encodeSource(id, base, std::move(data), edges, params.faces);
+    require(!edges.empty() && params.faces.size() == edges.size()
+            && sizes.size() == edges.size());
+    return encodeSource(id, base, {{"operation", "chamfer"}, {"byAngle", params.byAngle}}, edges,
+                        sizes, params.faces);
 }
 
 Frame execute(const Frame& input)

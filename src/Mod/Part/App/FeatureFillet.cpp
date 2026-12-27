@@ -40,6 +40,10 @@
 #include "OcctFaultHandler.h"
 #include "TopoShapeOpCode.h"
 
+#ifdef FC_USE_OCCT_WORKER
+# include <Mod/Part/Worker/PartBridge.h>
+#endif
+
 
 using namespace Part;
 
@@ -59,13 +63,13 @@ App::DocumentObjectExecReturn* Fillet::execute()
         TopoShape baseTopoShape
             = Feature::getTopoShape(link, ShapeOption::ResolveLink | ShapeOption::Transform);
         auto baseShape = baseTopoShape.getShape();
-        BRepFilletAPI_MakeFillet mkFillet(baseShape);
         TopTools_IndexedMapOfShape mapOfShape;
         TopExp::MapShapes(baseShape, TopAbs_EDGE, mapOfShape);
         TopTools_IndexedMapOfShape mapOfEdges;
         TopExp::MapShapes(baseShape, TopAbs_EDGE, mapOfEdges);
         std::vector<Part::FilletElement> edges = Edges.getValues();
         std::string fullErrMsg;
+        std::vector<TopoShape> selected;
 
         const auto& vals = EdgeLinks.getSubValues(true);
         const auto& subs = EdgeLinks.getShadowSubs();
@@ -102,9 +106,7 @@ App::DocumentObjectExecReturn* Fillet::execute()
                 return new App::DocumentObjectExecReturn("Invalid edge link");
             }
 
-            double radius1 = info.radius1;
-            double radius2 = info.radius2;
-            mkFillet.Add(radius1, radius2, TopoDS::Edge(edge));
+            selected.emplace_back(edge);
         }
 
         if (!fullErrMsg.empty()) {
@@ -112,6 +114,32 @@ App::DocumentObjectExecReturn* Fillet::execute()
         }
         Edges.setValues(edges);
 
+#ifdef FC_USE_OCCT_WORKER
+        if (OcctWorker::enabled(OcctWorker::Operation::Fillet)) {
+            OcctWorker::Sizes sizes;
+            for (const auto& info : edges) {
+                sizes.emplace_back(info.radius1, info.radius2);
+            }
+            TopoShape res(0);
+            OcctWorker::dressUp(
+                res,
+                baseTopoShape,
+                selected,
+                sizes,
+                nullptr,
+                "Part fillet",
+                Part::OpCodes::Fillet
+            );
+            this->Shape.setValue(res);
+            Base::Console().log("OCCT worker: Part fillet completed\n");
+            return Part::FilletBase::execute();
+        }
+#endif
+
+        BRepFilletAPI_MakeFillet mkFillet(baseShape);
+        for (std::size_t n = 0; n < edges.size(); ++n) {
+            mkFillet.Add(edges[n].radius1, edges[n].radius2, TopoDS::Edge(selected[n].getShape()));
+        }
         TopoDS_Shape shape;
         Part::catchOcctFaults([&] { shape = mkFillet.Shape(); });
         if (shape.IsNull()) {
@@ -121,6 +149,12 @@ App::DocumentObjectExecReturn* Fillet::execute()
         TopoShape res(0);
         this->Shape.setValue(res.makeElementShape(mkFillet, baseTopoShape, Part::OpCodes::Fillet));
         return Part::FilletBase::execute();
+    }
+    catch (const Base::AbortException&) {
+        throw;
+    }
+    catch (const Base::Exception& e) {
+        return new App::DocumentObjectExecReturn(e.what());
     }
     catch (Standard_Failure& e) {
         return new App::DocumentObjectExecReturn(e.GetMessageString());

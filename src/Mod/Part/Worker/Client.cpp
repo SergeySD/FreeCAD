@@ -240,17 +240,18 @@ Result Client::offset(const TopoDS_Shape& source, const Offset& params) const
     return compute(input);
 }
 
-Result Client::chamfer(const TopoDS_Shape& base, const Shapes& edges, const Chamfer& params) const
+Result Client::chamfer(const TopoDS_Shape& base, const Shapes& edges, const Sizes& sizes,
+                       const Chamfer& params) const
 {
     checkCancellation();
-    const auto input = chamferRequest(nextId.fetch_add(1), base, edges, params);
+    const auto input = chamferRequest(nextId.fetch_add(1), base, edges, sizes, params);
     return compute(input);
 }
 
-Result Client::fillet(const TopoDS_Shape& base, const Shapes& edges, double radius) const
+Result Client::fillet(const TopoDS_Shape& base, const Shapes& edges, const Sizes& radii) const
 {
     checkCancellation();
-    auto input = request(nextId.fetch_add(1), base, edges, radius);
+    auto input = request(nextId.fetch_add(1), base, edges, radii);
     return compute(input);
 }
 }  // namespace OcctWorker

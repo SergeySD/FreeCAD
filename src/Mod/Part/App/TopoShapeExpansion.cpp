@@ -4324,16 +4324,28 @@ TopoShape& TopoShape::makeElementFillet(
     if (edges.empty()) {
         FC_THROWM(NullShapeException, "Null input shape");
     }
-    BRepFilletAPI_MakeFillet mkFillet(shape.getShape());
     for (auto& e : edges) {
         if (e.isNull()) {
             FC_THROWM(NullShapeException, "Null input shape");
         }
-        const auto& edge = e.getShape();
-        if (!shape.findShape(edge)) {
+        if (e.shapeType() != TopAbs_EDGE) {
+            FC_THROWM(Base::CADKernelError, "fillet input shape is not an edge");
+        }
+        if (!shape.findShape(e.getShape())) {
             FC_THROWM(Base::CADKernelError, "edge does not belong to the shape");
         }
-        mkFillet.Add(radius1, radius2, TopoDS::Edge(edge));
+    }
+#ifdef FC_USE_OCCT_WORKER
+    if (OcctWorker::enabled(OcctWorker::Operation::Fillet)) {
+        const OcctWorker::Sizes sizes(edges.size(), {radius1, radius2});
+        TopoShape source(shape);
+        OcctWorker::dressUp(*this, source, edges, sizes, nullptr, "Shape fillet", op);
+        return *this;
+    }
+#endif
+    BRepFilletAPI_MakeFillet mkFillet(shape.getShape());
+    for (auto& e : edges) {
+        mkFillet.Add(radius1, radius2, TopoDS::Edge(e.getShape()));
     }
     // Builds inside the guard; makeElementShape then reuses the cached result
     Part::catchOcctFaults([&] { mkFillet.Shape(); });
@@ -4359,11 +4371,14 @@ TopoShape& TopoShape::makeElementChamfer(
     if (edges.empty()) {
         FC_THROWM(NullShapeException, "Null input shape");
     }
-    BRepFilletAPI_MakeChamfer mkChamfer(shape.getShape());
+    std::vector<TopoDS_Shape> faces;
     for (auto& e : edges) {
         const auto& edge = e.getShape();
         if (e.isNull()) {
             FC_THROWM(NullShapeException, "Null input shape");
+        }
+        if (e.shapeType() != TopAbs_EDGE) {
+            FC_THROWM(Base::CADKernelError, "chamfer input shape is not an edge");
         }
         if (!shape.findShape(edge)) {
             FC_THROWM(Base::CADKernelError, "edge does not belong to the shape");
@@ -4371,14 +4386,13 @@ TopoShape& TopoShape::makeElementChamfer(
         if (BRep_Tool::Degenerated(TopoDS::Edge(edge))) {
             FC_THROWM(Base::CADKernelError, "chamfer edge is degenerated");
         }
-        // Add edge to fillet algorithm
         TopoDS_Shape face;
         if (flipDirection == Flip::flip) {
-            const auto faces = shape.findAncestorsShapes(edge, TopAbs_FACE);
-            if (faces.empty()) {
+            const auto adjacent = shape.findAncestorsShapes(edge, TopAbs_FACE);
+            if (adjacent.empty()) {
                 FC_THROWM(Base::CADKernelError, "chamfer edge has no adjacent face");
             }
-            face = faces.back();
+            face = adjacent.back();
         }
         else {
             face = shape.findAncestorShape(edge, TopAbs_FACE);
@@ -4386,17 +4400,33 @@ TopoShape& TopoShape::makeElementChamfer(
         if (face.IsNull()) {
             FC_THROWM(Base::CADKernelError, "chamfer edge has no adjacent face");
         }
-        switch (chamferType) {
-            case ChamferType::equalDistance:  // Equal distance
-                mkChamfer.Add(radius1, radius1, TopoDS::Edge(edge), TopoDS::Face(face));
-                break;
-            case ChamferType::twoDistances:  // Two distances
-                mkChamfer.Add(radius1, radius2, TopoDS::Edge(edge), TopoDS::Face(face));
-                break;
-            case ChamferType::distanceAngle:  // Distance and angle
-                mkChamfer
-                    .AddDA(radius1, Base::toRadians(radius2), TopoDS::Edge(edge), TopoDS::Face(face));
-                break;
+        faces.push_back(face);
+    }
+    const bool byAngle = chamferType == ChamferType::distanceAngle;
+    if (chamferType == ChamferType::equalDistance) {
+        radius2 = radius1;
+    }
+    else if (byAngle) {
+        radius2 = Base::toRadians(radius2);
+    }
+#ifdef FC_USE_OCCT_WORKER
+    if (OcctWorker::enabled(OcctWorker::Operation::Chamfer)) {
+        const OcctWorker::Sizes sizes(edges.size(), {radius1, radius2});
+        const OcctWorker::Chamfer params {std::move(faces), byAngle};
+        TopoShape source(shape);
+        OcctWorker::dressUp(*this, source, edges, sizes, &params, "Shape chamfer", op);
+        return *this;
+    }
+#endif
+    BRepFilletAPI_MakeChamfer mkChamfer(shape.getShape());
+    for (std::size_t i = 0; i < edges.size(); ++i) {
+        const auto& edge = TopoDS::Edge(edges[i].getShape());
+        const auto& face = TopoDS::Face(faces[i]);
+        if (byAngle) {
+            mkChamfer.AddDA(radius1, radius2, edge, face);
+        }
+        else {
+            mkChamfer.Add(radius1, radius2, edge, face);
         }
     }
     // Builds inside the guard; makeElementShape then reuses the cached result
