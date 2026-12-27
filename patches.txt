@@ -21,3 +21,4 @@ patch/occt-fillet-validity
 patch/occt-worker-persistent
 patch/occt-worker-defaults
 patch/occt-compound-cut-history
+patch/occt-worker-part-dressup

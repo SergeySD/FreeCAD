@@ -3,7 +3,7 @@
 This file records why each patch exists and how it was made, so a patch can be
 recreated by hand if a rebase becomes too hard. The patches are applied in the
 order of `patches.txt` on top of `origin/releases/FreeCAD-26-3`. Patches 18 and 22 depend on patch 3, patches 19 and 20 depend on patch 18, and
-patch 21 depends on patch 20. The rebuild script snapshots the parent revisions
+patch 21 depends on patch 20, and patch 23 depends on patch 21. The rebuild script snapshots the parent revisions
 before rebasing and replays only each branch's own commits.
 
 Status: patches 1-5, 7-13 and 15-17 are not merged upstream (2026-12-25). Patches 6 and
@@ -526,6 +526,26 @@ Previously saved incorrect references may still need manual repair.
 Run FreeCADCmd with each of `-t PartDesignTests.TestBoolean` and `-t TestPartApp`
 both with default settings and with `FREECAD_OCCT_WORKER=off`. The regression
 test is `testCompoundCutKeepsFilletOnFirstSolid`.
+
+## 23. patch/occt-worker-part-dressup
+
+Part Fillet and Chamfer, `Shape.makeFillet` and `Shape.makeChamfer` use the helper.
+Each edge has its own pair of sizes. `OcctWorker::dressUp` in
+`src/Mod/Part/Worker/PartBridge.h` holds the exchange, the naming and the errors for
+Part and PartDesign. A failed operation is never retried locally. Keep patch 3:
+Section, extrusion, Sketcher and explicit OFF still run locally.
+
+- A failed script call raises `CADKernelError`, not `Part.OCCError`. Escape raises
+  `FreeCADAbort`, which `except Exception` does not catch.
+- The result of a script call does not share topology (`isPartner`) with the source.
+- The 30-second limit of the helper applies to Part fillets and chamfers.
+- `FeatureFillet.cpp` and `FeatureChamfer.cpp` use CRLF line endings. Keep them.
+
+Run CTest `OcctWorker|OcctFault|SignalHandlers`, `Part_tests_run`, and FreeCADCmd
+with `-t TestPartApp` and `-t TestPartDesignApp`, both with default settings and with
+`FREECAD_OCCT_WORKER=off`. Plan and test records:
+`../_bmad-output/initiative-occt-crash-protection/plan-issue-4-part-fillet-chamfer-worker.md`
+and `stage-6` in the same folder.
 
 ---
 

@@ -24,6 +24,7 @@ patch_parent() {
     patch/occt-worker|patch/occt-compound-cut-history) echo patch/occt-signal-guards ;;
     patch/occt-fillet-validity|patch/occt-worker-persistent) echo patch/occt-worker ;;
     patch/occt-worker-defaults) echo patch/occt-worker-persistent ;;
+    patch/occt-worker-part-dressup) echo patch/occt-worker-defaults ;;
     *) echo "$new" ;;
   esac
 }
