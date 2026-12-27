@@ -37,6 +37,10 @@
 
 #include <Base/ProgramVersion.h>
 
+#ifdef FC_USE_OCCT_WORKER
+# include <Mod/Part/Worker/PartBridge.h>
+#endif
+
 
 FC_LOG_LEVEL_INIT("Part", true, true);
 
@@ -47,6 +51,51 @@ namespace Part
 extern void throwIfInvalidIfCheckModel(const TopoDS_Shape& shape);
 extern bool getRefineModelParameter();
 }  // namespace Part
+
+#ifdef FC_USE_OCCT_WORKER
+namespace
+{
+// Lets buildHistory() read the history of a worker reply.
+class ReplyHistory final: public BRepBuilderAPI_MakeShape
+{
+public:
+    explicit ReplyHistory(const std::vector<OcctWorker::History>& rows)
+        : rows(rows)
+        , mapper(rows)
+    {}
+
+    const TopTools_ListOfShape& Modified(const TopoDS_Shape& source) override
+    {
+        return list(mapper.modified(source));
+    }
+
+    const TopTools_ListOfShape& Generated(const TopoDS_Shape& source) override
+    {
+        return list(mapper.generated(source));
+    }
+
+    bool IsDeleted(const TopoDS_Shape& source) override
+    {
+        return std::ranges::any_of(rows, [&](const auto& row) {
+            return row.deleted && row.source.IsSame(source);
+        });
+    }
+
+private:
+    const TopTools_ListOfShape& list(const OcctWorker::Shapes& shapes)
+    {
+        myGenerated.Clear();
+        for (const auto& shape : shapes) {
+            myGenerated.Append(shape);
+        }
+        return myGenerated;
+    }
+
+    const std::vector<OcctWorker::History>& rows;
+    OcctWorker::HistoryMapper mapper;
+};
+}  // namespace
+#endif
 
 PROPERTY_SOURCE(Part::Fuse, Part::Boolean)
 
@@ -151,16 +200,49 @@ App::DocumentObjectExecReturn* MultiFuse::execute()
             mkFuse.SetArguments(shapeArguments);
             mkFuse.SetTools(shapeTools);
             mkFuse.setAutoFuzzy();
-            mkFuse.Build();
-
-            if (!mkFuse.IsDone()) {
-                throw Base::RuntimeError("MultiFusion failed");
-            }
 
             TopoShape res(0);
-            res = res.makeShapeWithElementMap(mkFuse.Shape(), MapperMaker(mkFuse), shapes, OpCodes::Fuse);
-            for (const auto& it2 : shapes) {
-                history.push_back(buildHistory(mkFuse, TopAbs_FACE, res.getShape(), it2.getShape()));
+#ifdef FC_USE_OCCT_WORKER
+            const bool isolated = OcctWorker::enabled(OcctWorker::Operation::Boolean);
+            if (isolated) {
+                // The compound lookup below needs the original shapes, so rebind only a copy.
+                auto sources = shapes;
+                const auto reply = OcctWorker::boolean(
+                    res,
+                    sources,
+                    OcctWorker::BooleanOp::Fuse,
+                    mkFuse.FuzzyValue(),
+                    /*approximation=*/false,
+                    "Part boolean",
+                    OpCodes::Fuse
+                );
+                ReplyHistory maker(reply.history);
+                for (const auto& source : sources) {
+                    history.push_back(
+                        buildHistory(maker, TopAbs_FACE, res.getShape(), source.getShape())
+                    );
+                }
+            }
+            else
+#endif
+            {
+                mkFuse.Build();
+
+                if (!mkFuse.IsDone()) {
+                    throw Base::RuntimeError("MultiFusion failed");
+                }
+
+                res = res.makeShapeWithElementMap(
+                    mkFuse.Shape(),
+                    MapperMaker(mkFuse),
+                    shapes,
+                    OpCodes::Fuse
+                );
+                for (const auto& it2 : shapes) {
+                    history.push_back(
+                        buildHistory(mkFuse, TopAbs_FACE, res.getShape(), it2.getShape())
+                    );
+                }
             }
             if (res.isNull()) {
                 throw Base::RuntimeError("Resulting shape is null");
@@ -217,6 +299,11 @@ App::DocumentObjectExecReturn* MultiFuse::execute()
             }
             this->Shape.setValue(res);
             this->History.setValues(history);
+#ifdef FC_USE_OCCT_WORKER
+            if (isolated) {
+                Base::Console().log("OCCT worker: Part boolean completed\n");
+            }
+#endif
 
             App::DocumentObject* link = Shapes.getValues()[0];
             copyMaterial(link);

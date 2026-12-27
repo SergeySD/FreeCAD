@@ -8,8 +8,11 @@
 #include <Base/Exception.h>
 #include <Base/Sequencer.h>
 #include <Mod/Part/App/TopoShape.h>
+#include <Mod/Part/App/TopoShapeOpCode.h>
 #include <QDir>
+#include <cstring>
 #include <NCollection_IndexedMap.hxx>
+#include <TopoDS_Iterator.hxx>
 #include <TopTools_ShapeMapHasher.hxx>
 
 namespace OcctWorker
@@ -104,6 +107,66 @@ inline void dressUp(
             throw Base::AbortException("User aborted");
         }
         // Do not repeat an operation that may have killed the child in FreeCAD.
+        throw Base::CADKernelError(error.what());
+    }
+}
+
+inline BooleanOp booleanOp(const char* code)
+{
+    if (std::strcmp(code, Part::OpCodes::Cut) == 0) {
+        return BooleanOp::Cut;
+    }
+    if (std::strcmp(code, Part::OpCodes::Fuse) == 0) {
+        return BooleanOp::Fuse;
+    }
+    if (std::strcmp(code, Part::OpCodes::Common) == 0) {
+        return BooleanOp::Common;
+    }
+    if (std::strcmp(code, Part::OpCodes::Section) == 0) {
+        return BooleanOp::Section;
+    }
+    throw Base::CADKernelError("Unknown boolean operation");
+}
+
+// Like dressUp, for two or more operands. Return the reply for callers that need its history.
+inline Result boolean(
+    Part::TopoShape& result,
+    std::vector<Part::TopoShape>& inputs,
+    BooleanOp operation,
+    double fuzzy,
+    bool approximation,
+    const char* caller,
+    const char* op,
+    Part::ElementMapPolicy policy = Part::ElementMapPolicy::Propagate
+)
+{
+    Shapes operands;
+    operands.reserve(inputs.size());
+    for (const auto& input : inputs) {
+        operands.push_back(input.getShape());
+    }
+    try {
+        const auto client = applicationClient();
+        auto reply = client.booleanOperation(operands, operation, fuzzy, approximation);
+        TopoDS_Iterator it(reply.source);
+        for (auto& input : inputs) {
+            require(it.More() && input.shapeType() == it.Value().ShapeType());
+            input.setShape(it.Value(), /*resetElementMap=*/false);
+            it.Next();
+        }
+        require(!it.More());
+        const HistoryMapper history(reply.history);
+        Part::TopoShape candidate(result.Tag, result.Hasher);
+        candidate.makeShapeWithElementMap(reply.shape, history, inputs, op, policy);
+        Base::Console().log("OCCT worker: {} reply received\n", caller);
+        client.checkCancellation();
+        result = candidate;
+        return reply;
+    }
+    catch (const Error& error) {
+        if (error.code == Failure::Cancelled) {
+            throw Base::AbortException("User aborted");
+        }
         throw Base::CADKernelError(error.what());
     }
 }

@@ -28,7 +28,7 @@ struct Result
     std::vector<History> history;
 };
 
-enum class BooleanOp { Cut, Fuse, Common };
+enum class BooleanOp { Cut, Fuse, Common, Section };
 
 struct Offset
 {
@@ -41,7 +41,9 @@ struct Offset
     bool fill = false;
 };
 
-Frame booleanRequest(std::uint64_t id, const Shapes& operands, BooleanOp op, double fuzzy);
+// Only Section uses the approximation flag.
+Frame booleanRequest(std::uint64_t id, const Shapes& operands, BooleanOp op, double fuzzy,
+                     bool approximation = false);
 Frame offsetRequest(std::uint64_t id, const TopoDS_Shape& source, const Offset& params);
 
 // One pair per selected edge, in millimetres. The second value of a chamfer by angle is in radians.

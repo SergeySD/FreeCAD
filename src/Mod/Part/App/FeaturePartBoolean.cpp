@@ -36,8 +36,13 @@
 #include <Base/ProgramVersion.h>
 
 #include "FeaturePartBoolean.h"
+#include "FeaturePartSection.h"
 #include "TopoShapeOpCode.h"
 #include "modelRefine.h"
+
+#ifdef FC_USE_OCCT_WORKER
+# include <Mod/Part/Worker/PartBridge.h>
+#endif
 
 
 using namespace Part;
@@ -144,6 +149,48 @@ App::DocumentObjectExecReturn* Boolean::execute()
             throw NullShapeException("Tool shape is null");
         }
 
+#ifdef FC_USE_OCCT_WORKER
+        if (OcctWorker::enabled(OcctWorker::Operation::Boolean)) {
+            const auto operation = OcctWorker::booleanOp(opCode());
+            const auto section = freecad_cast<Part::Section*>(this);
+            if (!section) {
+                if (!BRepCheck_Analyzer(BaseShape).IsValid()) {
+                    Base::Console().warning("Base shape is not valid for boolean operation");
+                }
+                if (!BRepCheck_Analyzer(ToolShape).IsValid()) {
+                    Base::Console().warning("Tool shape is not valid for boolean operation");
+                }
+            }
+            // Never built. It only computes the same tolerance as the local operation.
+            BRepAlgoAPI_BooleanOperation tolerance;
+            TopTools_ListOfShape arguments, tools;
+            arguments.Append(BaseShape);
+            tools.Append(ToolShape);
+            tolerance.SetArguments(arguments);
+            tolerance.SetTools(tools);
+            FCBRepAlgoAPIHelper::setAutoFuzzy(&tolerance);
+
+            TopoShape res(0);
+            OcctWorker::boolean(
+                res,
+                shapes,
+                operation,
+                tolerance.FuzzyValue(),
+                section && section->Approximation.getValue(),
+                "Part boolean",
+                opCode()
+            );
+            throwIfInvalidIfCheckModel(res.getShape());
+            if (this->Refine.getValue()) {
+                res = res.makeElementRefine();
+            }
+            this->Shape.setValue(res);
+            Base::Console().log("OCCT worker: Part boolean completed\n");
+            copyMaterial(base);
+            return Part::Feature::execute();
+        }
+#endif
+
         std::unique_ptr<BRepAlgoAPI_BooleanOperation> mkBool(makeOperation(BaseShape, ToolShape));
         if (!mkBool->IsDone()) {
             std::stringstream error;
@@ -171,6 +218,9 @@ App::DocumentObjectExecReturn* Boolean::execute()
         this->Shape.setValue(res);
         copyMaterial(base);
         return Part::Feature::execute();
+    }
+    catch (const Base::AbortException&) {
+        throw;
     }
     catch (const Base::Exception& e) {
         return new App::DocumentObjectExecReturn(e.what());

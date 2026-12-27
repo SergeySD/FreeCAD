@@ -14,6 +14,7 @@
 #include <BRepTools_History.hxx>
 #include <BRep_Builder.hxx>
 #include <BRepAlgoAPI_BooleanOperation.hxx>
+#include <BRepAlgoAPI_Section.hxx>
 #include <BRepOffsetAPI_MakeOffsetShape.hxx>
 #include <BRepAlgo_Image.hxx>
 #include <BRepOffset_MakeOffset.hxx>
@@ -291,24 +292,25 @@ Frame finish(const Frame& input, const TopoDS_Shape& base, const Table& sources,
     }
 }
 
+bool isBoolean(const Json& op)
+{
+    return op == "cut" || op == "fuse" || op == "common" || op == "section";
+}
+
 // Match the compound-cut semantics of FCBRepAlgoAPI_BooleanOperation without
 // linking the worker to FreeCAD or installing in-process signal handlers.
 class BooleanBuilder final: public BRepAlgoAPI_BooleanOperation
 {
-    Handle(BRepTools_History) fused;
     BRepTools_History combined;
     TopTools_IndexedMapOfShape removed;
     bool compoundCut = false;
 
     void collect(const TopTools_ListOfShape& originalTools)
     {
-        // Fuse precedes each cut. Sibling cuts are independent and their
-        // images must be unioned, never composed with one another.
-        BRepTools_History branch;
-        if (!fused.IsNull()) {
-            branch.Merge(fused);
-        }
-        branch.Merge(History());
+        // Sibling cuts are independent. Union their images, never compose them.
+        // Like the local cut, do not trace a compound tool through its fusion:
+        // other names would break the links of saved documents.
+        const auto& branch = *History();
         // Visit only this leaf and the original tools. After a fuse, myTools
         // contains intermediate shapes that have no IDs in the request.
         Table inputs(myArguments.First());
@@ -384,14 +386,6 @@ public:
                 if (!IsDone()) {
                     return;
                 }
-                compoundCut = true;
-                fused = new BRepTools_History;
-                try {
-                    fused->Merge(History());
-                }
-                catch (const Standard_Failure&) {
-                    throw Error(Failure::History, "OCCT history extraction failed");
-                }
                 myTools.Clear();
                 appendTools(myShape);
             }
@@ -451,7 +445,7 @@ Frame construct(const Frame& input, const TopoDS_Shape& base, const Table& sourc
         return finish(input, base, sources, maker,
                       fill ? &maker.MakeOffset().OffsetEdgesFromShapes() : nullptr);
     }
-    if (op == "cut" || op == "fuse" || op == "common") {
+    if (isBoolean(op)) {
         require(base.ShapeType() == TopAbs_COMPOUND && base.NbChildren() >= 2);
         const double fuzzy = data.at("fuzzyMm");
         require(std::isfinite(fuzzy) && fuzzy >= 0);
@@ -461,17 +455,31 @@ Frame construct(const Frame& input, const TopoDS_Shape& base, const Table& sourc
         for (it.Next(); it.More(); it.Next()) {
             tools.Append(it.Value());
         }
+        OSD_Parallel::SetUseOcctThreads(Standard_True);
+        const auto prepare = [&](BRepAlgoAPI_BooleanOperation& maker) {
+            maker.SetRunParallel(Standard_True);
+            // Preserve the input shape table, including locations and p-curves.
+            maker.SetNonDestructive(Standard_True);
+            maker.SetArguments(arguments);
+            maker.SetTools(tools);
+            if (fuzzy > 0) {
+                maker.SetFuzzyValue(fuzzy);
+            }
+        };
+        if (op == "section") {
+            const bool approximation = data.at("approximation");
+            BRepAlgoAPI_Section maker;
+            prepare(maker);
+            maker.Approximation(approximation);
+            maker.Build();
+            if (!maker.IsDone()) {
+                return failure(input.id, Failure::Model);
+            }
+            return finish(input, base, sources, maker);
+        }
         BooleanBuilder maker;
         maker.SetOperation(op == "cut" ? BOPAlgo_CUT : op == "fuse" ? BOPAlgo_FUSE : BOPAlgo_COMMON);
-        OSD_Parallel::SetUseOcctThreads(Standard_True);
-        maker.SetRunParallel(Standard_True);
-        // Preserve the input shape table, including locations and p-curves.
-        maker.SetNonDestructive(Standard_True);
-        maker.SetArguments(arguments);
-        maker.SetTools(tools);
-        if (fuzzy > 0) {
-            maker.SetFuzzyValue(fuzzy);
-        }
+        prepare(maker);
         maker.perform(tools);
         if (!maker.IsDone()) {
             return failure(input.id, Failure::Model);
@@ -539,8 +547,7 @@ Frame build(const Frame& input)
     const auto base = resolve(set, data.at("base"));
     Table sources(base);
     sources.verify(set, data.at("sources"));
-    const auto& op = data.at("operation");
-    if (op == "cut" || op == "common" || op == "fuse") {
+    if (isBoolean(data.at("operation"))) {
         verifyOperands(set, base, data.at("operands"));
     }
     try {
@@ -590,7 +597,8 @@ Frame encodeSource(std::uint64_t id, const TopoDS_Shape& base, Json data,
 }
 }  // namespace
 
-Frame booleanRequest(std::uint64_t id, const Shapes& operands, BooleanOp op, double fuzzy)
+Frame booleanRequest(std::uint64_t id, const Shapes& operands, BooleanOp op, double fuzzy,
+                     bool approximation)
 {
     require(operands.size() >= 2 && std::isfinite(fuzzy) && fuzzy >= 0);
     BRep_Builder builder;
@@ -611,8 +619,15 @@ Frame booleanRequest(std::uint64_t id, const Shapes& operands, BooleanOp op, dou
         RestoreFree guard {shape, shape.Free()};
         builder.Add(group, guard.child);
     }
-    const char* name = op == BooleanOp::Cut ? "cut" : op == BooleanOp::Fuse ? "fuse" : "common";
-    return encodeSource(id, group, {{"operation", name}, {"fuzzyMm", fuzzy}, {"operands", nullptr}});
+    const char* name = op == BooleanOp::Cut ? "cut"
+        : op == BooleanOp::Fuse             ? "fuse"
+        : op == BooleanOp::Common           ? "common"
+                                            : "section";
+    Json data = {{"operation", name}, {"fuzzyMm", fuzzy}, {"operands", nullptr}};
+    if (op == BooleanOp::Section) {
+        data["approximation"] = approximation;
+    }
+    return encodeSource(id, group, std::move(data));
 }
 
 Frame offsetRequest(std::uint64_t id, const TopoDS_Shape& source, const Offset& params)
@@ -677,6 +692,9 @@ try {
             }
             if (op == "fillet") {
                 throw Error(Failure::Model, "Fillet construction failed");
+            }
+            if (isBoolean(op)) {
+                throw Error(Failure::Model, "Boolean operation failed");
             }
             throw Error(Failure::Model, "OCCT construction failed");
         }

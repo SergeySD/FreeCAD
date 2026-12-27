@@ -199,14 +199,16 @@ def describe(shape):
             len(shape.Vertexes), names]
 
 
-def same(actual, expected):
+def same(actual, expected, rel_tol=1e-9):
     """Approximated fillet strips can differ slightly after the transfer to the worker."""
     if isinstance(actual, dict):
-        return actual.keys() == expected.keys() and all(same(actual[k], expected[k]) for k in actual)
+        return actual.keys() == expected.keys() and all(
+            same(actual[k], expected[k], rel_tol) for k in actual)
     if isinstance(actual, list):
-        return len(actual) == len(expected) and all(map(same, actual, expected))
+        return len(actual) == len(expected) and all(
+            same(a, b, rel_tol) for a, b in zip(actual, expected))
     if isinstance(actual, float):
-        return math.isclose(actual, expected, rel_tol=1e-9, abs_tol=1e-6)
+        return math.isclose(actual, expected, rel_tol=rel_tol, abs_tol=1e-6)
     return actual == expected
 
 
@@ -382,18 +384,6 @@ def check_part_crash():
     """Every crash must stay in its own operation. check_crash() installed the helper link."""
     import FreeCAD as App
 
-    helper = Path.cwd().parent / "bin" / "FreeCADOcctWorker"
-
-    @contextlib.contextmanager
-    def crashing():
-        helper.unlink()
-        helper.symlink_to(os.environ["FCOW_FAULT_FIXTURE"])
-        try:
-            yield
-        finally:
-            helper.unlink()
-            helper.symlink_to(os.environ["FCOW_REAL_HELPER"])
-
     other = App.newDocument("Unsaved")
     marker = other.addObject("Part::Box", "Marker")
     marker.Length = 42
@@ -414,7 +404,7 @@ def check_part_crash():
         def script(source=source, kind=kind):
             return getattr(source, "make" + kind)(1, 2, source.Edges[:1])
 
-        with crashing():
+        with crashing_helper():
             doc.recompute()
             assert "OCCT worker exited abnormally" in raised(script)
         assert not feature.isValid()
@@ -429,6 +419,221 @@ def check_part_crash():
         assert script().isValid()
     App.closeDocument(doc.Name)
     App.closeDocument(other.Name)
+
+
+# One entry per Part feature outside the dress-ups: type, properties and the log name of its route.
+# Strings that start with "@" name another object of the same document.
+PART_ROUTES = {
+    "Cut": ("Part::Cut", {"Base": "@Left", "Tool": "@Right"}, "Part boolean"),
+    "CutRefined": ("Part::Cut", {"Base": "@Left", "Tool": "@Right", "Refine": True}, "Part boolean"),
+    "CutCompound": ("Part::Cut", {"Base": "@Pair", "Tool": "@Rod"}, "Part boolean"),
+    "CutByCompound": ("Part::Cut", {"Base": "@Rod", "Tool": "@Pair"}, "Part boolean"),
+    "CutCompounds": ("Part::Cut", {"Base": "@Pair", "Tool": "@Rods"}, "Part boolean"),
+    "Fuse": ("Part::Fuse", {"Base": "@Left", "Tool": "@Right"}, "Part boolean"),
+    "Common": ("Part::Common", {"Base": "@Left", "Tool": "@Rod"}, "Part boolean"),
+    "Section": ("Part::Section", {"Base": "@Left", "Tool": "@Rod"}, "Part boolean"),
+    "SectionApprox": ("Part::Section",
+                      {"Base": "@Left", "Tool": "@Rod", "Approximation": True}, "Part boolean"),
+    "MultiFuse": ("Part::MultiFuse", {"Shapes": ["@Left", "@Right", "@Rod"]}, "Part boolean"),
+    "MultiFuseCompound": ("Part::MultiFuse", {"Shapes": ["@Pair"], "Refine": True}, "Part boolean"),
+    "MultiCommon": ("Part::MultiCommon", {"Shapes": ["@Left", "@Right"]}, "boolean"),
+}
+
+
+def route_sources(doc):
+    import FreeCAD as App
+
+    left = doc.addObject("Part::Box", "Left")
+    right = doc.addObject("Part::Box", "Right")
+    right.Placement = App.Placement(App.Vector(4, 3, 2), App.Rotation(App.Vector(1, 2, 3), 20))
+    rod = doc.addObject("Part::Cylinder", "Rod")
+    rod.Radius, rod.Height = 3, 30
+    rod.Placement = App.Placement(App.Vector(5, 5, -5), App.Rotation(App.Vector(1, 0, 0), 10))
+    pair = doc.addObject("Part::Compound", "Pair")
+    pair.Links = [left, right]
+    bar = doc.addObject("Part::Cylinder", "Bar")
+    bar.Radius, bar.Height = 2, 30
+    bar.Placement = App.Placement(App.Vector(-5, 5, 5), App.Rotation(App.Vector(0, 1, 0), 80))
+    rods = doc.addObject("Part::Compound", "Rods")
+    rods.Links = [rod, bar]
+    doc.recompute()
+
+
+def route_feature(doc, name):
+    def value(item):
+        if isinstance(item, list):
+            return [value(x) for x in item]
+        return doc.getObject(item[1:]) if isinstance(item, str) and item[0] == "@" else item
+
+    kind, properties, _ = PART_ROUTES[name]
+    feature = doc.addObject(kind, name)
+    if hasattr(feature, "Refine"):
+        feature.Refine = False
+    for key, item in properties.items():
+        setattr(feature, key, value(item))
+    return feature
+
+
+def route_move(doc, step):
+    """Change the shared inputs, so that every route must compute a new result."""
+    doc.Left.Length = 10 + step
+    doc.recompute()
+
+
+def check_routes(case, folder):
+    """Compare every route with OFF: geometry, element names and saved links."""
+    import FreeCAD as App
+
+    seed = folder / "routes.FCStd"
+    if case == "off":
+        doc = App.newDocument("Routes")
+        route_sources(doc)
+        for name in PART_ROUTES:
+            route_feature(doc, name)
+        doc.recompute()
+        refs = doc.addObject("App::FeaturePython", "References")
+        for name in PART_ROUTES:
+            feature = doc.getObject(name)
+            assert feature.isValid(), (name, feature.getStatusString())
+            for i, label in enumerate(feature.Shape.ElementMap.values()):
+                refs.addProperty("App::PropertyLinkSubGlobal", f"{name}Link{i}")
+                setattr(refs, f"{name}Link{i}", (feature, [label]))
+        doc.recompute()
+        doc.saveAs(str(seed))
+        App.closeDocument(doc.Name)
+
+    doc = App.openDocument(str(seed))
+
+    def snapshot():
+        found = {}
+        for name in PART_ROUTES:
+            feature = doc.getObject(name)
+            assert feature.isValid(), (name, feature.getStatusString())
+            assert "Touched" not in feature.State, name
+            found[name] = [describe(feature.Shape), [round(x, 6) for x in feature.Placement.Matrix.A]]
+        for prop in doc.References.PropertiesList:
+            if "Link" in prop:
+                feature, (name,) = getattr(doc.References, prop)
+                found[prop] = [name, "" if name.startswith("?")
+                               else feature.Shape.getElementMappedName(name)]
+        return found
+
+    saved = snapshot()
+    for name in PART_ROUTES:
+        doc.getObject(name).touch()
+    doc.recompute()
+    differ(snapshot(), saved)
+    route_move(doc, 1)
+    changed = snapshot()
+    assert not same(changed, saved)
+
+    left, right, rod = doc.Left.Shape, doc.Right.Shape, doc.Rod.Shape
+    scripts = {
+        "section": describe(left.section(rod)),
+        "sectionMany": describe(left.section([right, rod], 1e-5)),
+        "sectionAuto": describe(left.section(rod, -1)),
+    }
+    far = left.copy()
+    far.translate(App.Vector(100, 0, 0))
+    empty = left.section(far)
+    assert not empty.isNull() and not empty.Edges
+    App.closeDocument(doc.Name)
+    baseline = folder / "routes.json"
+    if case == "off":
+        baseline.write_text(json.dumps([changed, scripts]))
+    else:
+        expected = json.loads(baseline.read_text())
+        differ(changed, expected[0])
+        differ(scripts, expected[1])
+
+
+def differ(actual, expected):
+    """Report only the entries that differ, because a whole element map hides them.
+
+    The integrated area of a curved cut varies by about 2e-8 between two local recomputes.
+    """
+    def close(a, b):
+        return same(a, b, rel_tol=1e-7)
+
+    assert actual.keys() == expected.keys()
+    for key, value in actual.items():
+        if close(value, expected[key]):
+            continue
+        *counts, names = value[0] if isinstance(value[0], list) else value
+        *other_counts, other = (expected[key][0] if isinstance(expected[key][0], list)
+                                else expected[key])
+        if not isinstance(names, dict):
+            raise AssertionError((key, value, expected[key]))
+        changed = {name: (names.get(name), other.get(name)) for name in names.keys() | other.keys()
+                   if not close(names.get(name, []), other.get(name, []))}
+        raise AssertionError((key, counts, other_counts, changed))
+
+
+def check_route_cancellation(cancel):
+    import FreeCAD as App
+
+    doc = App.newDocument("RouteCancel")
+    route_sources(doc)
+    for name in PART_ROUTES:
+        feature = route_feature(doc, name)
+        doc.recompute()
+        assert feature.isValid(), (name, feature.getStatusString())
+        for after_reply in (False, True):
+            previous = feature.Shape
+            feature.touch()
+            assert cancel.cancelRecompute(feature, after_reply) == after_reply, name
+            assert feature.getStatusString() == "User abort", (name, feature.getStatusString())
+            assert feature.Shape.isSame(previous), name
+            doc.recompute()
+            assert feature.isValid(), (name, feature.getStatusString())
+        doc.removeObject(name)
+    App.closeDocument(doc.Name)
+
+
+def check_route_missing():
+    import FreeCAD as App
+
+    doc = App.newDocument("RouteMissing")
+    route_sources(doc)
+    for name in PART_ROUTES:
+        feature = route_feature(doc, name)
+        doc.recompute()
+        assert not feature.isValid() and feature.Shape.isNull(), name
+        assert "Cannot start OCCT worker" in feature.getStatusString(), name
+    App.closeDocument(doc.Name)
+
+
+@contextlib.contextmanager
+def crashing_helper():
+    helper = Path.cwd().parent / "bin" / "FreeCADOcctWorker"
+    helper.unlink()
+    helper.symlink_to(os.environ["FCOW_FAULT_FIXTURE"])
+    try:
+        yield
+    finally:
+        helper.unlink()
+        helper.symlink_to(os.environ["FCOW_REAL_HELPER"])
+
+
+def check_route_crash():
+    """check_crash() installed the helper link."""
+    import FreeCAD as App
+
+    doc = App.newDocument("RouteCrash")
+    route_sources(doc)
+    features = [route_feature(doc, name) for name in PART_ROUTES]
+    doc.recompute()
+    previous = [feature.Shape for feature in features]
+    with crashing_helper():
+        route_move(doc, 1)
+    for feature, shape in zip(features, previous):
+        assert not feature.isValid(), feature.Name
+        assert "OCCT worker exited abnormally" in feature.getStatusString(), feature.Name
+        assert feature.Shape.isSame(shape), feature.Name
+    doc.recompute()
+    for feature in features:
+        assert feature.isValid(), (feature.Name, feature.getStatusString())
+    App.closeDocument(doc.Name)
 
 
 def check_rejected_result(kind):
@@ -588,6 +793,7 @@ def exercise(case):
     if case == "crash":
         check_crash()
         check_part_crash()
+        check_route_crash()
         print("WORKER_TEST_OK", case)
         return
 
@@ -641,8 +847,10 @@ def exercise(case):
             App.closeDocument(doc.Name)
     if case == "missing":
         check_part_missing()
+        check_route_missing()
     else:
         check_part(case, Path.cwd().parent)
+        check_routes(case, Path.cwd().parent)
         check_fillet(case, Path.cwd().parent)
         check_chamfer_links(case, Path.cwd().parent)
     if case in ("off", "all"):
@@ -657,6 +865,7 @@ def exercise(case):
             check_rejected_result(kind)
             check_cancellation(kind, cancel)
             check_part_cancellation(kind, cancel)
+        check_route_cancellation(cancel)
         check_recovery_suite()
     print("WORKER_TEST_OK", case)
 
@@ -700,7 +909,7 @@ def run(command, fixture, cancel):
                 helper.chmod(0o700)
             proc = subprocess.run([exe, "--log-file", log, Path(__file__).resolve()],
                                   cwd=home, env=env, text=True, stdout=subprocess.PIPE,
-                                  stderr=subprocess.STDOUT, timeout=35)
+                                  stderr=subprocess.STDOUT, timeout=60)
             if proc.returncode or "WORKER_TEST_OK " + case not in proc.stdout:
                 raise RuntimeError(case + "\n" + proc.stdout[-1800:])
             text = log.read_text(errors="replace")
@@ -716,14 +925,16 @@ def run(command, fixture, cancel):
                     raise RuntimeError("Missing worker crash diagnostic")
                 continue
             if case == "all":
-                for op in ("fillet", "chamfer", "Part fillet", "Part chamfer"):
+                for op in ("fillet", "chamfer", "Part fillet", "Part chamfer",
+                           *{route for *_, route in PART_ROUTES.values()}):
                     replies = text.count(f"OCCT worker: {op} reply received")
                     published = text.count(f"OCCT worker: {op} completed")
                     if replies <= published:
                         raise RuntimeError(f"Rejected {op} replies counted as successful")
                 if "OCCT computation cancelled" in text:
                     raise RuntimeError("Cancellation reported as a modelling error")
-            for op in ("fillet", "chamfer", "boolean", "offset", "Part fillet", "Part chamfer"):
+            for op in ("fillet", "chamfer", "boolean", "offset", "Part fillet", "Part chamfer",
+                       *{route for *_, route in PART_ROUTES.values()}):
                 if ("OCCT worker: " + op + " completed" in text) != (case in ("all", "default")):
                     raise RuntimeError(f"Unexpected routing for {case} {op}")
 

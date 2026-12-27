@@ -79,6 +79,47 @@ TEST_F(FeaturePartFuseTest, testCompound)
     EXPECT_DOUBLE_EQ(bb.MaxY, 3.0);
     EXPECT_DOUBLE_EQ(bb.MaxZ, 3.0);
 }
+// The history must point to result faces in the plane of their source, for direct inputs and for
+// the children of a compound.
+TEST_F(FeaturePartFuseTest, testHistoryFindsSourcePlanes)
+{
+    auto compound = _doc->addObject<Part::Compound>();
+    compound->Links.setValues({_boxes[0], _boxes[1]});
+    compound->execute();
+
+    const auto check = [](const Part::ShapeHistory& history,
+                          const Part::TopoShape& source,
+                          const Part::TopoShape& result) {
+        int targets = 0;
+        for (const auto& [from, images] : history.shapeMap) {
+            const auto face = source.getSubTopoShape(TopAbs_FACE, from + 1);
+            for (int to : images) {
+                EXPECT_TRUE(face.isCoplanar(result.getSubTopoShape(TopAbs_FACE, to + 1)))
+                    << from << " -> " << to;
+                ++targets;
+            }
+        }
+        EXPECT_GE(targets, 5);
+    };
+
+    for (bool refine : {false, true}) {
+        _multiFuse->Refine.setValue(refine);
+        _multiFuse->Shapes.setValues({_boxes[0], _boxes[1]});
+        _multiFuse->execute();
+        auto history = _multiFuse->History.getValues();
+        ASSERT_EQ(history.size(), 2U);
+        for (int i : {0, 1}) {
+            check(history[i], _boxes[i]->Shape.getShape(), _multiFuse->Shape.getShape());
+        }
+
+        _multiFuse->Shapes.setValues({compound});
+        _multiFuse->execute();
+        history = _multiFuse->History.getValues();
+        ASSERT_EQ(history.size(), 1U);
+        check(history[0], compound->Shape.getShape(), _multiFuse->Shape.getShape());
+    }
+}
+
 TEST_F(FeaturePartFuseTest, testRecursiveCompound)
 {
     // Arrange
