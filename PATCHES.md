@@ -3,7 +3,8 @@
 This file records why each patch exists and how it was made, so a patch can be
 recreated by hand if a rebase becomes too hard. The patches are applied in the
 order of `patches.txt` on top of `origin/releases/FreeCAD-26-3`. Patches 18 and 22 depend on patch 3, patches 19 and 20 depend on patch 18, and
-patch 21 depends on patch 20, and patch 23 depends on patch 21. The rebuild script snapshots the parent revisions
+patch 21 depends on patch 20, and patch 23 depends on patch 21. Patch 25 depends on patch 23,
+patch 26 on patch 25, and patch 27 on `patch/dressup-outside-body`. The rebuild script snapshots the parent revisions
 before rebasing and replays only each branch's own commits.
 
 Status: patches 1-5, 7-13 and 15-17 are not merged upstream (2026-12-25). Patches 6 and
@@ -533,7 +534,7 @@ Part Fillet and Chamfer, `Shape.makeFillet` and `Shape.makeChamfer` use the help
 Each edge has its own pair of sizes. `OcctWorker::dressUp` in
 `src/Mod/Part/Worker/PartBridge.h` holds the exchange, the naming and the errors for
 Part and PartDesign. A failed operation is never retried locally. Keep patch 3:
-Section, extrusion, Sketcher and explicit OFF still run locally.
+the operations that patches 25 and 26 do not list, and explicit OFF, still run locally.
 
 - A failed script call raises `CADKernelError`, not `Part.OCCError`. Escape raises
   `FreeCADAbort`, which `except Exception` does not catch.
@@ -546,6 +547,42 @@ with `-t TestPartApp` and `-t TestPartDesignApp`, both with default settings and
 `FREECAD_OCCT_WORKER=off`. Plan and test records:
 `../_bmad-output/initiative-occt-crash-protection/plan-issue-4-part-fillet-chamfer-worker.md`
 and `stage-6` in the same folder.
+
+## 24. patch/nested-progress-cancel
+
+`SequencerLauncher::stop()` ends the sequence only for its owner. Before, a progress
+indicator inside a recompute erased the cancel request of the user. The cancellation
+check of patch 26 for tapered extrusions needs this fix.
+
+## 25. patch/occt-worker-part-boolean
+
+Part Cut, Fuse, Common, Section, MultiFuse and MultiCommon use the helper. Before,
+only `TopoShape::makeElementBoolean` did. `FeaturePartFuse.cpp` keeps its History property.
+The helper does not trace a compound tool through its fusion, because local names do not.
+`FeaturePartBoolean.cpp` and `FeaturePartFuse.cpp` use CRLF line endings. Keep them.
+
+## 26. patch/occt-worker-wire-offset
+
+Two commits. 2D Offset and tapered extrusion (Part and PartDesign) use the helper
+operations `wireOffset` and `loft`. Sketcher Offset uses `wireOffset` for the preview,
+with a limit of 2 seconds, and for the result.
+
+- `FREECAD_OCCT_WORKER=extrusion` limits isolation to tapered extrusion. The mode `offset`
+  now includes 2D Offset and Sketcher Offset.
+- These makers report shapes that are not in the result. `Geometry.cpp` sends placeholders
+  for them (`isLoose`), because the element names count them.
+- The helper compiles `BRepOffsetAPI_MakeOffsetFix.cpp` from Part.
+- FreeCAD adds a random number to duplicate names. The integration test ignores it.
+
+Tests of patches 24 to 26: CTest `OcctWorker|OcctFault`, `Part_tests_run`, `Sketcher_tests_run`,
+FreeCADCmd with `-t TestPartApp`, `-t TestPartDesignApp` and `-t TestSketcherApp`, and FreeCAD with
+`-t SketcherTests.TestOffsetGui`. Inventory, measurements and the audit of patch 3:
+`../_bmad-output/initiative-occt-crash-protection/stage-7/coverage.md`.
+
+## 27. patch/dressup-outside-body-tests
+
+GUI tests only, for the visibility of Pad, LinearPattern and Draft outside a Body.
+Run FreeCAD with `-t TestPartDesignGui.TestDressUpOutsideBody`.
 
 ---
 

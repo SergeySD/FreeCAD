@@ -1,6 +1,7 @@
 # Applied in this order on top of the base. One branch per line.
 patch/gh-26144-macos-sleep
 patch/dressup-outside-body
+patch/dressup-outside-body-tests
 patch/occt-signal-guards
 patch/assembly-link-undo
 patch/qt-6.12
@@ -22,3 +23,6 @@ patch/occt-worker-persistent
 patch/occt-worker-defaults
 patch/occt-compound-cut-history
 patch/occt-worker-part-dressup
+patch/nested-progress-cancel
+patch/occt-worker-part-boolean
+patch/occt-worker-wire-offset
