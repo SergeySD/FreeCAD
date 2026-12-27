@@ -38,6 +38,44 @@ class DocumentTestCases(unittest.TestCase):
     def tearDown(self):
         FreeCAD.closeDocument(self.doc.Name)
 
+    @unittest.skipUnless(FreeCAD.GuiUp and "BUILD_PART" in FreeCAD.__cmake__, "Requires Part GUI")
+    def testTranslatedDisplayMode(self):
+        import FreeCADGui as Gui
+        from PySide import QtCore, QtWidgets
+
+        class Modes(QtCore.QTranslator):
+            def isEmpty(self):
+                return False
+
+            def translate(self, context, text, disambiguation=None, n=-1):
+                if context == "DisplayModes":
+                    return "Test " + text
+                return None
+
+        box = self.doc.addObject("Part::Box", "Box")
+        self.doc.recompute()
+        box.ViewObject.DisplayMode = "Shaded"
+        translator = Modes()
+        app = QtWidgets.QApplication.instance()
+        self.assertTrue(app.installTranslator(translator))
+        try:
+            Gui.Selection.clearSelection()
+            Gui.Selection.addSelection(box)
+            Gui.runCommand("Std_SetAppearance")
+            Gui.updateGui()
+            combo = Gui.getMainWindow().findChild(QtWidgets.QComboBox, "changeMode")
+            self.assertIsNotNone(combo)
+            self.assertEqual(combo.currentText(), "Test Shaded")
+            index = combo.findText("Test Wireframe")
+            self.assertGreaterEqual(index, 0)
+            combo.setCurrentIndex(index)
+            combo.activated[int].emit(index)
+            self.assertEqual(box.ViewObject.DisplayMode, "Wireframe")
+        finally:
+            app.removeTranslator(translator)
+            Gui.Control.closeDialog()
+            Gui.Selection.clearSelection()
+
     def testApplyDiffuseColorCheckShapeAppearance(self):
         """ Test that applying a DiffuseColor with transparency results in a correct ShapeAppearance """
         if "BUILD_PART" in FreeCAD.__cmake__ and FreeCAD.GuiUp:

@@ -21,11 +21,21 @@
 
 import FreeCAD as App
 import Arch
+import Part
 import Draft
 from bimtests import TestArchBase
 
 
 class TestArchFence(TestArchBase.TestArchBase):
+
+    def test_edge_only_path(self):
+        path = self.document.addObject("Part::Feature", "EdgePath")
+        path.Shape = Part.makeLine(App.Vector(), App.Vector(30, 40, 0))
+        self.assertEqual(len(path.Shape.Wires), 0)
+        fence = Arch.makeFence(Draft.make_rectangle(10, 1), Draft.make_rectangle(1, 1), path)
+        wire = fence.Proxy.calculatePathWire(fence)
+        self.assertEqual(wire.ShapeType, "Wire")
+        self.assertAlmostEqual(wire.Length, 50.0)
 
     def test_makeFence(self):
         # Create section, post, and path objects
