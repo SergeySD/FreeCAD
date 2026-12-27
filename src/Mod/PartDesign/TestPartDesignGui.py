@@ -472,6 +472,45 @@ class TestDressUpOutsideBody(unittest.TestCase):
         Gui.Control.activeTaskDialog().reject()
         self.assertEqual(self.visibility(*objects), before)
 
+    def testReopenEditRestoresVisibilityOutsideBody(self):
+        # A double-click during the edit must not replace the saved visibility
+        self.openEdit()
+        self.GuiDoc.setEdit(self.Fillet.Name)
+        self.GuiDoc.resetEdit()
+        self.assertEqual(self.visibility(self.Fillet, self.Box), [True, False])
+
+    def testDraftPlaneAndLineShowBaseOutsideBody(self):
+        self.Param.SetBool("ShowFinal", True)
+        draft = self.Doc.addObject("PartDesign::Draft", "Draft")
+        draft.Base = (self.Box, ["Face1"])
+        self.Doc.recompute()
+        self.Box.ViewObject.Visibility = False
+        for name in ("buttonPlane", "buttonLine"):
+            with self.subTest(name):
+                self.assertTrue(self.GuiDoc.setEdit(draft.Name))
+                Gui.getMainWindow().findChild(QtGui.QToolButton, name).click()
+                self.assertEqual(self.visibility(draft, self.Box), [False, True])
+                self.GuiDoc.resetEdit()
+                self.assertEqual(self.visibility(draft, self.Box), [True, False])
+
+    def testPadAndPatternRestoreVisibilityOutsideBody(self):
+        sketch = self.Doc.addObject("Sketcher::SketchObject", "Sketch")
+        sketch.addGeometry(Part.Circle(App.Vector(0, 0, 0), App.Vector(0, 0, 1), 5))
+        pad = self.Doc.addObject("PartDesign::Pad", "Pad")
+        pad.Profile = sketch
+        pattern = self.Doc.addObject("PartDesign::LinearPattern", "Pattern")
+        pattern.Originals = [self.Box]
+        pattern.Direction = (sketch, ["H_Axis"])
+        pattern.Length = 30
+        pattern.Occurrences = 2
+        self.Doc.recompute()
+        for feature, base in ((pad, sketch), (pattern, self.Box)):
+            with self.subTest(feature.Name):
+                feature.ViewObject.Visibility = True
+                base.ViewObject.Visibility = False
+                self.assertTrue(self.GuiDoc.setEdit(feature.Name))
+                self.GuiDoc.resetEdit()
+                self.assertEqual(self.visibility(feature, base), [True, False])
 
 class TestDressUpInsideBody(unittest.TestCase):
     def setUp(self):
