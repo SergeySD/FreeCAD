@@ -111,6 +111,12 @@ if(TARGET FreeCADOcctWorker)
         target_link_libraries(OcctWorkerCancel PRIVATE FreeCADBase Python3::Python)
         set_target_properties(OcctWorkerCancel PROPERTIES PREFIX "")
         add_dependencies(OcctWorker_tests_run OcctWorkerCancel)
+        if(BUILD_GUI AND BUILD_SKETCHER AND BUILD_TECHDRAW)
+            add_test(NAME OcctWorkerGuiRecovery
+                COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/OcctWorkerGuiRecovery.py"
+                        "$<TARGET_FILE:FreeCADMain>")
+            set_tests_properties(OcctWorkerGuiRecovery PROPERTIES TIMEOUT 120)
+        endif()
         foreach(policy IN ITEMS 0 1)
             set(suffix "")
             if(policy)

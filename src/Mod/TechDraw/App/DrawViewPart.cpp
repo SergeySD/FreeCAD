@@ -377,8 +377,16 @@ TechDraw::GeometryObjectPtr DrawViewPart::buildGeometryObject(const TopoDS_Shape
     //note that &m_hlrWatcher in the third parameter is not strictly required, but using the
     //4 parameter signature instead of the 3 parameter signature prevents clazy warning:
     //https://github.com/KDE/clazy/blob/1.11/docs/checks/README-connect-3arg-lambda.md
-    connectHlrWatcher = QObject::connect(&m_hlrWatcher, &QFutureWatcherBase::finished,
-                                         &m_hlrWatcher, [this] { this->onHlrFinished(); });
+    connectHlrWatcher =
+        QObject::connect(&m_hlrWatcher, &QFutureWatcherBase::finished, &m_hlrWatcher, [this] {
+            if (m_hlrFuture.isCanceled() || !m_hlrFuture.result()) {
+                waitingForHlr(false);
+                QObject::disconnect(connectHlrWatcher);
+                m_tempGeometryObject = nullptr;
+                return;
+            }
+            this->onHlrFinished();
+        });
 
     // We create a lambda closure to hold a copy of go, shape and viewAxis.
     // This is important because those variables might be local to the calling
@@ -433,7 +441,14 @@ void DrawViewPart::onHlrFinished()
             //https://github.com/KDE/clazy/blob/1.11/docs/checks/README-connect-3arg-lambda.md
             connectFaceWatcher =
                 QObject::connect(&m_faceWatcher, &QFutureWatcherBase::finished, &m_faceWatcher,
-                                 [this] { this->onFacesFinished(); });
+                                 [this] {
+                                     if (m_faceFuture.isCanceled() || !m_faceFuture.result()) {
+                                         waitingForFaces(false);
+                                         QObject::disconnect(connectFaceWatcher);
+                                         return;
+                                     }
+                                     this->onFacesFinished();
+                                 });
 
             auto lambda = [this]{this->extractFaces();};
             m_faceFuture = runInBackground(std::move(lambda), getNameInDocument());

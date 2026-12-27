@@ -239,7 +239,14 @@ void DrawViewDetail::detailExec(TopoDS_Shape& shape, DrawViewPart* dvp, DrawView
     //https://github.com/KDE/clazy/blob/1.11/docs/checks/README-connect-3arg-lambda.md
     connectDetailWatcher =
         QObject::connect(&m_detailWatcher, &QFutureWatcherBase::finished, &m_detailWatcher,
-                         [this] { this->onMakeDetailFinished(); });
+                         [this] {
+                             if (m_detailFuture.isCanceled() || !m_detailFuture.result()) {
+                                 waitingForDetail(false);
+                                 QObject::disconnect(connectDetailWatcher);
+                                 return;
+                             }
+                             this->onMakeDetailFinished();
+                         });
 
     // We create a lambda closure to hold a copy of shape.
     // This is important because this variable might be local to the calling
