@@ -3025,9 +3025,17 @@ int Document::recompute(const std::vector<DocumentObject*>& objs,
 
     tracker.checkpoint("Recompute");
 
+    // Observers may remove objects that later observers and the error log
+    // still read. Include linked documents and preserve any outer recompute's
+    // queue. Weak references avoid revisiting documents after callbacks.
+    auto deferred = std::make_shared<DocumentP::DeferredObjects>();
     for (auto obj : topoSortedObjects) {
         if (!obj->isAttachedToDocument()) {
             continue;
+        }
+        auto& queue = obj->getDocument()->d->pendingDestroy;
+        if (queue.expired()) {
+            queue = deferred;
         }
         obj->setStatus(ObjectStatus::PendingRecompute, false);
         obj->setStatus(ObjectStatus::Recompute2, false);
@@ -3038,28 +3046,6 @@ int Document::recompute(const std::vector<DocumentObject*>& objs,
     // first would let re-entrant code see the document as stable before
     // recompute teardown has finished. signalBecameStable() is the first
     // point where observers may treat the document as stable again.
-
-    // Observers of signalRecomputed() and signalBecameStable() may delete
-    // objects of topoSortedObjects, which is still passed to the remaining
-    // observers and read below. Keep such objects alive until then.
-    struct DeferDestroy
-    {
-        DocumentP* d;
-        explicit DeferDestroy(DocumentP* d)
-            : d(d)
-        {
-            ++d->deferDestroy;
-        }
-        ~DeferDestroy()
-        {
-            if (--d->deferDestroy == 0) {
-                auto objects = std::move(d->pendingDestroy);
-                d->pendingDestroy.clear();
-            }
-        }
-    };
-    std::optional<DeferDestroy> deferDestroy;
-    deferDestroy.emplace(d);
 
     signalRecomputed(*this, topoSortedObjects);
     recomputingStatus.reset();
@@ -3079,7 +3065,7 @@ int Document::recompute(const std::vector<DocumentObject*>& objs,
             }
         }
     }
-    deferDestroy.reset();
+    deferred.reset();
 
     for (auto doc : GetApplication().getDocuments()) {
         decltype(doc->d->pendingRemove) objects;
@@ -3659,8 +3645,8 @@ void Document::_removeObject(DocumentObject* pcObject, RemoveObjectOptions optio
     // when it is still needed in Transaction::addObjectNew
     d->objectMap.erase(pos);
 
-    if (tobedestroyed && d->deferDestroy > 0) {
-        d->pendingDestroy.push_back(std::move(tobedestroyed));
+    if (auto queue = d->pendingDestroy.lock(); tobedestroyed && queue) {
+        queue->push_back(std::move(tobedestroyed));
     }
 }
 

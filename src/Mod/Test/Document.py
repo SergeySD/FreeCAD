@@ -1251,16 +1251,33 @@ class DocumentRecomputeCases(unittest.TestCase):
         # recomputed. The object list of the signal is still delivered to the
         # other observers (e.g. the tree view) and read by recompute itself,
         # so the object must stay alive until recompute is finished.
-        doc = self.Doc
-        doc.UndoMode = 0
+        self.checkRemovalDuringRecompute(self.Doc)
+
+    def testRemoveLinkedObjectInRecomputedObserver(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.Doc.saveAs(os.path.join(directory, "Source.FCStd"))
+            target = FreeCAD.newDocument("LinkTarget")
+            try:
+                target.saveAs(os.path.join(directory, "Target.FCStd"))
+                link = target.addObject("App::Link", "Link")
+                link.LinkedObject = self.L1
+                self.checkRemovalDuringRecompute(target)
+            finally:
+                FreeCAD.closeDocument(target.Name)
+
+    def checkRemovalDuringRecompute(self, doc):
+        source = self.Doc
+        source.UndoMode = 0
         victim = self.L1
         doc.recompute()
         victim.touch()
+        if doc != source:
+            doc.Link.touch()
 
         class Remover:
             def slotRecomputedDocument(self, d):
-                if d == doc and doc.getObject("Label_1"):
-                    doc.removeObject("Label_1")
+                if d == doc and source.getObject("Label_1"):
+                    source.removeObject("Label_1")
 
         class Reader:
             result = None
@@ -1283,7 +1300,7 @@ class DocumentRecomputeCases(unittest.TestCase):
             FreeCAD.removeDocumentObserver(reader)
 
         self.assertEqual(reader.result, "App::FeatureTest")
-        self.assertIsNone(doc.getObject("Label_1"))
+        self.assertIsNone(source.getObject("Label_1"))
         with self.assertRaises(ReferenceError):
             victim.TypeId
 
