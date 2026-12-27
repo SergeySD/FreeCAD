@@ -63,6 +63,9 @@ class DraftPivy(test_base.DraftTestCaseDoc):
         """The initial points must not include memory past the given list."""
         from draftguitools import gui_trackers
 
+        import WorkingPlane
+
+        WorkingPlane.get_working_plane(update=False)
         tracker = gui_trackers.rectangleTracker()
         self.addCleanup(tracker.finalize)
         self.assertEqual(tracker.coords.point.getNum(), 5)
@@ -76,6 +79,19 @@ class DraftPivy(test_base.DraftTestCaseDoc):
         points = [p.getValue() for p in tracker.coords.point.getValues()]
         self.assertGreater(len(points), 8)
         self.assertEqual(set(points[4:]), {(0.0, 0.0, 0.0)})
+
+    def test_polygon_tracker_reserves_closing_point_before_redraw(self):
+        from draftguitools import gui_trackers
+
+        tracker = gui_trackers.polygonTracker(sides=50)
+        self.addCleanup(tracker.finalize)
+        self.assertGreaterEqual(tracker.coords.point.getNum(), 51)
+        for sides in (3, 49, 50, 99):
+            with self.subTest(sides=sides):
+                tracker.setNumVertices(sides)
+                self.assertEqual(tracker.line.numVertices[0], sides + 1)
+                self.assertGreaterEqual(tracker.coords.point.getNum(), sides + 1)
+                self.assertEqual(tracker.coords.point[sides].getValue(), (0.0, 0.0, 0.0))
 
 
 ## @}
