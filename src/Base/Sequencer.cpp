@@ -292,5 +292,8 @@ bool SequencerLauncher::wasCanceled() const
 void SequencerLauncher::stop()
 {
     std::lock_guard<std::recursive_mutex> locker(SequencerP::mutex);
-    SequencerBase::Instance().stop();
+    // A nested launcher must not end the outer sequence, because that erases a cancel request.
+    if (SequencerP::_topLauncher == this) {
+        SequencerBase::Instance().stop();
+    }
 }
