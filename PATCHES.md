@@ -590,6 +590,21 @@ CMake refuses OCCT older than 8.0. The OCCT 7 code of patch 3 is removed. Do not
 patch upstream: upstream still supports OCCT 7, and patch 3 keeps that support for its branch.
 The OCCT 7 checks in upstream files stay. Their removal would cause rebase conflicts.
 
+## 29. patch/occt-worker-sweeps
+
+Loft, Sweep, PartDesign Pipe, Helix, modelled Hole threads, Thickness and general fuse (Slice,
+BOPTools) use the helper. In the stack it comes before `patch/occt-8-only`.
+
+- New policy modes: `loft`, `pipe`, `thickness`. General fuse belongs to `boolean`.
+- `OcctWorker::share()` connects the copies of two replies. Without it a PartDesign Loft and a
+  Recto-verso Thickness get other element names.
+- FeaturePipe.cpp has the pipe settings twice: `setupAlgorithm()` and `isolatedParameters()`. If
+  upstream changes the first, change the second too.
+- The limit of 30 seconds for each request now also applies to sweeps and threads.
+
+Tests: the same as for patches 24 to 26. Inventory and measurements:
+`../_bmad-output/initiative-occt-crash-protection/stage-8/coverage.md`.
+
 ---
 
 ## Sanitizer build
