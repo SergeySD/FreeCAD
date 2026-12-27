@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
 """Run each policy in a fresh FreeCADCmd, with all operations per process."""
-from collections import Counter
 import contextlib
 import json
 import math
@@ -960,6 +959,16 @@ def check_route_missing():
 
     doc = App.newDocument("RouteMissing")
     route_sources(doc)
+    # A plain hole reaches the Boolean without building an isolated thread first.
+    hole = doc.addObject("PartDesign::Hole", "PlainHole")
+    hole.BaseFeature = doc.Block
+    hole.Profile = (doc.Spot, [""])
+    hole.Diameter = 2
+    hole.Depth = 4
+    doc.recompute()
+    assert not hole.isValid()
+    assert "Cannot start OCCT worker" in hole.getStatusString(), hole.getStatusString()
+    doc.removeObject(hole.Name)
     for name in PART_ROUTES:
         feature = route_feature(doc, name)
         doc.recompute()
@@ -1157,6 +1166,22 @@ def exercise(case):
     os.environ["FREECAD_OCCT_WORKER"] = "all" if case == "off" else "off"
     assert Part._occtWorkerFillet == Part._occtWorkerChamfer == (case != "off")
 
+    if case == "default":
+        # One isolated operation per call. Verify the boundary before later
+        # model failures or memory-based retirement can affect the count.
+        launches = Path("launches")
+        for batch, expected in ((500, 1), (500, 1), (1, 2)):
+            doc = App.newDocument("Reuse")
+            try:
+                cube = Part.makeBox(10, 10, 10)
+                for _ in range(batch):
+                    result = cube.makeFillet(1, [cube.Edges[0]])
+                    assert result.isValid()
+            finally:
+                App.closeDocument(doc.Name)
+            pids = launches.read_text().splitlines()
+            assert len(pids) == expected, pids
+
     if case == "crash":
         check_crash()
         check_part_crash()
@@ -1287,14 +1312,6 @@ def run(command, fixture, cancel):
                 helper.unlink()
             if case == "off":
                 assert not launches.exists()
-            if case == "default":
-                # All operations and all saved documents share one worker, up to 1000 requests.
-                # Some operations log only the reply, others only the end.
-                done, replies = (Counter(re.findall(rf"OCCT worker: ([\w ]+) {end}", text))
-                                 for end in ("completed", "reply received"))
-                requests = (done | replies).total()
-                started = len(launches.read_text().splitlines())
-                assert requests > 64 and started == math.ceil(requests / 1000), (requests, started)
             if case == "crash":
                 if "OCCT worker exited abnormally" not in text:
                     raise RuntimeError("Missing worker crash diagnostic")

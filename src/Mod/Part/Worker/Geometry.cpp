@@ -45,6 +45,8 @@ namespace OcctWorker
 {
 namespace
 {
+constexpr int maxIsoCount = 1000;
+
 int index(const Json& value, int maximum, int minimum = 1)
 {
     require(value.is_number_integer() && value >= minimum && value <= maximum);
@@ -705,7 +707,7 @@ Frame constructPlain(const Frame& input)
                                               data.at("focus").get<double>());
             const auto lines = Part::Occt::hiddenLines(
                 shapes[0], projector,
-                {index(data.at("isoCount"), 1000, 0), data.at("polygon").get<bool>(),
+                {index(data.at("isoCount"), maxIsoCount, 0), data.at("polygon").get<bool>(),
                  data.at("curves").get<bool>()});
             results.assign(lines.visible.begin(), lines.visible.end());
             results.insert(results.end(), lines.hidden.begin(), lines.hidden.end());
@@ -1330,6 +1332,9 @@ Frame hiddenLinesRequest(std::uint64_t id, const TopoDS_Shape& shape,
                          const HLRAlgo_Projector& projector, const Part::HiddenLineOptions& options)
 {
     require(!shape.IsNull());
+    if (options.isoCount > maxIsoCount) {
+        throw Error(Failure::Limit, "Projection exceeds the worker iso line limit");
+    }
     // Transformation() has no translation.
     const auto& source = projector.FullTransformation();
     Json transform = Json::array();
@@ -1473,6 +1478,9 @@ try {
         deserialize(reply.geometry, set);
         auto shapes = plainShapes(set, data.at("shapes"));
         require(shapes.size() == (op == "hiddenLines" ? 10 : 1));
+        if (op == "revolutionUntil") {
+            require(!shapes.front().IsNull());
+        }
         return {{}, {}, {}, {std::move(shapes)}, std::move(message)};
     }
     const bool looseSource = isLoose(input.metadata.at("operation"));
@@ -1535,8 +1543,11 @@ try {
             std::move(images)
         });
     }
+    const auto& op = input.metadata.at("operation");
+    if (op == "generalFuse" || op == "prismUntil") {
+        require(data.contains("extra"));
+    }
     if (data.contains("extra")) {
-        const auto& op = input.metadata.at("operation");
         const auto& lists = data.at("extra");
         require(lists.is_array());
         require(op == "generalFuse"

@@ -550,6 +550,10 @@ TEST_F(Worker, draftDefeaturingAndPrism)
     EXPECT_NEAR(std::abs(volume(prism.shape)), 30, 1e-6);
     ASSERT_EQ(prism.extra.size(), 1);
     EXPECT_EQ(prism.extra.front().size(), 1);
+    const auto input = prismUntilRequest(37, {profile}, profile, profile, {}, roof, gp::DZ(), 2);
+    auto bad = client.exchange(input);
+    ASSERT_EQ(bad.metadata.erase("extra"), 1u);
+    expectFailure(Failure::Invalid, [&] { decode(bad, input); });
 }
 
 TEST_F(Worker, plainOperations)
@@ -591,6 +595,14 @@ TEST_F(Worker, plainOperations)
 
     const auto input = splitFlatRequest(40, cross, 1e-7, true);
     auto bad = client.exchange(input);
+    expectFailure(Failure::Limit, [&] { client.hiddenLines(box, projector, {.isoCount = 1001}); });
+
+    // The plain operations share an envelope. Only hidden lines can have null groups.
+    auto revolution = input;
+    revolution.metadata["operation"] = "revolutionUntil";
+    auto empty = bad;
+    empty.metadata["shapes"] = Json::array({nullptr});
+    expectFailure(Failure::Invalid, [&] { decode(empty, revolution); });
     bad.metadata["shapes"].push_back(nullptr);
     expectFailure(Failure::Invalid, [&] { decode(bad, input); });
 }
@@ -610,6 +622,9 @@ TEST_F(Worker, thicknessAndGeneralFuse)
     const auto input = generalFuseRequest(36, {box, ball}, 0);
     auto bad = client.exchange(input);
     ASSERT_EQ(bad.metadata.at("status"), "OK");
+    auto missing = bad;
+    ASSERT_EQ(missing.metadata.erase("extra"), 1u);
+    expectFailure(Failure::Invalid, [&] { decode(missing, input); });
     bad.metadata["extra"].erase(0);
     expectFailure(Failure::Invalid, [&] { decode(bad, input); });
 }
@@ -739,6 +754,26 @@ TEST_F(Worker, persistentReusesThenRetires)
     EXPECT_EQ(session.pid(), 0);
     EXPECT_TRUE(OcctWorker::Test::waitForExit(next));
     EXPECT_TRUE(BRepCheck_Analyzer(worker.fillet(box, edges(box, {1}), {{1, 1}}).shape).IsValid());
+}
+
+TEST_F(Worker, persistentSessionRespectsWatchdogClass)
+{
+    Session session;
+    auto worker = client;
+    worker.session = &session;
+    auto run = [&] {
+        worker.fillet(box, edges(box, {1}), {{1, 1}});
+        return session.pid();
+    };
+    const auto foreground = run();
+    ASSERT_GT(foreground, 0);
+    worker.timeoutMs = 600000;
+    const auto background = run();
+    ASSERT_GT(background, 0);
+    EXPECT_NE(background, foreground);
+    EXPECT_EQ(run(), background);
+    worker.timeoutMs = 30000;
+    EXPECT_NE(run(), background);
 }
 
 TEST_F(Worker, persistentFailureDiscardsWarmProcess)

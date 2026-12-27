@@ -88,14 +88,21 @@ void FCBRepAlgoAPI_Section::Approximation(const Standard_Boolean value)
 
 void FCBRepAlgoAPI_Section::Build(const Message_ProgressRange& range)
 {
+    NotDone();
+    myShape.Nullify();
+    Clear();
+    if (range.UserBreak()) {
+        throw Standard_ConstructionError("User aborted");
+    }
     TopoDS_Shape result;
     if (!Part::isolatedBoolean(
             myArguments, myTools, BOPAlgo_SECTION, FuzzyValue(), approximation, result)) {
         BRepAlgoAPI_Section::Build(range);
         return;
     }
-    Clear();
-    myHistory.Nullify();
+    if (range.UserBreak()) {
+        throw Standard_ConstructionError("User aborted");
+    }
     if (result.IsNull()) {
         AddError(new BOPAlgo_AlertBuilderFailed);
         return;

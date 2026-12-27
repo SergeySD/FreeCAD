@@ -6,6 +6,13 @@
 #include "Mod/Part/App/FeaturePartImportBrep.h"
 #include <src/App/InitApplication.h>
 #include <BRepBuilderAPI_Copy.hxx>
+#include <BRepPrimAPI_MakeBox.hxx>
+#include <Message_ProgressIndicator.hxx>
+#include <Mod/Part/App/OcctAlgo.h>
+#include <Mod/Part/App/FCBRepAlgoAPI_Cut.h>
+#include <Mod/Part/App/FCBRepAlgoAPI_Section.h>
+#include <Standard_ConstructionError.hxx>
+#include <TopExp_Explorer.hxx>
 #include <BOPAlgo_ArgumentAnalyzer.hxx>
 #include "PartTestHelpers.h"
 
@@ -44,6 +51,55 @@ protected:
     Part::ImportBrep* _cylinder1 = nullptr;  // NOLINT Can't be private in a test framework
     Part::ImportBrep* _helix1 = nullptr;     // NOLINT Can't be private in a test framework
 };
+
+TEST_F(FuzzyBooleanTest, cancelledRebuildInvalidatesPreviousResult)
+{
+    class Cancelled final: public Message_ProgressIndicator
+    {
+        bool UserBreak() override { return true; }
+        void Show(const Message_ProgressScope&, bool) override {}
+    };
+    Handle(Message_ProgressIndicator) progress = new Cancelled;
+    const auto base = BRepPrimAPI_MakeBox(10, 10, 10).Shape();
+    const auto tool = BRepPrimAPI_MakeBox(gp_Pnt(5, 5, 5), 10, 10, 10).Shape();
+    auto check = [&](auto& builder) {
+        ASSERT_TRUE(builder.IsDone());
+        ASSERT_FALSE(builder.Shape().IsNull());
+        EXPECT_THROW(builder.Build(progress->Start()), Standard_ConstructionError);
+        EXPECT_FALSE(builder.IsDone());
+        EXPECT_TRUE(builder.Shape().IsNull());
+        builder.Build();
+        EXPECT_TRUE(builder.IsDone());
+    };
+    FCBRepAlgoAPI_Cut cut(base, tool);
+    check(cut);
+    FCBRepAlgoAPI_Section section(base, tool);
+    check(section);
+}
+
+TEST_F(FuzzyBooleanTest, failedCutDoesNotExposePreviousSolid)
+{
+    const auto base = BRepPrimAPI_MakeBox(10, 10, 10).Shape();
+    const auto tool = BRepPrimAPI_MakeBox(gp_Pnt(5, 5, 5), 10, 10, 10).Shape();
+    FCBRepAlgoAPI_Cut cut(base, tool);
+    ASSERT_TRUE(cut.IsDone());
+    // A lower-dimensional tool cannot be subtracted from a solid.
+    TopTools_ListOfShape tools;
+    tools.Append(TopExp_Explorer(tool, TopAbs_EDGE).Current());
+    cut.SetTools(tools);
+    cut.Build();
+    EXPECT_TRUE(cut.HasErrors());
+    EXPECT_FALSE(cut.IsDone());
+    EXPECT_TRUE(cut.Shape().IsNull());
+}
+
+TEST_F(FuzzyBooleanTest, projectionAboveWorkerLimitFallsBackLocally)
+{
+    const auto box = BRepPrimAPI_MakeBox(10, 10, 10).Shape();
+    const HLRAlgo_Projector projector(gp_Ax2(gp::Origin(), gp_Dir(1, 2, 3)));
+    const auto lines = Part::hiddenLines(box, projector, {.isoCount = 1001});
+    EXPECT_FALSE(lines.visible[Part::HiddenLines::Sharp].IsNull());
+}
 
 TEST_F(FuzzyBooleanTest, testLoadedCorrectly)
 {
