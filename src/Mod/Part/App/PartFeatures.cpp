@@ -352,6 +352,9 @@ App::DocumentObjectExecReturn* Sweep::execute()
 
         return new App::DocumentObjectExecReturn(e.GetMessageString());
     }
+    catch (const Base::Exception&) {
+        throw;  // The recompute reports it, or handles the abort
+    }
     catch (...) {
         return new App::DocumentObjectExecReturn("A fatal error occurred when making the sweep");
     }

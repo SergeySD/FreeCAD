@@ -34,6 +34,9 @@
 
 #include <Base/Exception.h>
 #include "FeatureThickness.h"
+#ifdef FC_USE_OCCT_WORKER
+# include <Mod/Part/Worker/PartBridge.h>
+#endif
 
 FC_LOG_LEVEL_INIT("PartDesign", true, true)
 
@@ -76,6 +79,7 @@ Part::TopoShape makeRectoVersoThickness(
     orientedSolid.fixSolidOrientation();
 
     constexpr auto skinMode = static_cast<short>(BRepOffset_Skin);
+    Part::TopoShape rectoSource, versoSource;
     Part::TopoShape recto = orientedSolid.makeElementThickSolid(
         closingFaces,
         distance,
@@ -84,7 +88,8 @@ Part::TopoShape makeRectoVersoThickness(
         false,
         skinMode,
         join,
-        "RectoVersoRecto"
+        "RectoVersoRecto",
+        &rectoSource
     );
     Part::TopoShape verso = orientedSolid.makeElementThickSolid(
         closingFaces,
@@ -94,8 +99,14 @@ Part::TopoShape makeRectoVersoThickness(
         false,
         skinMode,
         join,
-        "RectoVersoVerso"
+        "RectoVersoVerso",
+        &versoSource
     );
+#ifdef FC_USE_OCCT_WORKER
+    if (!rectoSource.isNull() && !versoSource.isNull()) {
+        OcctWorker::share(recto, rectoSource.getShape(), versoSource.getShape());
+    }
+#endif
     ensureValidWall(recto, "Recto-verso positive-side wall is invalid");
     ensureValidWall(verso, "Recto-verso negative-side wall is invalid");
 

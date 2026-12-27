@@ -976,6 +976,9 @@ public:
      * @param op: optional string to be encoded into topo naming for indicating
      *            the operation
      *
+     * @param copy: optional output. An isolated operation returns its own version of the source,
+     *              which shares elements with the result. Otherwise not changed.
+     *
      * @return The original content of this TopoShape is discarded and replaced
      *         with the new shape. The function returns the TopoShape itself as
      *         a self reference so that multiple operations can be carried out
@@ -990,7 +993,8 @@ public:
         bool selfInter = false,
         short offsetMode = 0,
         JoinType join = JoinType::arc,
-        const char* op = nullptr
+        const char* op = nullptr,
+        TopoShape* copy = nullptr
     );
 
     /** Make a hollowed solid by removing some faces from a given solid
@@ -1008,6 +1012,9 @@ public:
      * @param op: optional string to be encoded into topo naming for indicating
      *            the operation
      *
+     * @param copy: optional output. An isolated operation returns its own version of this shape,
+     *              which shares elements with the result. Otherwise not changed.
+     *
      * @return Return the generated new shape. The TopoShape itself is not modified.
      */
     TopoShape makeElementThickSolid(
@@ -1018,7 +1025,8 @@ public:
         bool selfInter = false,
         short offsetMode = 0,
         JoinType join = JoinType::arc,
-        const char* op = nullptr
+        const char* op = nullptr,
+        TopoShape* copy = nullptr
     ) const
     {
         return TopoShape(0, Hasher).makeElementThickSolid(
@@ -1030,7 +1038,8 @@ public:
             selfInter,
             offsetMode,
             join,
-            op
+            op,
+            copy
         );
     }
     /** Make a 3D offset of a given shape
@@ -1834,6 +1843,9 @@ public:
      * @param op: optional string to be encoded into topo naming for indicating
      *            the operation
      *
+     * @param copies: optional output. An isolated operation returns its own version of the sources,
+     *              which shares elements with the result. Otherwise not changed.
+     *
      * @return The original content of this TopoShape is discarded and replaced
      *         with the new shape. The function returns the TopoShape itself as
      *         a self reference so that multiple operations can be carried out
@@ -1845,7 +1857,8 @@ public:
         IsRuled isRuled,
         IsClosed isClosed = IsClosed::notClosed,
         Standard_Integer maxDegree = 5,
-        const char* op = nullptr
+        const char* op = nullptr,
+        std::vector<TopoShape>* copies = nullptr
     );
 
     /** Make a ruled surface

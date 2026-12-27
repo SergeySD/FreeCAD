@@ -55,6 +55,9 @@
 #include "FeatureHelix.h"
 #include "App/Document.h"
 #include "Mod/Part/App/TopoShapeOpCode.h"
+#ifdef FC_USE_OCCT_WORKER
+# include <Mod/Part/Worker/PartBridge.h>
+#endif
 
 using namespace PartDesign;
 
@@ -382,9 +385,18 @@ App::DocumentObjectExecReturn* Helix::execute()
         // pieces increasing a tiny bit of extra tolerance to the path fixes this. This will in any
         // case be less than the tolerance lower limit below, but sufficient to avoid the bug
 
-        BRepOffsetAPI_MakePipe
-            mkPS(TopoDS::Wire(path), face, GeomFill_Trihedron::GeomFill_IsFrenet, Standard_False);
-        result = mkPS.Shape();
+#ifdef FC_USE_OCCT_WORKER
+        if (OcctWorker::enabled(OcctWorker::Operation::Pipe)) {
+            result = OcctWorker::pipe(path, face, "helix");
+            Base::Console().log("OCCT worker: helix completed\n");
+        }
+        else
+#endif
+        {
+            BRepOffsetAPI_MakePipe
+                mkPS(TopoDS::Wire(path), face, GeomFill_Trihedron::GeomFill_IsFrenet, Standard_False);
+            result = mkPS.Shape();
+        }
 
         BRepClass3d_SolidClassifier SC(result);
         SC.PerformInfinitePoint(Precision::Confusion());
@@ -469,6 +481,9 @@ App::DocumentObjectExecReturn* Helix::execute()
         else {
             return new App::DocumentObjectExecReturn(e.GetMessageString());
         }
+    }
+    catch (const Base::AbortException&) {
+        throw;
     }
     catch (Base::Exception& e) {
         return new App::DocumentObjectExecReturn(e.what());

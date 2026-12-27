@@ -43,7 +43,12 @@ struct Client
     Result booleanOperation(const Shapes& operands, BooleanOp op, double fuzzy,
                             bool approximation = false) const;
     Result wireOffset(const TopoDS_Shape& source, const Shapes& wires, const WireOffset& params) const;
-    Result loft(const Shapes& wires, bool solid) const;
+    Result loft(const Shapes& named, const Shapes& profiles, const Loft& params) const;
+    Result pipeShell(const Shapes& named, const TopoDS_Shape& spine, const Shapes& profiles,
+                     const PipeShell& params) const;
+    Result pipe(const TopoDS_Shape& spine, const TopoDS_Shape& profile) const;
+    Result thickness(const TopoDS_Shape& source, const Shapes& faces, const Offset& params) const;
+    Result generalFuse(const Shapes& operands, double fuzzy) const;
     Result offset(const TopoDS_Shape& source, const Offset& params) const;
     Result chamfer(const TopoDS_Shape& base, const Shapes& edges, const Sizes& sizes,
                    const Chamfer& params) const;

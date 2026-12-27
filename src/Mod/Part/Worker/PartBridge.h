@@ -11,13 +11,23 @@
 #include <Mod/Part/App/TopoShapeOpCode.h>
 #include <QDir>
 #include <cstring>
+#include <BRep_Builder.hxx>
+#include <BRep_Tool.hxx>
+#include <BRepTools_ReShape.hxx>
+#include <Geom2d_Curve.hxx>
+#include <Geom_Surface.hxx>
 #include <NCollection_IndexedMap.hxx>
+#include <TopExp.hxx>
+#include <TopExp_Explorer.hxx>
+#include <TopoDS.hxx>
+#include <TopoDS_Edge.hxx>
+#include <TopoDS_Face.hxx>
 #include <TopoDS_Iterator.hxx>
 #include <TopTools_ShapeMapHasher.hxx>
 
 namespace OcctWorker
 {
-enum class Operation { Fillet, Chamfer, Boolean, Offset, Extrusion };
+enum class Operation { Fillet, Chamfer, Boolean, Offset, Extrusion, Loft, Pipe, Thickness };
 
 // One policy for both Part and PartDesign, fixed when Part is loaded.
 PartExport bool enabled(Operation operation);
@@ -240,18 +250,180 @@ inline TopoDS_Shape wireOffset(
     }
 }
 
+// Without profiles the loft goes through the sections.
 inline void loft(
     Part::TopoShape& result,
     std::vector<Part::TopoShape>& sections,
-    bool solid,
+    const Shapes& profiles,
+    const Loft& params,
     const char* caller,
     const char* op = nullptr
 )
 {
     try {
         const auto client = applicationClient();
-        const auto reply = client.loft(plainShapes(sections), solid);
+        const auto shapes = plainShapes(sections);
+        const auto reply = profiles.empty() ? client.loft({}, shapes, params)
+                                            : client.loft(shapes, profiles, params);
         publish(result, sections, client, reply, caller, op);
+    }
+    catch (const Error& error) {
+        raise(error);
+    }
+}
+
+// The same without element names.
+inline Result pipeShell(
+    const TopoDS_Shape& spine,
+    const Shapes& profiles,
+    const PipeShell& params,
+    const char* caller
+)
+{
+    try {
+        const auto client = applicationClient();
+        auto reply = client.pipeShell({}, spine, profiles, params);
+        Base::Console().log("OCCT worker: {} reply received\n", caller);
+        client.checkCancellation();
+        return reply;
+    }
+    catch (const Error& error) {
+        raise(error);
+    }
+}
+
+// Return the reply for callers that need the end sections.
+inline Result pipeShell(
+    Part::TopoShape& result,
+    std::vector<Part::TopoShape>& inputs,
+    const TopoDS_Shape& spine,
+    const Shapes& profiles,
+    const PipeShell& params,
+    const char* caller,
+    const char* op
+)
+{
+    try {
+        const auto client = applicationClient();
+        auto reply = client.pipeShell(plainShapes(inputs), spine, profiles, params);
+        publish(result, inputs, client, reply, caller, op);
+        return reply;
+    }
+    catch (const Error& error) {
+        raise(error);
+    }
+}
+
+inline TopoDS_Shape pipe(const TopoDS_Shape& spine, const TopoDS_Shape& profile, const char* caller)
+{
+    try {
+        const auto client = applicationClient();
+        const auto reply = client.pipe(spine, profile);
+        Base::Console().log("OCCT worker: {} reply received\n", caller);
+        client.checkCancellation();
+        return reply.shape;
+    }
+    catch (const Error& error) {
+        raise(error);
+    }
+}
+
+// Replace the elements that target shares with original by those of its copy. Each reply has its own
+// copy, but a later fuse or sewing gives other names if two shapes do not share their elements.
+inline void share(Part::TopoShape& target, const TopoDS_Shape& original, const TopoDS_Shape& copy)
+{
+    NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> used, from, to;
+    TopExp::MapShapes(target.getShape(), used);
+    for (auto type : {TopAbs_VERTEX, TopAbs_EDGE, TopAbs_FACE}) {
+        TopExp::MapShapes(original, type, from);
+        TopExp::MapShapes(copy, type, to);
+    }
+    require(from.Extent() == to.Extent());
+
+    // The copied edges have no curves on the other faces of target.
+    BRep_Builder builder;
+    for (TopExp_Explorer face(target.getShape(), TopAbs_FACE); face.More(); face.Next()) {
+        if (from.Contains(face.Current())) {
+            continue;
+        }
+        TopLoc_Location location;
+        const auto& current = TopoDS::Face(face.Current());
+        const auto surface = BRep_Tool::Surface(current, location);
+        for (TopExp_Explorer it(current.Oriented(TopAbs_FORWARD), TopAbs_EDGE); it.More(); it.Next()) {
+            const int index = from.FindIndex(it.Current());
+            if (index == 0) {
+                continue;
+            }
+            const auto edge = TopoDS::Edge(it.Current().Oriented(TopAbs_FORWARD));
+            const auto other = TopoDS::Edge(to(index).Oriented(TopAbs_FORWARD));
+            double first, last;
+            bool stored = false;
+            const auto curve
+                = BRep_Tool::CurveOnSurface(edge, surface, location, first, last, &stored);
+            if (curve.IsNull() || !stored) {
+                continue;
+            }
+            const double tolerance = BRep_Tool::Tolerance(edge);
+            if (BRep_Tool::IsClosed(edge, surface, location)) {
+                const auto second = BRep_Tool::CurveOnSurface(
+                    TopoDS::Edge(edge.Reversed()), surface, location, first, last);
+                builder.UpdateEdge(other, curve, second, surface, location, tolerance);
+            }
+            else {
+                builder.UpdateEdge(other, curve, surface, location, tolerance);
+            }
+            builder.Range(other, surface, location, first, last);
+        }
+    }
+
+    BRepTools_ReShape shaper;
+    for (int i = 1; i <= from.Extent(); ++i) {
+        if (used.Contains(from(i))) {
+            shaper.Replace(from(i).Oriented(TopAbs_FORWARD), to(i).Oriented(TopAbs_FORWARD));
+        }
+    }
+    target.setShape(shaper.Apply(target.getShape()), /*resetElementMap=*/false);
+}
+
+inline void thickness(
+    Part::TopoShape& result,
+    Part::TopoShape& source,
+    const Shapes& faces,
+    const Offset& params,
+    const char* caller,
+    const char* op
+)
+{
+    try {
+        const auto client = applicationClient();
+        const auto reply = client.thickness(source.getShape(), faces, params);
+        source.setShape(reply.source, /*resetElementMap=*/false);
+        const HistoryMapper history(reply.history);
+        Part::TopoShape candidate(result.Tag, result.Hasher);
+        candidate.makeShapeWithElementMap(reply.shape, history, {source}, op);
+        Base::Console().log("OCCT worker: {} reply received\n", caller);
+        client.checkCancellation();
+        result = candidate;
+    }
+    catch (const Error& error) {
+        raise(error);
+    }
+}
+
+// Return the images of each input.
+inline std::vector<Shapes> generalFuse(
+    Part::TopoShape& result,
+    std::vector<Part::TopoShape>& inputs,
+    double fuzzy,
+    const char* caller,
+    const char* op
+)
+{
+    try {
+        const auto client = applicationClient();
+        const auto reply = client.generalFuse(plainShapes(inputs), fuzzy);
+        publish(result, inputs, client, reply, caller, op);
+        return reply.extra;
     }
     catch (const Error& error) {
         raise(error);

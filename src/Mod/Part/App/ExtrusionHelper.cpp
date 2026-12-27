@@ -705,7 +705,7 @@ void ExtrusionHelper::makeElementDraft(
 #ifdef FC_USE_OCCT_WORKER
         if (OcctWorker::enabled(OcctWorker::Operation::Extrusion)) {
             TopoShape loft(0, hasher);
-            OcctWorker::loft(loft, list_of_sections, params.solid, "extrusion loft");
+            OcctWorker::loft(loft, list_of_sections, {}, {.solid = params.solid}, "extrusion loft");
             drafts.push_back(loft);
             Base::Console().log("OCCT worker: extrusion loft completed\n");
             return;

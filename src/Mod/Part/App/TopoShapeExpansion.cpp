@@ -178,6 +178,12 @@ bool enabled(Operation operation)
             return mode == "offset";
         case Operation::Extrusion:
             return mode == "extrusion";
+        case Operation::Loft:
+            return mode == "loft";
+        case Operation::Pipe:
+            return mode == "pipe";
+        case Operation::Thickness:
+            return mode == "thickness";
     }
     return false;
 }
@@ -2537,6 +2543,29 @@ TopoShape& TopoShape::makeElementPipeShell(
         FC_THROWM(Base::CADKernelError, "Spine shape cannot form a single wire");
     }
 
+#ifdef FC_USE_OCCT_WORKER
+    if (OcctWorker::enabled(OcctWorker::Operation::Pipe)) {
+        OcctWorker::PipeShell params;
+        params.mode = isFrenet ? OcctWorker::PipeMode::Frenet : OcctWorker::PipeMode::CorrectedFrenet;
+        params.transition = transition == TransitionMode::RightCorner ? BRepBuilderAPI_RightCorner
+            : transition == TransitionMode::RoundCorner               ? BRepBuilderAPI_RoundCorner
+                                                                      : BRepBuilderAPI_Transformed;
+        if (tol3d != 0.0 || tolBound != 0.0 || tolAngular != 0.0) {
+            params.tolerance = {
+                tol3d == 0.0 ? 1e-4 : tol3d,
+                tolBound == 0.0 ? 1e-4 : tolBound,
+                tolAngular == 0.0 ? 1e-2 : tolAngular
+            };
+        }
+        params.solid = make_solid == MakeSolid::makeSolid;
+        const auto profiles = OcctWorker::plainShapes(prepareProfiles(shapes, 1));
+        auto inputs = shapes;
+        OcctWorker::pipeShell(*this, inputs, spine.getShape(), profiles, params, "sweep", op);
+        Base::Console().log("OCCT worker: sweep completed\n");
+        return *this;
+    }
+#endif
+
     BRepOffsetAPI_MakePipeShell mkPipeShell(TopoDS::Wire(spine.getShape()));
     BRepBuilderAPI_TransitionMode transMode;
     switch (transition) {
@@ -3220,7 +3249,8 @@ TopoShape& TopoShape::makeElementThickSolid(
     bool selfInter,
     short offsetMode,
     JoinType join,
-    const char* op
+    const char* op,
+    [[maybe_unused]] TopoShape* copy
 )
 {
     if (!op) {
@@ -3259,6 +3289,21 @@ TopoShape& TopoShape::makeElementThickSolid(
         }
         remFace.Append(face.getShape());
     }
+#ifdef FC_USE_OCCT_WORKER
+    if (OcctWorker::enabled(OcctWorker::Operation::Thickness)) {
+        const OcctWorker::Offset params {
+            offset, tol, intersection, selfInter, offsetMode, static_cast<int>(join)
+        };
+        const OcctWorker::Shapes closing(remFace.begin(), remFace.end());
+        auto source = shape;
+        OcctWorker::thickness(*this, source, closing, params, "thickness", op);
+        if (copy) {
+            *copy = source;
+        }
+        Base::Console().log("OCCT worker: thickness completed\n");
+        return *this;
+    }
+#endif
     BRepOffsetAPI_MakeThickSolid mkThick;
     mkThick.MakeThickSolidByJoin(
         shape.getShape(),
@@ -4499,6 +4544,23 @@ TopoShape& TopoShape::makeElementGeneralFuse(
     else if (tol < 0.0) {
         FCBRepAlgoAPIHelper::setAutoFuzzy(&mkGFA);
     }
+#ifdef FC_USE_OCCT_WORKER
+    if (OcctWorker::enabled(OcctWorker::Operation::Boolean)) {
+        const auto images
+            = OcctWorker::generalFuse(*this, shapes, mkGFA.FuzzyValue(), "general fuse", op);
+        modifies.resize(shapes.size());
+        for (std::size_t i = 0; i < shapes.size(); ++i) {
+            for (const auto& image : images[i]) {
+                TopoShape res(Tag);
+                res.setShape(image);
+                modifies[i].push_back(res);
+            }
+            mapSubElementsTo(modifies[i]);
+        }
+        Base::Console().log("OCCT worker: general fuse completed\n");
+        return *this;
+    }
+#endif
     mkGFA.SetNonDestructive(Standard_True);
 #if OCC_VERSION_HEX >= 0x070600
     mkGFA.Build(std::make_unique<Part::ProgressIndicator>()->Start());
@@ -4695,7 +4757,8 @@ TopoShape& TopoShape::makeElementLoft(
     IsRuled isRuled,
     IsClosed isClosed,
     Standard_Integer maxDegree,
-    const char* op
+    const char* op,
+    [[maybe_unused]] std::vector<TopoShape>* copies
 )
 {
     auto checkProfiles = [](const TopoShape& sh1, const TopoShape& sh2) {
@@ -4797,6 +4860,25 @@ TopoShape& TopoShape::makeElementLoft(
             }
         }
     }
+
+#ifdef FC_USE_OCCT_WORKER
+    if (OcctWorker::enabled(OcctWorker::Operation::Loft)) {
+        const OcctWorker::Loft params {
+            .solid = isSolid == IsSolid::solid,
+            .ruled = isRuled == IsRuled::ruled,
+            .closed = isClosed == IsClosed::closed
+                && profiles.back().getShape().ShapeType() != TopAbs_VERTEX,
+            .maxDegree = maxDegree
+        };
+        auto inputs = shapes;
+        OcctWorker::loft(*this, inputs, OcctWorker::plainShapes(profiles), params, "loft", op);
+        if (copies) {
+            *copies = inputs;
+        }
+        Base::Console().log("OCCT worker: loft completed\n");
+        return *this;
+    }
+#endif
 
     Standard_Boolean anIsCheck = Standard_True;
     aGenerator.CheckCompatibility(anIsCheck);  // use BRepFill_CompatibleWires on profiles. force

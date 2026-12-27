@@ -479,8 +479,8 @@ TEST_F(Worker, loftRejectsForgedHistory)
                                           gp_Pnt(0, size, z), true).Wire();
     };
     const Shapes sections {square(0, 10), square(5, 10)};
-    EXPECT_NEAR(std::abs(volume(client.loft(sections, true).shape)), 500, 1e-6);
-    const auto input = loftRequest(34, sections, true);
+    EXPECT_NEAR(std::abs(volume(client.loft({}, sections, {.solid = true}).shape)), 500, 1e-6);
+    const auto input = loftRequest(34, {}, sections, {.solid = true});
     const auto reply = client.exchange(input);
     ASSERT_EQ(reply.metadata.at("status"), "OK");
     EXPECT_NO_THROW(decode(reply, input));
@@ -490,6 +490,57 @@ TEST_F(Worker, loftRejectsForgedHistory)
         bad.metadata["history"][0]["generated"] = Json::array({forged});
         expectFailure(Failure::Invalid, [&] { decode(bad, input); });
     }
+}
+
+TEST_F(Worker, pipeShellReturnsEndSections)
+{
+    const TopoDS_Shape spine = BRepBuilderAPI_MakeWire(
+        BRepBuilderAPI_MakeEdge(gp_Pnt(0, 0, 0), gp_Pnt(0, 0, 10)).Edge()).Wire();
+    const TopoDS_Shape square = BRepBuilderAPI_MakePolygon(
+        gp_Pnt(0, 0, 0), gp_Pnt(2, 0, 0), gp_Pnt(2, 2, 0), gp_Pnt(0, 2, 0), true).Wire();
+    PipeShell params {.ends = true};
+    const auto reply = client.pipeShell({square}, spine, {square}, params);
+    ASSERT_EQ(reply.extra.size(), 1);
+    ASSERT_EQ(reply.extra.front().size(), 2);
+    GProp_GProps last;
+    BRepGProp::LinearProperties(reply.extra.front().back(), last);
+    EXPECT_NEAR(last.CentreOfMass().Z(), 10, 1e-6);
+    // Without named shapes there is no history.
+    for (const auto& row : client.pipeShell({}, spine, {square}, params).history) {
+        EXPECT_TRUE(row.modified.empty() && row.generated.empty());
+    }
+    EXPECT_TRUE(client.pipeShell({}, spine, {square}, {.solid = true}).extra.empty());
+
+    const auto input = pipeShellRequest(35, {square}, spine, {square}, params);
+    auto bad = client.exchange(input);
+    ASSERT_EQ(bad.metadata.at("status"), "OK");
+    bad.metadata["extra"][0].erase(0);
+    expectFailure(Failure::Invalid, [&] { decode(bad, input); });
+    for (const auto& [key, value] : {std::pair {"mode", 9}, {"transition", 3}, {"named", 2}}) {
+        auto forged = input;
+        forged.metadata[key] = value;
+        EXPECT_EQ(client.exchange(forged).metadata.at("status"), "INVALID_REQUEST") << key;
+    }
+    expectFailure(Failure::Invalid, [&] { client.pipeShell({}, box, {square}, params); });
+}
+
+TEST_F(Worker, thicknessAndGeneralFuse)
+{
+    NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> faces;
+    TopExp::MapShapes(box, TopAbs_FACE, faces);
+    const Offset params {-1, 1e-7, false, false, 0, 0};
+    const auto hollow = client.thickness(box, {faces(6)}, params).shape;
+    EXPECT_LT(std::abs(volume(hollow)), std::abs(volume(box)));
+    expectFailure(Failure::Invalid, [&] { client.thickness(box, {}, params); });
+
+    const TopoDS_Shape ball = BRepPrimAPI_MakeSphere(3).Shape();
+    const auto fused = client.generalFuse({box, ball}, 0);
+    EXPECT_EQ(fused.extra.size(), 2);
+    const auto input = generalFuseRequest(36, {box, ball}, 0);
+    auto bad = client.exchange(input);
+    ASSERT_EQ(bad.metadata.at("status"), "OK");
+    bad.metadata["extra"].erase(0);
+    expectFailure(Failure::Invalid, [&] { decode(bad, input); });
 }
 
 // The local cut does not trace a compound tool through its fusion. Saved links depend on that.
