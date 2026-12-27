@@ -25,7 +25,6 @@
 # include <OSD_SIGBUS.hxx>
 # include <OSD_SIGSEGV.hxx>
 # include <Standard_Failure.hxx>
-# include <Standard_Version.hxx>
 # include <TopExp_Explorer.hxx>
 # include <TopoDS.hxx>
 
@@ -70,8 +69,6 @@ public:
     }
 };
 
-// FaultingLine overrides the OCCT 8 evaluation API (EvalD0); OCCT 7 declares D0 instead
-# if OCC_VERSION_HEX >= 0x080000
 // A line that segfaults when evaluated inside an OCCT try block; elsewhere it evaluates normally
 class FaultingLine: public Geom_Curve
 {
@@ -199,7 +196,6 @@ TopoDS_Shape faultingBox()
     }
     return box;
 }
-# endif
 
 class WarningCollector: public Base::ILogger
 {
@@ -257,10 +253,8 @@ protected:
     void SetUp() override
     {
         createTestDoc();
-# if OCC_VERSION_HEX >= 0x080000
         FaultingLine::faults = 0;
         FaultingLine::faultInFreeCadGuard = false;
-# endif
     }
 };
 
@@ -297,7 +291,6 @@ TEST_F(OcctFaultHandlerTest, busErrorFailsRecomputeAndResetsStatus)
     EXPECT_FALSE(feature->testStatus(App::Recompute));
 }
 
-# if OCC_VERSION_HEX >= 0x080000
 TEST_F(OcctFaultHandlerTest, faultInFilletWrapperOutsideRecomputeThrows)
 {
     SKIP_IF_ISOLATED(Fillet)
@@ -349,7 +342,6 @@ TEST_F(OcctFaultHandlerTest, faultInsideOcctTryBlockFailsFillet)
     EXPECT_GT(FaultingLine::faults, 0) << "no fault was injected; the test proves nothing";
     EXPECT_FALSE(fillet->testStatus(App::Recompute));
 }
-# endif
 
 TEST_F(OcctFaultHandlerTest, catchOcctFaultsTurnsFaultIntoFailure)
 {
