@@ -29,6 +29,7 @@ patch_parent() {
     patch/occt-worker-wire-offset) echo patch/occt-worker-part-boolean ;;
     patch/occt-worker-sweeps) echo patch/occt-worker-wire-offset ;;
     patch/occt-worker-projections) echo patch/occt-worker-sweeps ;;
+    patch/quit-failed-save) echo patch/macos-quit-unsaved ;;
     patch/dressup-outside-body-tests) echo patch/dressup-outside-body ;;
     *) echo "$new" ;;
   esac

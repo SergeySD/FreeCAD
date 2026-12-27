@@ -622,6 +622,18 @@ Tests: the same as for patches 24 to 26, plus TestTechDrawApp, TestTechDrawGui a
 Inventory and measurements:
 `../_bmad-output/initiative-occt-crash-protection/stage-9/coverage.md`.
 
+## 31. patch/quit-failed-save
+
+**Intent.** freecad-crashes issue 5. After a failed save, Return selected Don't Save and the latest
+changes were lost. Upstream has the same code.
+
+**Implementation.** Cancel is the default button in `MainWindow::closeAllDocuments` (quit, close all)
+and in `Document::canClose` (close of one document). The new texts have no translations yet.
+
+**Tests.** `bin/FreeCAD -t TestQuitUnsaved`: a failed save with Return, Escape, Cancel and Don't Save.
+It extends the test of patch 11, so patch 11 is the parent. The test needs a display: with
+`QT_QPA_PLATFORM=offscreen` one older test in this module stops with a timeout.
+
 ---
 
 ## Sanitizer build
