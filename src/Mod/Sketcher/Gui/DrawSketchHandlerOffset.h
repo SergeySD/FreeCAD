@@ -54,6 +54,9 @@
 #include <Gui/CommandT.h>
 
 #include <Mod/Part/App/OcctFaultHandler.h>
+#ifdef FC_USE_OCCT_WORKER
+# include <Mod/Part/Worker/PartBridge.h>
+#endif
 #include <Mod/Sketcher/App/SketchObject.h>
 
 #include <Mod/Sketcher/App/GeometryFacade.h>
@@ -229,12 +232,37 @@ private:
     double offsetLength;
     int firstCurveCreated;
 
-    TopoDS_Shape makeOffsetShape(bool allowOpenResult = false)
+    TopoDS_Shape makeOffsetShape(bool preview, bool allowOpenResult = false)
     {
         // in OCC the JointTypes are : Arc(0), Tangent(1), Intersection(2)
         short joinType = constructionMethod() == DrawSketchHandlerOffset::ConstructionMethod::Arc
             ? 0
             : 2;
+
+#ifdef FC_USE_OCCT_WORKER
+        if (OcctWorker::enabled(OcctWorker::Operation::Offset)) {
+            const OcctWorker::WireOffset params {
+                .distance = offsetLength,
+                .join = joinType,
+                .openResult = allowOpenResult,
+                .planar = onlySingleLines,
+                .resetPlacement = false
+            };
+            // The preview blocks the mouse, so do not wait for a slow result.
+            constexpr int previewTimeoutMs = 2000;
+            const OcctWorker::Shapes wires(sourceWires.begin(), sourceWires.end());
+            auto shape = preview
+                ? OcctWorker::wireOffset(wires, params, "Sketcher offset preview", previewTimeoutMs)
+                : OcctWorker::wireOffset(wires, params, "Sketcher offset");
+            if (!shape.IsNull()) {
+                // As below, the copy fixes the orientation.
+                shape = BRepBuilderAPI_Copy(shape).Shape();
+            }
+            return shape;
+        }
+#else
+        (void)preview;
+#endif
 
         // Offset will fail for single lines if we don't set a plane in ctor.
         // But if we set a plane, then the direction of offset is forced...
@@ -364,9 +392,13 @@ private:
         }
     }
 
-    void getOffsetGeos(std::vector<Part::Geometry*>& geometriesToAdd, std::vector<int>& listOfOffsetGeoIds)
+    void getOffsetGeos(
+        std::vector<Part::Geometry*>& geometriesToAdd,
+        std::vector<int>& listOfOffsetGeoIds,
+        bool preview = false
+    )
     {
-        TopoDS_Shape offsetShape = makeOffsetShape();
+        TopoDS_Shape offsetShape = makeOffsetShape(preview);
         if (offsetShape.IsNull()) {
             return;
         }
@@ -397,7 +429,7 @@ private:
         try {
             std::vector<Part::Geometry*> geometriesToAdd;
             std::vector<int> listOfOffsetGeoIds;
-            getOffsetGeos(geometriesToAdd, listOfOffsetGeoIds);
+            getOffsetGeos(geometriesToAdd, listOfOffsetGeoIds, /*preview=*/true);
 
             drawEdit(geometriesToAdd);
         }
