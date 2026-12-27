@@ -30,3 +30,4 @@ patch/occt-worker-sweeps
 patch/occt-worker-projections
 patch/occt-8-only
 patch/quit-failed-save
+patch/workbench-regression-tests

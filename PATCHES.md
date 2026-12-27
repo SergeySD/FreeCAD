@@ -613,12 +613,23 @@ In the stack it comes before `patch/occt-8-only`.
 
 - New policy modes: `projection`, `draft`, `defeaturing`, `upto`. Booleans and slices belong to `boolean`.
 - `OcctAlgo.cpp` compiles in Part and in the helper. `OcctIsolation.cpp` selects between the two.
-- Requests from background threads can take 10 minutes, not 30 seconds. TechDraw needs this for large models.
+- Foreground requests have a 30 s deadline, with a 2 s override for the Sketcher offset preview.
+  Background requests have a 10 min deadline. The independent worker watchdog allows 60 s
+  and 630 s respectively. Changing watchdog class retires the cached process.
+- The client checks required history lists for general fuse and prism, and rejects a null
+  revolution result. Boolean and Section clear the previous result before checking cancellation.
+- Projections above 1000 iso lines run locally. The client detects the limit before dispatch.
+- TechDraw runs alignment and cutting in one task. A failed task releases the waiting flag
+  and skips the next build stage. A failed trim cannot publish the untrimmed cut.
 - `OcctWorkerError` is a failure of the helper. Code that tries again after a model error must rethrow it.
 - Also fixes two TechDraw errors: an exception in a background task ended FreeCAD, and a detail
   view without background threads computed twice.
 
 Tests: the same as for patches 24 to 26, plus TestTechDrawApp, TestTechDrawGui and TestCAMApp.
+Run CTest `OcctWorkerGuiRecovery` with a display. It copies the FreeCAD executable into
+a temporary directory to test a missing helper in Sketcher and a failed cut followed by
+a successful recompute in TechDraw. The macOS default-policy integration test checks
+worker launches at requests 500, 1000 and 1001.
 Inventory and measurements:
 `../_bmad-output/initiative-occt-crash-protection/stage-9/coverage.md`.
 
@@ -635,6 +646,13 @@ It extends the test of patch 11, so patch 11 is the parent. The test needs a dis
 `QT_QPA_PLATFORM=offscreen` one older test in this module stops with a timeout.
 
 ---
+
+## 32. patch/workbench-regression-tests
+
+Tests for two fixes from the 26.3 release branch. Run FreeCAD with `-t TestMaterialsGui`
+to verify display mode selection under a temporary translator, and with
+`-t bimtests.TestArchFence` to check wire creation from a path consisting of a single edge.
+This patch depends only on the release branch.
 
 ## Sanitizer build
 
