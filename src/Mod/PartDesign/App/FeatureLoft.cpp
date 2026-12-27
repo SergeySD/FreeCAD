@@ -38,6 +38,9 @@
 #include "Mod/Part/App/TopoShapeOpCode.h"
 
 #include "FeatureLoft.h"
+#ifdef FC_USE_OCCT_WORKER
+# include <Mod/Part/Worker/PartBridge.h>
+#endif
 using namespace PartDesign;
 
 namespace
@@ -272,16 +275,26 @@ App::DocumentObjectExecReturn* Loft::execute()
 
         // build all shells
         std::vector<TopoShape> shells;
+        // The profile wires before and after an isolated loft
+        std::vector<std::pair<TopoShape, TopoShape>> copiedProfiles;
         for (auto& sectionWires : wiresections) {
             for (auto& wire : sectionWires) {
                 wire.move(invObjLoc);
             }
+            std::vector<TopoShape> copies;
             shells.push_back(TopoShape(0, hasher).makeElementLoft(
                 sectionWires,
                 Part::IsSolid::notSolid,
                 Ruled.getValue() ? Part::IsRuled::ruled : Part::IsRuled::notRuled,
-                closed ? Part::IsClosed::closed : Part::IsClosed::notClosed
+                closed ? Part::IsClosed::closed : Part::IsClosed::notClosed,
+                5,
+                nullptr,
+                &copies
             ));
+            if (!copies.empty()) {
+                copiedProfiles.emplace_back(sectionWires.front(), copies.front());
+                sectionWires = copies;
+            }
         }
 
         // build the top and bottom face, sew the shell and build the final solid
@@ -294,6 +307,11 @@ App::DocumentObjectExecReturn* Loft::execute()
                 );
             }
             front.move(invObjLoc);
+#ifdef FC_USE_OCCT_WORKER
+            for (const auto& [wire, copy] : copiedProfiles) {
+                OcctWorker::share(front, wire.getShape(), copy.getShape());
+            }
+#endif
         }
 
         TopoShape back;
@@ -430,6 +448,9 @@ App::DocumentObjectExecReturn* Loft::execute()
     }
     catch (Standard_Failure& e) {
         return new App::DocumentObjectExecReturn(e.GetMessageString());
+    }
+    catch (const Base::AbortException&) {
+        throw;
     }
     catch (const Base::Exception& e) {
         return new App::DocumentObjectExecReturn(e.what());

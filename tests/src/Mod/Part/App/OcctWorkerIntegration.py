@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import traceback
 
 
 def check_arc(actual, expected):
@@ -458,11 +459,97 @@ PART_ROUTES = {
                    "extrusion loft"),
     "TaperCircle": ("Part::Extrusion", {"Base": "@Circle", "LengthFwd": 5, "TaperAngle": 10,
                                         "Solid": True}, "extrusion offset"),
+    "Loft": ("Part::Loft", {"Sections": ["@Low", "@High"], "Solid": True}, "loft"),
+    "LoftRuled": ("Part::Loft", {"Sections": ["@Low", "@High", "@Top"], "Ruled": True}, "loft"),
+    "LoftSmooth": ("Part::Loft", {"Sections": ["@Low", "@High", "@Top"], "Solid": True}, "loft"),
+    "LoftClosed": ("Part::Loft", {"Sections": ["@Low", "@High", "@Side"], "Closed": True}, "loft"),
+    "LoftPoint": ("Part::Loft", {"Sections": ["@Low", "@High", "@Tip"], "Solid": True}, "loft"),
+    "LoftMixed": ("Part::Loft", {"Sections": ["@Low", "@Round"], "Solid": True}, "loft"),
+    "Sweep": ("Part::Sweep", {"Sections": ["@Low"], "Spine": ("@Rail", []), "Solid": True}, "sweep"),
+    "SweepFrenet": ("Part::Sweep", {"Sections": ["@Low"], "Spine": ("@Rail", ["Edge1", "Edge2"]),
+                                    "Frenet": True}, "sweep"),
+    "SweepRight": ("Part::Sweep", {"Sections": ["@Low"], "Spine": ("@Corner", []), "Solid": True,
+                                   "Transition": 1}, "sweep"),
+    "SweepRound": ("Part::Sweep", {"Sections": ["@Low"], "Spine": ("@Corner", []), "Solid": True,
+                                   "Transition": 2}, "sweep"),
+    "SweepSections": ("Part::Sweep", {"Sections": ["@Low", "@High"], "Spine": ("@Post", []),
+                                      "Solid": True}, "sweep"),
+    "Thickness": ("Part::Thickness", {"Faces": ("@Left", ["Face6"]), "Value": 1}, "thickness"),
+    "ThicknessIn": ("Part::Thickness", {"Faces": ("@Left", ["Face6", "Face1"]), "Value": -1,
+                                        "Join": 2}, "thickness"),
+    "ThicknessRod": ("Part::Thickness", {"Faces": ("@Rod", ["Face2"]), "Value": -0.5},
+                     "thickness"),
+    "DesignThickness": ("PartDesign::Thickness", {"Base": ("@Left", ["Face6"]), "Value": 1},
+                        "thickness"),
+    "DesignThicknessBoth": ("PartDesign::Thickness", {"Base": ("@Left", ["Face6"]), "Value": 1,
+                                                      "Mode": 2}, "thickness"),
+    "DesignLoft": ("PartDesign::AdditiveLoft",
+                   {"Profile": ("@LowSketch", [""]), "Sections": [("@HighSketch", [""])]}, "loft"),
+    "DesignLoftCut": ("PartDesign::SubtractiveLoft",
+                      {"BaseFeature": "@Block", "Profile": ("@LowSketch", [""]), "Ruled": True,
+                       "Sections": [("@HighSketch", [""])]}, "loft"),
+    "DesignLoftHole": ("PartDesign::AdditiveLoft",
+                       {"Profile": ("@HollowLow", [""]), "Sections": [("@HollowHigh", [""])]},
+                       "loft"),
+    "DesignLoftCurved": ("PartDesign::AdditiveLoft",
+                         {"Profile": ("@Wall", ["Face1"]), "Sections": [("@Side", [""])]}, "loft"),
+    "DesignPipeHole": ("PartDesign::AdditivePipe",
+                       {"Profile": ("@HollowLow", [""]), "Spine": ("@Rail", ["Edge1", "Edge2"])},
+                       "pipe"),
+    "DesignPipe": ("PartDesign::AdditivePipe",
+                   {"Profile": ("@LowSketch", [""]), "Spine": ("@Rail", ["Edge1", "Edge2"])}, "pipe"),
+    "DesignPipeFixed": ("PartDesign::AdditivePipe",
+                        {"Profile": ("@LowSketch", [""]), "Spine": ("@Rail", ["Edge1", "Edge2"]),
+                         "Mode": 1}, "pipe"),
+    "DesignPipeFrenet": ("PartDesign::AdditivePipe",
+                         {"Profile": ("@LowSketch", [""]), "Spine": ("@Corner", ["Edge1", "Edge2"]),
+                          "Mode": 2, "Transition": 1}, "pipe"),
+    "DesignPipeAuxiliary": ("PartDesign::AdditivePipe",
+                            {"Profile": ("@LowSketch", [""]), "Spine": ("@Post", ["Edge1"]),
+                             "Mode": 3, "AuxiliarySpine": ("@Guide", ["Edge1"])}, "pipe"),
+    "DesignPipeBinormal": ("PartDesign::AdditivePipe",
+                           {"Profile": ("@LowSketch", [""]), "Spine": ("@Rail", ["Edge1", "Edge2"]),
+                            "Mode": 4, "Binormal": (0, 1, 0)}, "pipe"),
+    "DesignPipeSections": ("PartDesign::AdditivePipe",
+                           {"Profile": ("@LowSketch", [""]), "Spine": ("@Post", ["Edge1"]),
+                            "Transformation": 1, "Sections": [("@HighSketch", [""])]}, "pipe"),
+    "DesignPipeCut": ("PartDesign::SubtractivePipe",
+                      {"BaseFeature": "@Block", "Profile": ("@LowSketch", [""]),
+                       "Spine": ("@Rail", ["Edge1", "Edge2"])}, "pipe"),
+    "DesignHelix": ("PartDesign::AdditiveHelix",
+                    {"Profile": ("@CoilSketch", [""]), "ReferenceAxis": ("@CoilSketch", ["V_Axis"]),
+                     "Mode": 0, "Pitch": 6, "Height": 12}, "helix"),
+    "DesignThread": ("PartDesign::Hole",
+                     {"BaseFeature": "@Block", "Profile": ("@Spot", [""]), "Threaded": True,
+                      "ThreadType": 1, "ThreadSize": "M6x1.0", "ModelThread": True, "DepthType": 0,
+                      "Depth": 4, "ThreadDepthType": 0}, "thread"),
 }
+# These results have no element names of their own in OFF either.
+UNNAMED = ("OffsetCircle", "DesignHelix")
+# OCCT gives these results another element order in each local run. Names and geometry are the same.
+UNORDERED = ("Thickness",)
 
 
 # FreeCAD makes duplicate names unique with a random number. A hashed name keeps only its length.
 DUPLICATE = re.compile(";D[0-9a-f]*(?=;|$)(;:H[0-9a-f]+:[0-9a-f]+)?")
+
+
+def resolve_name(shape, name):
+    """Write the hashed parts in full, because they can hide a random number."""
+    while found := re.search("#([0-9a-f]+)", name):
+        name = name.replace(found[0], shape.Hasher.getID(int(found[1], 16)).Data)
+    return name
+
+
+def stable_names(shape, names):
+    """Remove the random numbers. Several elements can then have the same name."""
+    found = {}
+    for name, item in names.items():
+        name = resolve_name(shape, name)
+        if DUPLICATE.search(name):
+            name = re.sub("(;:H-?[0-9a-f]+):[0-9a-f]+", r"\1", DUPLICATE.sub(";D", name))
+        found.setdefault(name, []).append(item)
+    return {name: sorted(items) for name, items in found.items()}
 
 
 def route_sources(doc):
@@ -506,14 +593,64 @@ def route_sources(doc):
                                     App.Vector(35, 5, 0), App.Vector(30, 0, 0)])
     outlines = doc.addObject("Part::Compound", "Outlines")
     outlines.Links = [square, other]
+
+    def outline(name, z, size, turn=0):
+        item = doc.addObject("Part::Feature", name)
+        corners = [App.Vector(*xy, 0) * size for xy in ((-1, -1), (1, -1), (1, 1), (-1, 1), (-1, -1))]
+        item.Shape = Part.makePolygon(corners)
+        item.Placement = App.Placement(App.Vector(0, 0, z), App.Rotation(turn, 0, 0))
+        return item
+
+    outline("Low", 0, 2)
+    outline("High", 10, 1, 15)
+    outline("Top", 18, 1.5)
+    side = outline("Side", 5, 1)
+    side.Placement = App.Placement(App.Vector(15, 0, 5), App.Rotation(App.Vector(0, 1, 0), 120))
+    tip = doc.addObject("Part::Vertex", "Tip")
+    tip.Z = 20
+    circle = doc.addObject("Part::Circle", "Round")
+    circle.Radius, circle.Placement.Base = 1.5, App.Vector(0, 0, 10)
+    rail = doc.addObject("Part::Feature", "Rail")
+    rail.Shape = Part.Wire([
+        Part.makeLine((0, 0, 0), (0, 0, 10)),
+        Part.Arc(App.Vector(0, 0, 10), App.Vector(6 - 18**0.5, 0, 10 + 18**0.5),
+                 App.Vector(6, 0, 16)).toShape()])
+    corner = doc.addObject("Part::Feature", "Corner")
+    corner.Shape = Part.makePolygon([App.Vector(0, 0, 0), App.Vector(0, 0, 10), App.Vector(9, 0, 14)])
+    post = doc.addObject("Part::Feature", "Post")
+    post.Shape = Part.Wire(Part.makeLine((0, 0, 0), (0, 0, 10)))
+    guide = doc.addObject("Part::Feature", "Guide")
+    guide.Shape = Part.Wire(Part.makeLine((5, 0, 0), (4, 3, 10)))
+    block = doc.addObject("Part::Box", "Block")
+    block.Length = block.Width = block.Height = 12
+    block.Placement.Base = App.Vector(-6, -6, 0)
+
+    for name, z, size, offset in (("LowSketch", 0, 2, 0), ("HighSketch", 10, 1, 0),
+                                  ("CoilSketch", 0, 1, 6)):
+        sketch = doc.addObject("Sketcher::SketchObject", name)
+        points = [App.Vector(x * size + offset, y * size, 0)
+                  for x, y in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+        for start, end in zip(points, points[1:] + points[:1]):
+            sketch.addGeometry(Part.LineSegment(start, end))
+        sketch.Placement.Base = App.Vector(0, 0, z)
+    for name, z, size in (("HollowLow", 0, 2), ("HollowHigh", 10, 1.5)):
+        sketch = doc.addObject("Sketcher::SketchObject", name)
+        for radius in (size, size / 2):
+            sketch.addGeometry(Part.Circle(App.Vector(0, 0, 0), App.Vector(0, 0, 1), radius))
+        sketch.Placement.Base = App.Vector(0, 0, z)
+    wall = doc.addObject("Part::Feature", "Wall")
+    wall.Shape = Part.makeCylinder(10, 3, App.Vector(0, 0, 3), App.Vector(0, 0, 1), 30).Faces[0]
+    spot = doc.addObject("Sketcher::SketchObject", "Spot")
+    spot.addGeometry(Part.Circle(App.Vector(0, 0, 0), App.Vector(0, 0, 1), 1))
+    spot.Placement.Base = App.Vector(0, 0, 12)
     doc.recompute()
 
 
 def route_feature(doc, name):
     def value(item):
-        if isinstance(item, list):
-            return [value(x) for x in item]
-        return doc.getObject(item[1:]) if isinstance(item, str) and item[0] == "@" else item
+        if isinstance(item, (list, tuple)):
+            return type(item)(value(x) for x in item)
+        return doc.getObject(item[1:]) if isinstance(item, str) and item[:1] == "@" else item
 
     kind, properties, _ = PART_ROUTES[name]
     feature = doc.addObject(kind, name)
@@ -527,11 +664,16 @@ def route_feature(doc, name):
     return feature
 
 
+# Together with the box, the circle and the rod, these are inputs of every route.
+MOVED = ("Path", "Square", "Hole", "Low", "LowSketch", "CoilSketch", "HollowLow", "Wall", "Spot")
+
+
 def route_move(doc, step):
     """Change the shared inputs, so that every route must compute a new result."""
     doc.Left.Length = 10 + step
     doc.Circle.Radius = 3 + step
-    for name in ("Path", "Square", "Hole"):
+    doc.Rod.Height = 30 + step
+    for name in MOVED:
         doc.getObject(name).Placement.Base.x += 0.1 * step
         doc.getObject(name).touch()
     doc.recompute()
@@ -553,7 +695,7 @@ def check_routes(case, folder):
             feature = doc.getObject(name)
             assert feature.isValid(), (name, feature.getStatusString())
             for i, (mapped, label) in enumerate(feature.Shape.ElementMap.items()):
-                if DUPLICATE.search(mapped):
+                if DUPLICATE.search(resolve_name(feature.Shape, mapped)):
                     continue  # A local recompute breaks this link too.
                 refs.addProperty("App::PropertyLinkSubGlobal", f"{name}Link{i}")
                 setattr(refs, f"{name}Link{i}", (feature, [label]))
@@ -563,37 +705,46 @@ def check_routes(case, folder):
 
     doc = App.openDocument(str(seed))
 
-    def snapshot():
+    def snapshot(orientation=True):
         found = {}
         for name in PART_ROUTES:
             feature = doc.getObject(name)
             assert feature.isValid(), (name, feature.getStatusString())
             assert "Touched" not in feature.State, name
-            assert feature.Shape.ElementMap or name == "OffsetCircle", name
+            assert feature.Shape.ElementMap or name in UNNAMED, name
             shape = describe(feature.Shape)
-            shape[-1] = {DUPLICATE.sub(";D", key): item for key, item in shape[-1].items()}
+            for item in shape[-1].values():
+                if name in UNORDERED:
+                    item[0] = ""
+                if name in UNORDERED or not orientation:
+                    item[2] = ""
+            shape[-1] = stable_names(feature.Shape, shape[-1])
             found[name] = [shape, [round(x, 6) for x in feature.Placement.Matrix.A]]
         for prop in doc.References.PropertiesList:
             if "Link" in prop:
                 feature, (name,) = getattr(doc.References, prop)
-                found[prop] = [name, "" if name.startswith("?")
+                found[prop] = ["" if feature.Name in UNORDERED else name, "" if name.startswith("?")
                                else feature.Shape.getElementMappedName(name)]
         return found
 
-    saved = snapshot()
+    # A local recompute can turn an end face of a loft, compared with the saved result.
+    saved = snapshot(orientation=False)
     for name in PART_ROUTES:
         doc.getObject(name).touch()
     doc.recompute()
-    differ(snapshot(), saved)
+    differ(snapshot(orientation=False), saved)
     route_move(doc, 1)
     changed = snapshot()
-    assert not same(changed, saved)
+    assert not same(snapshot(orientation=False), saved)
 
     left, right, rod = doc.Left.Shape, doc.Right.Shape, doc.Rod.Shape
+    fused, fuse_map = left.generalFuse([right, rod], 1e-6)
     scripts = {
         "section": describe(left.section(rod)),
         "sectionMany": describe(left.section([right, rod], 1e-5)),
         "sectionAuto": describe(left.section(rod, -1)),
+        **{f"fuse{i}": describe(part) for i, part in enumerate(
+            [fused] + [piece for pieces in fuse_map for piece in pieces])},
     }
     far = left.copy()
     far.translate(App.Vector(100, 0, 0))
@@ -691,7 +842,9 @@ def check_route_crash():
     for feature, shape in zip(features, previous):
         assert not feature.isValid(), feature.Name
         assert "OCCT worker exited abnormally" in feature.getStatusString(), feature.Name
-        assert feature.Shape.isSame(shape), feature.Name
+        # PartDesign moves a feature to its sketch before it computes the shape.
+        kept = "isPartner" if feature.TypeId.startswith("PartDesign") else "isSame"
+        assert getattr(feature.Shape, kept)(shape), feature.Name
     doc.recompute()
     for feature in features:
         assert feature.isValid(), (feature.Name, feature.getStatusString())
@@ -1006,6 +1159,12 @@ def run(command, fixture, cancel):
 
 
 if "FreeCAD" in sys.modules:
-    exercise(os.environ["FCOW_TEST_CASE"])
+    try:
+        exercise(os.environ["FCOW_TEST_CASE"])
+    except BaseException:
+        # FreeCADCmd runs a failed script a second time, which can hide the failure.
+        traceback.print_exc(limit=-3, file=sys.stdout)
+        sys.stdout.flush()
+        os._exit(1)
 elif __name__ == "__main__":
     run(*(Path(arg).absolute() for arg in sys.argv[1:]))

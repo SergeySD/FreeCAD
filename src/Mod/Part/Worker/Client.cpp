@@ -241,10 +241,35 @@ Result Client::wireOffset(const TopoDS_Shape& source, const Shapes& wires,
     return compute(wireOffsetRequest(nextId.fetch_add(1), source, wires, params));
 }
 
-Result Client::loft(const Shapes& wires, bool solid) const
+Result Client::loft(const Shapes& named, const Shapes& profiles, const Loft& params) const
 {
     checkCancellation();
-    return compute(loftRequest(nextId.fetch_add(1), wires, solid));
+    return compute(loftRequest(nextId.fetch_add(1), named, profiles, params));
+}
+
+Result Client::pipeShell(const Shapes& named, const TopoDS_Shape& spine, const Shapes& profiles,
+                         const PipeShell& params) const
+{
+    checkCancellation();
+    return compute(pipeShellRequest(nextId.fetch_add(1), named, spine, profiles, params));
+}
+
+Result Client::pipe(const TopoDS_Shape& spine, const TopoDS_Shape& profile) const
+{
+    checkCancellation();
+    return compute(pipeRequest(nextId.fetch_add(1), spine, profile));
+}
+
+Result Client::thickness(const TopoDS_Shape& source, const Shapes& faces, const Offset& params) const
+{
+    checkCancellation();
+    return compute(thicknessRequest(nextId.fetch_add(1), source, faces, params));
+}
+
+Result Client::generalFuse(const Shapes& operands, double fuzzy) const
+{
+    checkCancellation();
+    return compute(generalFuseRequest(nextId.fetch_add(1), operands, fuzzy));
 }
 
 Result Client::offset(const TopoDS_Shape& source, const Offset& params) const

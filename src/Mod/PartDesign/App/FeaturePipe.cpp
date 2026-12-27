@@ -52,10 +52,44 @@
 #include "Mod/Part/App/TopoShapeOpCode.h"
 #include "Mod/Part/App/TopoShapeMapper.h"
 #include "FeatureLoft.h"
+#ifdef FC_USE_OCCT_WORKER
+# include <Mod/Part/Worker/PartBridge.h>
+#endif
 
 FC_LOG_LEVEL_INIT("PartDesign", true, true);
 
 using namespace PartDesign;
+
+#ifdef FC_USE_OCCT_WORKER
+// Keep this equal to Pipe::setupAlgorithm().
+static OcctWorker::PipeShell isolatedParameters(const Pipe& pipe, const TopoDS_Shape& auxshape)
+{
+    OcctWorker::PipeShell params;
+    params.tolerance = {Precision::Confusion(), 1.0e-4, 1.0e-2};
+    params.transition = static_cast<int>(pipe.Transition.getValue());
+    params.ends = true;
+    switch (pipe.Mode.getValue()) {
+        case 1:
+            params.mode = OcctWorker::PipeMode::Fixed;
+            break;
+        case 2:
+            params.mode = OcctWorker::PipeMode::Frenet;
+            break;
+        case 3:
+            params.mode = OcctWorker::PipeMode::Auxiliary;
+            params.auxiliary = auxshape;
+            params.curvilinear = pipe.AuxiliaryCurvilinear.getValue();
+            break;
+        case 4: {
+            const Base::Vector3d& bVec = pipe.Binormal.getValue();
+            params.mode = OcctWorker::PipeMode::Binormal;
+            params.binormal = gp_Dir(bVec.x, bVec.y, bVec.z);
+            break;
+        }
+    }
+    return params;
+}
+#endif
 
 const char* Pipe::TypeEnums[] = {"FullPath", "UpToFace", nullptr};
 const char* Pipe::TransitionEnums[] = {"Transformed", "Right corner", "Round corner", nullptr};
@@ -347,51 +381,85 @@ App::DocumentObjectExecReturn* Pipe::execute()
 
         std::vector<Part::TopoShape> frontwires, backwires;
         for (auto& wires : wiresections) {
-            BRepOffsetAPI_MakePipeShell mkPS(TopoDS::Wire(path.getShape()));
-            setupAlgorithm(mkPS, auxpath.getShape());
-
-            if (!scalinglaw) {
-                if (!profilePoint.isNull()) {
-                    mkPS.Add(copyProfilePoint.getShape());
-                }
-
-                for (auto& wire : wires) {
-                    wire.move(invObjLoc);
-                    mkPS.Add(wire.getShape());
-                }
-            }
-            else {
-                if (!profilePoint.isNull()) {
-                    mkPS.SetLaw(copyProfilePoint.getShape(), scalinglaw);
-                }
-
-                for (auto& wire : wires) {
-                    wire.move(invObjLoc);
-                    mkPS.SetLaw(wire.getShape(), scalinglaw);
-                }
-            }
-
-            if (!mkPS.IsReady()) {
-                return new App::DocumentObjectExecReturn(
-                    QT_TRANSLATE_NOOP("Exception", "Pipe could not be built")
-                );
-            }
-
             Part::TopoShape shell = Part::TopoShape(0, this->getDocument()->getStringHasher());
-            shell.makeElementShape(mkPS, wires, Part::OpCodes::PipeShell);
+            // The end sections of an open shell
+            TopoDS_Shape firstSection, lastSection;
+#ifdef FC_USE_OCCT_WORKER
+            if (OcctWorker::enabled(OcctWorker::Operation::Pipe)) {
+                OcctWorker::Shapes profiles;
+                if (!profilePoint.isNull()) {
+                    profiles.push_back(copyProfilePoint.getShape());
+                }
+                for (auto& wire : wires) {
+                    wire.move(invObjLoc);
+                    profiles.push_back(wire.getShape());
+                }
+                const auto reply = OcctWorker::pipeShell(
+                    shell,
+                    wires,
+                    path.getShape(),
+                    profiles,
+                    isolatedParameters(*this, auxpath.getShape()),
+                    "pipe",
+                    Part::OpCodes::PipeShell
+                );
+                if (!reply.extra.empty()) {
+                    firstSection = reply.extra.front().front();
+                    lastSection = reply.extra.front().back();
+                }
+                Base::Console().log("OCCT worker: pipe completed\n");
+            }
+            else
+#endif
+            {
+                BRepOffsetAPI_MakePipeShell mkPS(TopoDS::Wire(path.getShape()));
+                setupAlgorithm(mkPS, auxpath.getShape());
+
+                if (!scalinglaw) {
+                    if (!profilePoint.isNull()) {
+                        mkPS.Add(copyProfilePoint.getShape());
+                    }
+
+                    for (auto& wire : wires) {
+                        wire.move(invObjLoc);
+                        mkPS.Add(wire.getShape());
+                    }
+                }
+                else {
+                    if (!profilePoint.isNull()) {
+                        mkPS.SetLaw(copyProfilePoint.getShape(), scalinglaw);
+                    }
+
+                    for (auto& wire : wires) {
+                        wire.move(invObjLoc);
+                        mkPS.SetLaw(wire.getShape(), scalinglaw);
+                    }
+                }
+
+                if (!mkPS.IsReady()) {
+                    return new App::DocumentObjectExecReturn(
+                        QT_TRANSLATE_NOOP("Exception", "Pipe could not be built")
+                    );
+                }
+
+                shell.makeElementShape(mkPS, wires, Part::OpCodes::PipeShell);
+                if (!shell.isClosed()) {
+                    // shell is not closed - use simulate to get the end wires
+                    TopTools_ListOfShape sim;
+                    mkPS.Simulate(2, sim);
+                    firstSection = sim.First();
+                    lastSection = sim.Last();
+                }
+            }
             shells.push_back(shell);
 
-            if (!shell.isClosed()) {
-                // shell is not closed - use simulate to get the end wires
-                TopTools_ListOfShape sim;
-                mkPS.Simulate(2, sim);
-
+            if (!firstSection.IsNull()) {
                 if (wires.front().shapeType() != TopAbs_VERTEX) {
-                    TopoShape front(sim.First());
+                    TopoShape front(firstSection);
                     if (front.countSubShapes(TopAbs_EDGE)
                         == wires.front().countSubShapes(TopAbs_EDGE)) {
                         front = wires.front();
-                        front.setShape(sim.First(), false);
+                        front.setShape(firstSection, false);
                     }
                     else {
                         front.Tag = -wires.front().Tag;
@@ -400,10 +468,10 @@ App::DocumentObjectExecReturn* Pipe::execute()
                 }
 
                 if (wires.back().shapeType() != TopAbs_VERTEX) {
-                    TopoShape back(sim.Last());
+                    TopoShape back(lastSection);
                     if (back.countSubShapes(TopAbs_EDGE) == wires.back().countSubShapes(TopAbs_EDGE)) {
                         back = wires.back();
-                        back.setShape(sim.Last(), false);
+                        back.setShape(lastSection, false);
                     }
                     else {
                         back.Tag = -wires.back().Tag;
@@ -580,6 +648,12 @@ App::DocumentObjectExecReturn* Pipe::execute()
     }
     catch (Standard_Failure& e) {
         return new App::DocumentObjectExecReturn(e.GetMessageString());
+    }
+    catch (const Base::AbortException&) {
+        throw;
+    }
+    catch (const Base::Exception& e) {
+        return new App::DocumentObjectExecReturn(e.what());
     }
     catch (...) {
         return new App::DocumentObjectExecReturn(

@@ -64,6 +64,9 @@
 #include <Mod/Part/App/Tools.h>
 
 #include "FeatureHole.h"
+#ifdef FC_USE_OCCT_WORKER
+# include <Mod/Part/Worker/PartBridge.h>
+#endif
 #include "nlohmann/json.hpp"
 
 #include <numbers>
@@ -2096,6 +2099,9 @@ App::DocumentObjectExecReturn* Hole::execute()
                               << e.GetMessageString() << "), retry…"
             );
         }
+        catch (const Base::AbortException&) {
+            throw;
+        }
         catch (Base::Exception& e) {
             FC_WARN(
                 getFullName() << ": boolean operation with compound failed (" << e.what() << "), retry…"
@@ -2115,6 +2121,9 @@ App::DocumentObjectExecReturn* Hole::execute()
                     );
                     msg += std::to_string(i);
                     return new App::DocumentObjectExecReturn(msg.c_str());
+                }
+                catch (const Base::AbortException&) {
+                    throw;
                 }
                 catch (Base::Exception& e) {
                     e.reportException();
@@ -2162,6 +2171,9 @@ App::DocumentObjectExecReturn* Hole::execute()
         else {
             return new App::DocumentObjectExecReturn(e.GetMessageString());
         }
+    }
+    catch (const Base::AbortException&) {
+        throw;
     }
     catch (Base::Exception& e) {
         return new App::DocumentObjectExecReturn(e.what());
@@ -2470,22 +2482,48 @@ TopoDS_Shape Hole::makeThread(const gp_Vec& xDir, const gp_Vec& zDir, double len
     rotateToNormal(dir_axis1, zDir, helix);
 
     // create the pipe shell
-    BRepOffsetAPI_MakePipeShell mkPS(TopoDS::Wire(helix));
-    mkPS.SetTolerance(Precision::Confusion());
-    mkPS.SetTransitionMode(BRepBuilderAPI_Transformed);
-    mkPS.SetMode(true);  // This is for frenet
-    mkPS.Add(threadWire);
-    if (!mkPS.IsReady()) {
-        throw Base::CADKernelError(QT_TRANSLATE_NOOP("Exception", "Error: Thread could not be built"));
+    TopoDS_Shape shell, firstSection, lastSection;
+#ifdef FC_USE_OCCT_WORKER
+    if (OcctWorker::enabled(OcctWorker::Operation::Pipe)) {
+        OcctWorker::PipeShell params;
+        params.mode = OcctWorker::PipeMode::Frenet;
+        params.tolerance = {Precision::Confusion(), 1.0e-4, 1.0e-2};
+        params.ends = true;
+        const auto reply = OcctWorker::pipeShell(helix, {threadWire}, params, "thread");
+        if (reply.extra.empty()) {
+            throw Base::CADKernelError(
+                QT_TRANSLATE_NOOP("Exception", "Error: Thread could not be built")
+            );
+        }
+        shell = reply.shape;
+        firstSection = reply.extra.front().front();
+        lastSection = reply.extra.front().back();
+        Base::Console().log("OCCT worker: thread completed\n");
     }
-    TopoDS_Shape shell = mkPS.Shape();
+    else
+#endif
+    {
+        BRepOffsetAPI_MakePipeShell mkPS(TopoDS::Wire(helix));
+        mkPS.SetTolerance(Precision::Confusion());
+        mkPS.SetTransitionMode(BRepBuilderAPI_Transformed);
+        mkPS.SetMode(true);  // This is for frenet
+        mkPS.Add(threadWire);
+        if (!mkPS.IsReady()) {
+            throw Base::CADKernelError(
+                QT_TRANSLATE_NOOP("Exception", "Error: Thread could not be built")
+            );
+        }
+        shell = mkPS.Shape();
+        TopTools_ListOfShape sim;
+        mkPS.Simulate(2, sim);
+        firstSection = sim.First();
+        lastSection = sim.Last();
+    }
 
     // create faces at the ends of the pipe shell
-    TopTools_ListOfShape sim;
-    mkPS.Simulate(2, sim);
     std::vector<TopoDS_Wire> frontwires, backwires;
-    frontwires.push_back(TopoDS::Wire(sim.First()));
-    backwires.push_back(TopoDS::Wire(sim.Last()));
+    frontwires.push_back(TopoDS::Wire(firstSection));
+    backwires.push_back(TopoDS::Wire(lastSection));
     // build the end faces
     TopoDS_Shape front = Part::FaceMakerCheese::makeFace(frontwires);
     TopoDS_Shape back = Part::FaceMakerCheese::makeFace(backwires);

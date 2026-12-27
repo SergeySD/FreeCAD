@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <boost/crc.hpp>
 #include <sstream>
 #include <BinTools_ShapeSet.hxx>
@@ -15,8 +16,12 @@
 #include <BRepTools_History.hxx>
 #include <BRep_Builder.hxx>
 #include <BRepAlgoAPI_BooleanOperation.hxx>
+#include <BRepAlgoAPI_BuilderAlgo.hxx>
 #include <BRepAlgoAPI_Section.hxx>
 #include <BRepOffsetAPI_MakeOffsetShape.hxx>
+#include <BRepOffsetAPI_MakePipe.hxx>
+#include <BRepOffsetAPI_MakePipeShell.hxx>
+#include <BRepOffsetAPI_MakeThickSolid.hxx>
 #include <BRepOffsetAPI_ThruSections.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepAlgo_Image.hxx>
@@ -304,12 +309,127 @@ bool isBoolean(const Json& op)
 // These makers report history outside of their result.
 bool isLoose(const Json& op)
 {
-    return op == "wireOffset" || op == "loft";
+    return op == "wireOffset" || op == "loft" || op == "pipeShell" || op == "pipe" || op == "thickness"
+        || op == "generalFuse";
 }
+
+// As FreeCAD does locally, treat a history failure of one source as no history.
+class QuietHistory
+{
+public:
+    explicit QuietHistory(BRepBuilderAPI_MakeShape& maker)
+        : maker(maker)
+    {}
+    virtual ~QuietHistory() = default;
+
+    TopoDS_Shape Shape()
+    {
+        return maker.Shape();
+    }
+
+    const TopTools_ListOfShape& Modified(const TopoDS_Shape& source)
+    {
+        return collect([&] { append(maker.Modified(source)); });
+    }
+
+    virtual const TopTools_ListOfShape& Generated(const TopoDS_Shape& source)
+    {
+        return collect([&] { append(maker.Generated(source)); });
+    }
+
+    bool IsDeleted(const TopoDS_Shape& source)
+    {
+        try {
+            return maker.IsDeleted(source);
+        }
+        catch (const Standard_Failure&) {
+            return false;
+        }
+    }
+
+protected:
+    void append(const TopTools_ListOfShape& shapes)
+    {
+        for (const auto& shape : shapes) {
+            found.Append(shape);
+        }
+    }
+
+    template<class Call>
+    const TopTools_ListOfShape& collect(Call&& call)
+    {
+        found.Clear();
+        try {
+            call();
+        }
+        catch (const Standard_Failure&) {
+        }
+        return found;
+    }
+
+    TopTools_ListOfShape found;
+
+private:
+    BRepBuilderAPI_MakeShape& maker;
+};
+
+// The same rules as MapperThruSections in Part.
+class LoftHistory final: public QuietHistory
+{
+public:
+    LoftHistory(BRepOffsetAPI_ThruSections& maker, const TopoDS_Shape& first, const TopoDS_Shape& last)
+        : QuietHistory(maker)
+        , loft(maker)
+    {
+        if (!loft.FirstShape().IsNull()) {
+            TopExp::MapShapes(first, firstProfile);
+        }
+        if (!loft.LastShape().IsNull()) {
+            TopExp::MapShapes(last, lastProfile);
+        }
+    }
+
+    const TopTools_ListOfShape& Generated(const TopoDS_Shape& source) override
+    {
+        if (!QuietHistory::Generated(source).IsEmpty()) {
+            return found;
+        }
+        return collect([&] {
+            const auto face = loft.GeneratedFace(source);
+            if (!face.IsNull()) {
+                found.Append(face);
+            }
+            if (firstProfile.Contains(source)) {
+                found.Append(loft.FirstShape());
+            }
+            else if (lastProfile.Contains(source)) {
+                found.Append(loft.LastShape());
+            }
+        });
+    }
+
+private:
+    BRepOffsetAPI_ThruSections& loft;
+    TopTools_IndexedMapOfShape firstProfile;
+    TopTools_IndexedMapOfShape lastProfile;
+};
+
+struct NoHistory
+{
+    TopoDS_Shape shape;
+    TopTools_ListOfShape none;
+
+    const TopoDS_Shape& Shape() const { return shape; }
+    const TopTools_ListOfShape& Modified(const TopoDS_Shape&) const { return none; }
+    const TopTools_ListOfShape& Generated(const TopoDS_Shape&) const { return none; }
+    bool IsDeleted(const TopoDS_Shape&) const { return false; }
+};
+
+using Extra = std::function<std::vector<Shapes>()>;
 
 template<class Maker>
 Frame finish(const Frame& input, const TopoDS_Shape& base, const Table& sources, Maker& maker,
-             const BRepAlgo_Image* offsetImages = nullptr)
+             const BRepAlgo_Image* offsetImages = nullptr, const Extra& extra = {})
 {
     const auto result = maker.Shape();
     if (result.IsNull()) {
@@ -346,6 +466,16 @@ Frame finish(const Frame& input, const TopoDS_Shape& base, const Table& sources,
             });
             if (offsetImages && source.ShapeType() == TopAbs_EDGE && offsetImages->HasImage(source)) {
                 rows.back()["offsetEdges"] = outputs.targets(offsetImages->Image(source), budget);
+            }
+        }
+        if (extra) {
+            auto& lists = reply["extra"] = Json::array();
+            for (const auto& shapes : extra()) {
+                budget.charge(2 + 9ULL * shapes.size());
+                auto& refs = lists.emplace_back(Json::array());
+                for (const auto& shape : shapes) {
+                    refs.push_back(reference(shared, shape));
+                }
             }
         }
         return {input.id, std::move(reply), serialize(shared)};
@@ -482,6 +612,18 @@ public:
     }
 };
 
+Shapes operandsAfter(const TopoDS_Shape& group, int count)
+{
+    Shapes shapes;
+    for (TopoDS_Iterator it(group); it.More(); it.Next()) {
+        if (count-- <= 0) {
+            shapes.push_back(it.Value());
+        }
+    }
+    require(!shapes.empty());
+    return shapes;
+}
+
 Frame construct(const Frame& input, const TopoDS_Shape& base, const Table& sources)
 {
     const auto& data = input.metadata;
@@ -580,13 +722,156 @@ Frame construct(const Frame& input, const TopoDS_Shape& base, const Table& sourc
     }
     if (op == "loft") {
         require(base.ShapeType() == TopAbs_COMPOUND && base.NbChildren() >= 2);
-        BRepOffsetAPI_ThruSections maker(data.at("solid").get<bool>(), /*ruled=*/Standard_True);
-        for (TopoDS_Iterator it(base); it.More(); it.Next()) {
-            require(it.Value().ShapeType() == TopAbs_WIRE);
-            maker.AddWire(TopoDS::Wire(it.Value()));
+        const int named = index(data.at("named"), base.NbChildren() - 2, 0);
+        const auto profiles = operandsAfter(base, named);
+        BRepOffsetAPI_ThruSections maker(data.at("solid").get<bool>(), data.at("ruled").get<bool>());
+        maker.SetMaxDegree(data.at("maxDegree").get<int>());
+        const auto add = [&](const TopoDS_Shape& profile) {
+            if (profile.ShapeType() == TopAbs_VERTEX) {
+                maker.AddVertex(TopoDS::Vertex(profile));
+                return;
+            }
+            require(profile.ShapeType() == TopAbs_WIRE);
+            maker.AddWire(TopoDS::Wire(profile));
+        };
+        for (const auto& profile : profiles) {
+            add(profile);
+        }
+        if (data.at("closed").get<bool>()) {
+            add(profiles.front());
         }
         maker.Build();
-        return finish(input, base, sources, maker);
+        if (named == 0) {
+            return finish(input, base, sources, maker);
+        }
+        if (!maker.IsDone()) {
+            return failure(input.id, Failure::Model);
+        }
+        LoftHistory history(maker, profiles.front(), profiles.back());
+        return finish(input, base, sources, history);
+    }
+    if (op == "pipeShell") {
+        require(base.ShapeType() == TopAbs_COMPOUND);
+        const auto mode = static_cast<PipeMode>(index(data.at("mode"), int(PipeMode::Auxiliary), 0));
+        const int fixed = mode == PipeMode::Auxiliary ? 3 : 2;
+        const int named = index(data.at("named"), base.NbChildren() - fixed, 0);
+        const auto shapes = operandsAfter(base, named);
+        require(shapes.front().ShapeType() == TopAbs_WIRE);
+        BRepOffsetAPI_MakePipeShell maker(TopoDS::Wire(shapes.front()));
+        switch (mode) {
+            case PipeMode::Default:
+                break;
+            case PipeMode::Frenet:
+                maker.SetMode(Standard_True);
+                break;
+            case PipeMode::CorrectedFrenet:
+                maker.SetMode(Standard_False);
+                break;
+            case PipeMode::Fixed:
+                maker.SetMode(gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1), gp_Dir(1, 0, 0)));
+                break;
+            case PipeMode::Binormal: {
+                const auto& d = data.at("binormal");
+                require(d.is_array() && d.size() == 3);
+                maker.SetMode(gp_Dir(d[0].get<double>(), d[1].get<double>(), d[2].get<double>()));
+                break;
+            }
+            case PipeMode::Auxiliary:
+                require(shapes[1].ShapeType() == TopAbs_WIRE);
+                maker.SetMode(TopoDS::Wire(shapes[1]), data.at("curvilinear").get<bool>());
+                break;
+        }
+        maker.SetTransitionMode(static_cast<BRepBuilderAPI_TransitionMode>(
+            index(data.at("transition"), BRepBuilderAPI_RoundCorner, 0)));
+        if (const auto& t = data.at("tolerance"); !t.is_null()) {
+            require(t.is_array() && t.size() == 3);
+            maker.SetTolerance(t[0].get<double>(), t[1].get<double>(), t[2].get<double>());
+        }
+        for (std::size_t i = fixed - 1; i < shapes.size(); ++i) {
+            require(shapes[i].ShapeType() == TopAbs_WIRE || shapes[i].ShapeType() == TopAbs_VERTEX);
+            maker.Add(shapes[i]);
+        }
+        if (!maker.IsReady()) {
+            return failure(input.id, Failure::Model);
+        }
+        maker.Build();
+        if (data.at("solid").get<bool>()) {
+            maker.MakeSolid();
+        }
+        Extra ends;
+        if (data.at("ends").get<bool>()) {
+            ends = [&]() -> std::vector<Shapes> {
+                if (BRep_Tool::IsClosed(maker.Shape())) {
+                    return {};
+                }
+                TopTools_ListOfShape sections;
+                maker.Simulate(2, sections);
+                return {{sections.First(), sections.Last()}};
+            };
+        }
+        if (named == 0) {
+            const NoHistory history {maker.Shape(), {}};
+            return finish(input, base, sources, history, nullptr, ends);
+        }
+        QuietHistory history(maker);
+        return finish(input, base, sources, history, nullptr, ends);
+    }
+    if (op == "pipe") {
+        require(base.ShapeType() == TopAbs_COMPOUND && base.NbChildren() == 2);
+        const auto shapes = operandsAfter(base, 0);
+        require(shapes[0].ShapeType() == TopAbs_WIRE);
+        BRepOffsetAPI_MakePipe maker(TopoDS::Wire(shapes[0]), shapes[1], GeomFill_IsFrenet,
+                                     Standard_False);
+        const NoHistory history {maker.Shape(), {}};
+        return finish(input, base, sources, history);
+    }
+    if (op == "thickness") {
+        const double distance = data.at("offsetMm");
+        const double tolerance = data.at("toleranceMm");
+        require(std::isfinite(distance) && std::isfinite(tolerance) && tolerance > 0);
+        TopTools_ListOfShape faces;
+        for (const auto& face : sources.targets(data.at("faces"))) {
+            require(face.ShapeType() == TopAbs_FACE);
+            faces.Append(face);
+        }
+        BRepOffsetAPI_MakeThickSolid maker;
+        maker.MakeThickSolidByJoin(
+            base, faces, distance, tolerance,
+            static_cast<BRepOffset_Mode>(index(data.at("mode"), 2, 0)),
+            data.at("intersection").get<bool>(), data.at("selfIntersection").get<bool>(),
+            static_cast<GeomAbs_JoinType>(index(data.at("join"), 2, 0)));
+        QuietHistory history(maker);
+        return finish(input, base, sources, history);
+    }
+    if (op == "generalFuse") {
+        require(base.ShapeType() == TopAbs_COMPOUND);
+        const double fuzzy = data.at("fuzzyMm");
+        require(std::isfinite(fuzzy) && fuzzy >= 0);
+        TopTools_ListOfShape arguments;
+        for (const auto& shape : operandsAfter(base, 0)) {
+            arguments.Append(shape);
+        }
+        OSD_Parallel::SetUseOcctThreads(Standard_True);
+        BRepAlgoAPI_BuilderAlgo maker;
+        maker.SetRunParallel(Standard_True);
+        maker.SetNonDestructive(Standard_True);
+        maker.SetArguments(arguments);
+        if (fuzzy > 0) {
+            maker.SetFuzzyValue(fuzzy);
+        }
+        maker.Build();
+        if (!maker.IsDone()) {
+            return failure(input.id, Failure::Model);
+        }
+        QuietHistory history(maker);
+        return finish(input, base, sources, history, nullptr, [&] {
+            std::vector<Shapes> images;
+            for (const auto& shape : arguments) {
+                const auto& modified = maker.Modified(shape);
+                images.emplace_back(modified.begin(), modified.end());
+            }
+            return images;
+        });
     }
     const bool chamfer = data.at("operation") == "chamfer";
     require(chamfer || data.at("operation") == "fillet");
@@ -649,7 +934,7 @@ Frame build(const Frame& input)
     const auto base = resolve(set, data.at("base"));
     Table sources(base);
     sources.verify(set, data.at("sources"));
-    if (isBoolean(data.at("operation")) || isLoose(data.at("operation"))) {
+    if (isBoolean(data.at("operation")) || data.contains("operands")) {
         verifyOperands(set, base, data.at("operands"));
     }
     try {
@@ -756,11 +1041,67 @@ Frame wireOffsetRequest(std::uint64_t id, const TopoDS_Shape& source, const Shap
                          {"source", !source.IsNull()}, {"operands", nullptr}});
 }
 
-Frame loftRequest(std::uint64_t id, const Shapes& wires, bool solid)
+Frame loftRequest(std::uint64_t id, const Shapes& named, const Shapes& profiles, const Loft& params)
 {
-    require(wires.size() >= 2);
-    return encodeSource(id, compound(wires),
-                        {{"operation", "loft"}, {"solid", solid}, {"operands", nullptr}});
+    require(profiles.size() >= 2);
+    auto operands = named;
+    operands.insert(operands.end(), profiles.begin(), profiles.end());
+    return encodeSource(id, compound(operands),
+                        {{"operation", "loft"}, {"solid", params.solid}, {"ruled", params.ruled},
+                         {"closed", params.closed}, {"maxDegree", params.maxDegree},
+                         {"named", named.size()}, {"operands", nullptr}});
+}
+
+Frame pipeShellRequest(std::uint64_t id, const Shapes& named, const TopoDS_Shape& spine,
+                       const Shapes& profiles, const PipeShell& params)
+{
+    require(!profiles.empty());
+    auto operands = named;
+    operands.push_back(spine);
+    Json data = {{"operation", "pipeShell"}, {"mode", int(params.mode)},
+                 {"transition", params.transition}, {"tolerance", nullptr},
+                 {"solid", params.solid}, {"ends", params.ends}, {"named", named.size()},
+                 {"operands", nullptr}};
+    if (params.tolerance) {
+        for (double value : *params.tolerance) {
+            require(std::isfinite(value));
+        }
+        data["tolerance"] = *params.tolerance;
+    }
+    if (params.mode == PipeMode::Binormal) {
+        data["binormal"] = {params.binormal.X(), params.binormal.Y(), params.binormal.Z()};
+    }
+    if (params.mode == PipeMode::Auxiliary) {
+        operands.push_back(params.auxiliary);
+        data["curvilinear"] = params.curvilinear;
+    }
+    operands.insert(operands.end(), profiles.begin(), profiles.end());
+    return encodeSource(id, compound(operands), std::move(data));
+}
+
+Frame pipeRequest(std::uint64_t id, const TopoDS_Shape& spine, const TopoDS_Shape& profile)
+{
+    return encodeSource(id, compound({spine, profile}),
+                        {{"operation", "pipe"}, {"operands", nullptr}});
+}
+
+Frame thicknessRequest(std::uint64_t id, const TopoDS_Shape& source, const Shapes& faces,
+                       const Offset& params)
+{
+    require(!faces.empty());
+    return encodeSource(id, source,
+                        {{"operation", "thickness"}, {"offsetMm", params.distance},
+                         {"toleranceMm", params.tolerance}, {"intersection", params.intersection},
+                         {"selfIntersection", params.selfIntersection}, {"mode", params.mode},
+                         {"join", params.join}},
+                        {}, {}, faces);
+}
+
+Frame generalFuseRequest(std::uint64_t id, const Shapes& operands, double fuzzy)
+{
+    require(!operands.empty() && std::isfinite(fuzzy) && fuzzy >= 0);
+    return encodeSource(id, compound(operands),
+                        {{"operation", "generalFuse"}, {"fuzzyMm", fuzzy}, {"operands", nullptr}});
 }
 
 Frame offsetRequest(std::uint64_t id, const TopoDS_Shape& source, const Offset& params)
@@ -826,8 +1167,17 @@ try {
             if (op == "fillet") {
                 throw Error(Failure::Model, "Fillet construction failed");
             }
-            if (isBoolean(op)) {
+            if (isBoolean(op) || op == "generalFuse") {
                 throw Error(Failure::Model, "Boolean operation failed");
+            }
+            if (op == "pipe" || op == "pipeShell") {
+                throw Error(Failure::Model, "Pipe could not be built");
+            }
+            if (op == "thickness") {
+                throw Error(Failure::Model, "Failed to make thick solid");
+            }
+            if (op == "loft") {
+                throw Error(Failure::Model, "Loft could not be built");
             }
             throw Error(Failure::Model, "OCCT construction failed");
         }
@@ -844,7 +1194,7 @@ try {
     require(sameReferences(data.at("sources"), input.metadata.at("sources"), looseSource));
     BinTools_ShapeSet set;
     deserialize(reply.geometry, set);
-    Result result {resolve(set, data.at("base")), resolve(set, data.at("result")), {}};
+    Result result {resolve(set, data.at("base")), resolve(set, data.at("result")), {}, {}};
     if (input.metadata.contains("operands")) {
         // Operand order determines both the cut argument and the FreeCAD tags.
         require(sameReferences(data.at("operands"), input.metadata.at("operands"), looseSource));
@@ -897,6 +1247,21 @@ try {
             row.at("deleted").get<bool>(),
             std::move(images)
         });
+    }
+    if (data.contains("extra")) {
+        const auto& op = input.metadata.at("operation");
+        const auto& lists = data.at("extra");
+        require(lists.is_array());
+        require(op == "generalFuse"
+                    ? lists.size() == std::size_t(result.source.NbChildren())
+                    : op == "pipeShell" && input.metadata.at("ends") == true && lists.size() <= 1);
+        for (const auto& refs : lists) {
+            require(refs.is_array() && (op == "generalFuse" || refs.size() == 2));
+            auto& shapes = result.extra.emplace_back();
+            for (const auto& ref : refs) {
+                shapes.push_back(resolve(set, ref));
+            }
+        }
     }
     return result;
 }
