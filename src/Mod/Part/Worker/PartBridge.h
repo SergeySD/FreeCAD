@@ -4,6 +4,8 @@
 // Application side only. Never link the standalone worker to FreeCAD or Qt.
 #include "Client.h"
 #include <App/Application.h>
+#include <Base/Console.h>
+#include <Base/Exception.h>
 #include <Base/Sequencer.h>
 #include <Mod/Part/App/TopoShape.h>
 #include <QDir>
@@ -61,5 +63,49 @@ private:
     const std::vector<OcctWorker::History>& rows;
     NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> indices;
 };
+
+// Write the named shape to result only after a valid reply. Rebind source to the
+// decoded copy that shares topology with it. The caller's name goes to the log.
+inline void dressUp(
+    Part::TopoShape& result,
+    Part::TopoShape& source,
+    const std::vector<Part::TopoShape>& edges,
+    const Sizes& sizes,
+    const Chamfer* chamfer,
+    const char* caller,
+    const char* op
+)
+{
+    if (edges.empty()) {
+        throw Base::CADKernelError("There are no suitable edges for chamfer or fillet");
+    }
+    Shapes selection;
+    selection.reserve(edges.size());
+    for (const auto& edge : edges) {
+        selection.push_back(edge.getShape());
+    }
+
+    try {
+        const auto client = applicationClient();
+        const auto reply = chamfer ? client.chamfer(source.getShape(), selection, sizes, *chamfer)
+                                   : client.fillet(source.getShape(), selection, sizes);
+        // The decoder validated the indexed source table. Preserve FreeCAD's
+        // original names, tag and string hasher on the decoded copy.
+        source.setShape(reply.source, /*resetElementMap=*/false);
+        const HistoryMapper history(reply.history);
+        Part::TopoShape candidate(result.Tag, result.Hasher);
+        candidate.makeShapeWithElementMap(reply.shape, history, {source}, op);
+        Base::Console().log("OCCT worker: {} reply received\n", caller);
+        client.checkCancellation();
+        result = candidate;
+    }
+    catch (const Error& error) {
+        if (error.code == Failure::Cancelled) {
+            throw Base::AbortException("User aborted");
+        }
+        // Do not repeat an operation that may have killed the child in FreeCAD.
+        throw Base::CADKernelError(error.what());
+    }
+}
 
 }  // namespace OcctWorker

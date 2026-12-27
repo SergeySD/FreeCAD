@@ -42,8 +42,9 @@ struct Client
     Frame exchange(const Frame& input) const;
     Result booleanOperation(const Shapes& operands, BooleanOp op, double fuzzy) const;
     Result offset(const TopoDS_Shape& source, const Offset& params) const;
-    Result chamfer(const TopoDS_Shape& base, const Shapes& edges, const Chamfer& params) const;
-    Result fillet(const TopoDS_Shape& base, const Shapes& edges, double radius) const;
+    Result chamfer(const TopoDS_Shape& base, const Shapes& edges, const Sizes& sizes,
+                   const Chamfer& params) const;
+    Result fillet(const TopoDS_Shape& base, const Shapes& edges, const Sizes& radii) const;
 
 private:
     Result compute(const Frame& input) const;

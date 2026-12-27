@@ -17,7 +17,7 @@ int main(int argc, char** argv)
     alarm(10);
     if (argc == 2 && std::string_view(argv[1]) == "--request") {
         auto box = BRepPrimAPI_MakeBox(10, 10, 10).Shape();
-        auto input = request(1, box, {TopExp_Explorer(box, TopAbs_EDGE).Current()}, 1);
+        auto input = request(1, box, {TopExp_Explorer(box, TopAbs_EDGE).Current()}, {{1, 1}});
         std::cout << encode(input, Kind::Request);
         return 0;
     }

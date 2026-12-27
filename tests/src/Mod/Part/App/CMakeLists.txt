@@ -69,6 +69,11 @@ if(TARGET FreeCADOcctWorker)
     target_compile_definitions(Part_tests_run PRIVATE
         FCOW_TEST_PROGRAM="$<TARGET_FILE:FreeCADOcctWorker>")
     add_dependencies(Part_tests_run FreeCADOcctWorker)
+    # The default policy skips the tests of the local fillet and chamfer guards.
+    add_test(NAME OcctFaultHandlerLocal COMMAND Part_tests_run --gtest_filter=OcctFaultHandlerTest.*)
+    set_tests_properties(OcctFaultHandlerLocal PROPERTIES
+        ENVIRONMENT "FREECAD_OCCT_WORKER=off"
+        FAIL_REGULAR_EXPRESSION "SKIPPED;FAILED;Running 0 tests")
 
     add_executable(OcctWorkerFaultFixture OcctWorkerFaultFixture.cpp)
     target_include_directories(OcctWorkerFaultFixture PRIVATE ${CMAKE_SOURCE_DIR}/src/Mod/Part/Worker)

@@ -305,7 +305,11 @@ protected:
         for (const auto& edge : selected) {
             selection.push_back(edge.getShape());
         }
-        const auto reply = worker.fillet(source.getShape(), selection, radius);
+        const auto reply = worker.fillet(
+            source.getShape(),
+            selection,
+            OcctWorker::Sizes(selection.size(), {radius, radius})
+        );
         TopoShape copy(reply.source, source.Tag, source.Hasher);
         copy.setElementMap(source.getElementMap());
         ASSERT_TRUE(sameTargets(source, copy));
@@ -340,7 +344,12 @@ TEST_F(FilletRoundTrip, namesFromPreviousFillet)
     TopoShape first;
     first.makeElementFillet(box, {box.getSubTopoShape(TopAbs_EDGE, 1)}, 1, 1);
     first.Tag = 2;
-    const int opposite = first.findShape(box.getSubShape(TopAbs_EDGE, 3));
+    // An isolated fillet does not share topology with its source, so compare positions.
+    const auto target = center(box.getSubShape(TopAbs_EDGE, 3));
+    int opposite = static_cast<int>(first.countSubShapes(TopAbs_EDGE));
+    while (opposite > 0 && !center(first.getSubShape(TopAbs_EDGE, opposite)).IsEqual(target, 1e-7)) {
+        --opposite;
+    }
     ASSERT_GT(opposite, 0);
     compare(first, {opposite}, 1);
 }

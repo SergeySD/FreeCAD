@@ -62,4 +62,15 @@ if(BUILD_PART)
         set_tests_properties(PythonModelingSignalHandlers PROPERTIES
             ENVIRONMENT_MODIFICATION "${_test_env_mod}")
     endif()
+    if(TARGET FreeCADOcctWorker)
+        # With the worker on, the modeling calls bypass the local signal guards.
+        add_test(
+            NAME PythonModelingSignalHandlersLocal
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/PythonSignalHandlers.py
+                    $<TARGET_FILE_DIR:FreeCADMainPy> $<TARGET_FILE_DIR:Part>
+        )
+        set_tests_properties(PythonModelingSignalHandlersLocal PROPERTIES
+            TIMEOUT 60
+            ENVIRONMENT "FREECAD_OCCT_WORKER=off")
+    endif()
 endif()

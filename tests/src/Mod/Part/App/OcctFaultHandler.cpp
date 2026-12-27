@@ -37,6 +37,9 @@
 # include <Mod/Part/App/PartFeature.h>
 # include <Mod/Part/App/TopoShape.h>
 # include <src/App/InitApplication.h>
+# ifdef FCOW_TEST_PROGRAM
+#  include <Mod/Part/Worker/PartBridge.h>
+# endif
 
 # include "PartTestHelpers.h"
 
@@ -232,6 +235,16 @@ public:
     }
 };
 
+// The injected curve cannot cross a process boundary. CTest repeats these tests with isolation off.
+# ifdef FCOW_TEST_PROGRAM
+#  define SKIP_IF_ISOLATED(operation) \
+      if (OcctWorker::enabled(OcctWorker::Operation::operation)) { \
+          GTEST_SKIP() << "Requires FREECAD_OCCT_WORKER=off"; \
+      }
+# else
+#  define SKIP_IF_ISOLATED(operation)
+# endif
+
 class OcctFaultHandlerTest: public ::testing::Test, public PartTestHelpers::PartTestHelperClass
 {
 protected:
@@ -287,6 +300,7 @@ TEST_F(OcctFaultHandlerTest, busErrorFailsRecomputeAndResetsStatus)
 # if OCC_VERSION_HEX >= 0x080000
 TEST_F(OcctFaultHandlerTest, faultInFilletWrapperOutsideRecomputeThrows)
 {
+    SKIP_IF_ISOLATED(Fillet)
     // Python's Shape.makeFillet reaches this wrapper with no recompute guard around it
     FaultingLine::faultInFreeCadGuard = true;
     const Part::TopoShape box(faultingBox());
@@ -301,6 +315,7 @@ TEST_F(OcctFaultHandlerTest, faultInFilletWrapperOutsideRecomputeThrows)
 
 TEST_F(OcctFaultHandlerTest, faultInChamferWrapperOutsideRecomputeThrows)
 {
+    SKIP_IF_ISOLATED(Chamfer)
     FaultingLine::faultInFreeCadGuard = true;
     const Part::TopoShape box(faultingBox());
     const std::vector<Part::TopoShape> edges {box.getSubTopoShape(TopAbs_EDGE, 1)};
@@ -315,6 +330,7 @@ TEST_F(OcctFaultHandlerTest, faultInChamferWrapperOutsideRecomputeThrows)
 
 TEST_F(OcctFaultHandlerTest, faultInsideOcctTryBlockFailsFillet)
 {
+    SKIP_IF_ISOLATED(Fillet)
     auto base = _doc->addObject<Part::Feature>();
     base->Shape.setValue(faultingBox());
     auto fillet = _doc->addObject<Part::Fillet>();

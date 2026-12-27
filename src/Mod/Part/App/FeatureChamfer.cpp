@@ -35,6 +35,10 @@
 #include "OcctFaultHandler.h"
 #include "TopoShapeOpCode.h"
 
+#ifdef FC_USE_OCCT_WORKER
+# include <Mod/Part/Worker/PartBridge.h>
+#endif
+
 
 using namespace Part;
 
@@ -53,13 +57,14 @@ App::DocumentObjectExecReturn* Chamfer::execute()
         TopoShape baseTopoShape
             = Feature::getTopoShape(link, ShapeOption::ResolveLink | ShapeOption::Transform);
         const auto& baseShape = baseTopoShape.getShape();
-        BRepFilletAPI_MakeChamfer mkChamfer(baseShape);
         TopTools_IndexedDataMapOfShapeListOfShape mapEdgeFace;
         TopExp::MapShapesAndAncestors(baseShape, TopAbs_EDGE, TopAbs_FACE, mapEdgeFace);
         TopTools_IndexedMapOfShape mapOfEdges;
         std::vector<Part::FilletElement> edges = Edges.getValues();
         TopExp::MapShapes(baseShape, TopAbs_EDGE, mapOfEdges);
         std::string fullErrMsg;
+        std::vector<TopoShape> selected;
+        std::vector<TopoDS_Shape> faces;
 
         const auto& vals = EdgeLinks.getSubValues();
         const auto& subs = EdgeLinks.getShadowSubs();
@@ -93,10 +98,12 @@ App::DocumentObjectExecReturn* Chamfer::execute()
             if (edge.IsNull()) {
                 return new App::DocumentObjectExecReturn("Invalid edge link");
             }
-            double radius1 = info.radius1;
-            double radius2 = info.radius2;
-            const TopoDS_Face& face = TopoDS::Face(mapEdgeFace.FindFromKey(edge).First());
-            mkChamfer.Add(radius1, radius2, TopoDS::Edge(edge), face);
+            const auto& adjacent = mapEdgeFace.FindFromKey(edge);
+            if (adjacent.IsEmpty()) {
+                return new App::DocumentObjectExecReturn("Chamfer edge has no adjacent face");
+            }
+            selected.emplace_back(edge);
+            faces.push_back(adjacent.First());
         }
 
         if (!fullErrMsg.empty()) {
@@ -104,6 +111,38 @@ App::DocumentObjectExecReturn* Chamfer::execute()
         }
         Edges.setValues(edges);
 
+#ifdef FC_USE_OCCT_WORKER
+        if (OcctWorker::enabled(OcctWorker::Operation::Chamfer)) {
+            OcctWorker::Sizes sizes;
+            for (const auto& info : edges) {
+                sizes.emplace_back(info.radius1, info.radius2);
+            }
+            const OcctWorker::Chamfer params {std::move(faces), /*byAngle=*/false};
+            TopoShape res(0);
+            OcctWorker::dressUp(
+                res,
+                baseTopoShape,
+                selected,
+                sizes,
+                &params,
+                "Part chamfer",
+                Part::OpCodes::Chamfer
+            );
+            this->Shape.setValue(res);
+            Base::Console().log("OCCT worker: Part chamfer completed\n");
+            return Part::FilletBase::execute();
+        }
+#endif
+
+        BRepFilletAPI_MakeChamfer mkChamfer(baseShape);
+        for (std::size_t n = 0; n < edges.size(); ++n) {
+            mkChamfer.Add(
+                edges[n].radius1,
+                edges[n].radius2,
+                TopoDS::Edge(selected[n].getShape()),
+                TopoDS::Face(faces[n])
+            );
+        }
         TopoDS_Shape shape;
         Part::catchOcctFaults([&] { shape = mkChamfer.Shape(); });
         if (shape.IsNull()) {
@@ -113,6 +152,12 @@ App::DocumentObjectExecReturn* Chamfer::execute()
         TopoShape res(0);
         this->Shape.setValue(res.makeElementShape(mkChamfer, baseTopoShape, Part::OpCodes::Chamfer));
         return Part::FilletBase::execute();
+    }
+    catch (const Base::AbortException&) {
+        throw;
+    }
+    catch (const Base::Exception& e) {
+        return new App::DocumentObjectExecReturn(e.what());
     }
     catch (Standard_Failure& e) {
         return new App::DocumentObjectExecReturn(e.GetMessageString());

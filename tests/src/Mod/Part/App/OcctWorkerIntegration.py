@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
-"""Run each policy in a fresh FreeCADCmd, with all four operations per process."""
+"""Run each policy in a fresh FreeCADCmd, with all operations per process."""
+import contextlib
 import json
 import math
 import os
@@ -167,6 +168,269 @@ def check_chamfer_links(case, folder):
     App.closeDocument(doc.Name)
 
 
+PART_KINDS = ("Fillet", "Chamfer")
+PART_SIZES = {
+    "FilletMany": [(1, 1, 1), (5, 2, 1), (9, 1, 3)],
+    "FilletStart": [(1, 0, 1)],
+    "FilletEnd": [(1, 1, 0)],
+    "ChamferMany": [(1, 1, 1), (5, 2, 1), (9, 1, 3)],
+    "ChamferShort": [(1, 1, 2)],
+    "ChamferLong": [(1, 2, 1)],
+}
+
+
+def part_feature(doc, kind, base, edges, name="Result"):
+    feature = doc.addObject("Part::" + kind, name)
+    feature.Base = base
+    feature.Edges = edges
+    return feature
+
+
+def describe(shape):
+    """Volume, counts and the geometry behind every mapped name."""
+    assert shape.isValid() and shape.ElementMap
+    names = {}
+    for name, index in shape.ElementMap.items():
+        element = shape.getElement(index)
+        points = sorted([round(x, 6) for x in v.Point] for v in element.Vertexes)
+        names[name] = [index, element.ShapeType, element.Orientation, points,
+                       element.Length, element.Area]
+    return [shape.Volume, len(shape.Solids), len(shape.Faces), len(shape.Edges),
+            len(shape.Vertexes), names]
+
+
+def same(actual, expected):
+    """Approximated fillet strips can differ slightly after the transfer to the worker."""
+    if isinstance(actual, dict):
+        return actual.keys() == expected.keys() and all(same(actual[k], expected[k]) for k in actual)
+    if isinstance(actual, list):
+        return len(actual) == len(expected) and all(map(same, actual, expected))
+    if isinstance(actual, float):
+        return math.isclose(actual, expected, rel_tol=1e-9, abs_tol=1e-6)
+    return actual == expected
+
+
+def raised(call):
+    try:
+        call()
+    except BaseException as error:  # FreeCADAbort is not an Exception.
+        return str(error)
+    raise AssertionError("Unexpected success")
+
+
+def check_part(case, folder):
+    """Compare sizes, names and saved links of the Part features and script calls with OFF."""
+    import FreeCAD as App
+
+    seed = folder / "part.FCStd"
+    if case == "off":
+        doc = App.newDocument("PartDressUp")
+        box = doc.addObject("Part::Box", "Box")
+        box.Placement = App.Placement(App.Vector(1, 2, 3), App.Rotation(App.Vector(1, 1, 0), 30))
+        doc.recompute()
+        for name, edges in PART_SIZES.items():
+            part_feature(doc, "Fillet" if name.startswith("Fillet") else "Chamfer", box, edges, name)
+        doc.recompute()
+        refs = doc.addObject("App::FeaturePython", "References")
+        for name in PART_SIZES:
+            feature = doc.getObject(name)
+            for i, label in enumerate(feature.Shape.ElementMap.values()):
+                refs.addProperty("App::PropertyLinkSubGlobal", f"{name}Link{i}")
+                setattr(refs, f"{name}Link{i}", (feature, [label]))
+        doc.recompute()
+        doc.saveAs(str(seed))
+        App.closeDocument(doc.Name)
+
+    doc = App.openDocument(str(seed))
+
+    def snapshot():
+        found = {}
+        for name in PART_SIZES:
+            feature = doc.getObject(name)
+            assert feature.isValid(), (name, feature.getStatusString())
+            assert "Touched" not in feature.State, name
+            found[name] = [describe(feature.Shape), [round(x, 6) for x in feature.Placement.Matrix.A]]
+        links = [prop for prop in doc.References.PropertiesList if "Link" in prop]
+        assert len(links) > 150, len(links)
+        for prop in links:
+            feature, (name,) = getattr(doc.References, prop)
+            assert prop.startswith(feature.Name)
+            found[prop] = [name, feature.Shape.getElementMappedName(name)]
+        return found
+
+    saved = snapshot()
+    for name in PART_SIZES:
+        doc.getObject(name).touch()
+    doc.recompute()
+    assert same(snapshot(), saved)
+    for name, volume in (("FilletStart", 999.24045), ("FilletEnd", 999.24045),
+                         ("ChamferShort", 990), ("ChamferLong", 990)):
+        assert math.isclose(doc.getObject(name).Shape.Volume, volume, abs_tol=1e-5), name
+
+    doc.Box.Placement.Base = App.Vector(4, 5, 6)
+    doc.FilletMany.Edges = [(1, 2, 1), (5, 1, 1), (9, 2, 2)]
+    doc.ChamferMany.Edges = [(1, 2, 1), (5, 1, 1), (9, 2, 2)]
+    doc.recompute()
+    changed = snapshot()
+    assert not same(changed, saved)
+    path = Path.cwd() / "part-changed.FCStd"
+    doc.saveAs(str(path))
+    App.closeDocument(doc.Name)
+    doc = App.openDocument(str(path))
+    assert same(snapshot(), changed)
+
+    shape = doc.Box.Shape
+    edges = [shape.Edges[i] for i in (0, 4, 8)]
+    scripts = [describe(result) for result in (
+        shape.makeFillet(1, 2, edges), shape.makeFillet(1, edges),
+        shape.makeChamfer(1, 2, edges), shape.makeChamfer(2, 1, edges), shape.makeChamfer(1, edges),
+    )]
+    App.closeDocument(doc.Name)
+    baseline = folder / "part.json"
+    if case == "off":
+        baseline.write_text(json.dumps([saved, changed, scripts]))
+    else:
+        assert same([saved, changed, scripts], json.loads(baseline.read_text()))
+
+
+def check_part_errors(case):
+    """A modelling error keeps the last shape. A worker message must not hide the cause."""
+    import FreeCAD as App
+
+    doc = App.newDocument("PartErrors")
+    box = doc.addObject("Part::Box", "Box")
+    sphere = doc.addObject("Part::Sphere", "Sphere")
+    doc.recompute()
+    for kind in PART_KINDS:
+        expected = kind + " construction failed" if case == "all" else ""
+        feature = part_feature(doc, kind, box, [(1, 1, 1)])
+        doc.recompute()
+        previous = feature.Shape
+        assert feature.isValid()
+        for base, edges in ((box, [(1, 100, 100)]), (sphere, [(1, 0.3, 0.3)]),
+                            (sphere, [(2, 0.3, 0.3)]), (sphere, [(3, 0.3, 0.3)])):
+            feature.Base, feature.Edges = base, edges
+            doc.recompute()
+            status = feature.getStatusString()
+            assert not feature.isValid() and expected in status, (kind, edges, status)
+            assert "OCCT worker message" not in status
+            assert feature.Shape.isSame(previous)
+        feature.Base, feature.Edges = box, []
+        doc.recompute()
+        status = feature.getStatusString()
+        assert not feature.isValid() and "no suitable edges" in status, (kind, status)
+        feature.Edges = [(1, 2, 2)]
+        doc.recompute()
+        assert feature.isValid() and feature.Shape.Volume < previous.Volume
+
+        make = "make" + kind
+        assert expected in raised(lambda: getattr(box.Shape, make)(100, box.Shape.Edges[:1]))
+        for edge in sphere.Shape.Edges:
+            message = raised(lambda: getattr(sphere.Shape, make)(0.3, [edge]))
+            assert "OCCT worker message" not in message, message
+        assert "is not an edge" in raised(lambda: getattr(box.Shape, make)(1, box.Shape.Faces[:1]))
+    App.closeDocument(doc.Name)
+
+
+def check_part_cancellation(kind, cancel):
+    import FreeCAD as App
+
+    doc = App.newDocument("PartCancel")
+    box = doc.addObject("Part::Box", "Box")
+    doc.recompute()
+    feature = part_feature(doc, kind, box, [(1, 1, 1)])
+    doc.recompute()
+    for after_reply in (False, True):
+        previous, placement = feature.Shape, feature.Placement
+        box.Placement.Base = App.Vector(3 + after_reply, 0, 0)
+        box.recompute()
+        feature.Edges = [(1, 2 + after_reply, 2 + after_reply)]
+        assert cancel.cancelRecompute(feature, after_reply) == after_reply
+        assert feature.getStatusString() == "User abort"
+        assert feature.Shape.isSame(previous) and feature.Placement == placement
+        doc.recompute()
+        assert feature.isValid() and feature.Shape.Volume < previous.Volume
+        assert math.isclose(feature.Shape.BoundBox.XMin, 3 + after_reply, abs_tol=1e-6)
+
+    class Script:
+        def recompute(self):
+            getattr(box.Shape, "make" + kind)(1, box.Shape.Edges[:1])
+
+    for after_reply in (False, True):
+        assert "abort" in raised(lambda: cancel.cancelRecompute(Script(), after_reply)).lower()
+    Script().recompute()
+    App.closeDocument(doc.Name)
+
+
+def check_part_missing():
+    import FreeCAD as App
+
+    doc = App.newDocument("PartMissing")
+    box = doc.addObject("Part::Box", "Box")
+    doc.recompute()
+    for kind in PART_KINDS:
+        feature = part_feature(doc, kind, box, [(1, 1, 1)])
+        doc.recompute()
+        assert not feature.isValid() and feature.Shape.isNull(), kind
+        assert "Cannot start OCCT worker" in feature.getStatusString()
+        message = raised(lambda: getattr(box.Shape, "make" + kind)(1, box.Shape.Edges[:1]))
+        assert "Cannot start OCCT worker" in message, message
+    App.closeDocument(doc.Name)
+
+
+def check_part_crash():
+    """Every crash must stay in its own operation. check_crash() installed the helper link."""
+    import FreeCAD as App
+
+    helper = Path.cwd().parent / "bin" / "FreeCADOcctWorker"
+
+    @contextlib.contextmanager
+    def crashing():
+        helper.unlink()
+        helper.symlink_to(os.environ["FCOW_FAULT_FIXTURE"])
+        try:
+            yield
+        finally:
+            helper.unlink()
+            helper.symlink_to(os.environ["FCOW_REAL_HELPER"])
+
+    other = App.newDocument("Unsaved")
+    marker = other.addObject("Part::Box", "Marker")
+    marker.Length = 42
+    other.recompute()
+    untouched = marker.Shape
+    doc = App.newDocument("PartRecovery")
+    box = doc.addObject("Part::Box", "Box")
+    doc.recompute()
+    for kind in PART_KINDS:
+        feature = part_feature(doc, kind, box, [(1, 1, 1)])
+        doc.recompute()
+        assert feature.isValid(), feature.getStatusString()
+        previous, placement = feature.Shape, feature.Placement
+        box.Placement.Base = box.Placement.Base + App.Vector(5, 0, 0)
+        feature.Edges = [(1, 2, 1)]
+        source = box.Shape
+
+        def script(source=source, kind=kind):
+            return getattr(source, "make" + kind)(1, 2, source.Edges[:1])
+
+        with crashing():
+            doc.recompute()
+            assert "OCCT worker exited abnormally" in raised(script)
+        assert not feature.isValid()
+        assert "OCCT worker exited abnormally" in feature.getStatusString()
+        assert feature.Shape.isSame(previous) and feature.Placement == placement
+        assert marker.Length.Value == 42 and marker.Shape.isSame(untouched) and not other.FileName
+        feature.touch()
+        doc.recompute()
+        assert feature.isValid() and feature.Shape.isValid()
+        assert feature.Shape.Volume < previous.Volume
+        assert math.isclose(feature.Shape.BoundBox.XMin, box.Placement.Base.x, abs_tol=1e-6)
+        assert script().isValid()
+    App.closeDocument(doc.Name)
+    App.closeDocument(other.Name)
+
+
 def check_rejected_result(kind):
     import FreeCAD as App
 
@@ -323,6 +587,7 @@ def exercise(case):
 
     if case == "crash":
         check_crash()
+        check_part_crash()
         print("WORKER_TEST_OK", case)
         return
 
@@ -374,9 +639,14 @@ def exercise(case):
                 assert shape.ElementMap, name
         finally:
             App.closeDocument(doc.Name)
-    if case != "missing":
+    if case == "missing":
+        check_part_missing()
+    else:
+        check_part(case, Path.cwd().parent)
         check_fillet(case, Path.cwd().parent)
         check_chamfer_links(case, Path.cwd().parent)
+    if case in ("off", "all"):
+        check_part_errors(case)
     if case == "all":
         import importlib.util
 
@@ -386,6 +656,7 @@ def exercise(case):
         for kind in ("Fillet", "Chamfer"):
             check_rejected_result(kind)
             check_cancellation(kind, cancel)
+            check_part_cancellation(kind, cancel)
         check_recovery_suite()
     print("WORKER_TEST_OK", case)
 
@@ -419,6 +690,7 @@ def run(command, fixture, cancel):
             if case == "default":
                 env.pop("FREECAD_OCCT_WORKER")
                 env.pop("FREECAD_OCCT_WORKER_PERSISTENT", None)
+            if case in ("default", "off"):
                 exe = isolated
                 helper = isolated.with_name("FreeCADOcctWorker")
                 launches = home / "launches"
@@ -432,21 +704,26 @@ def run(command, fixture, cancel):
             if proc.returncode or "WORKER_TEST_OK " + case not in proc.stdout:
                 raise RuntimeError(case + "\n" + proc.stdout[-1800:])
             text = log.read_text(errors="replace")
-            if case == "default":
+            if case in ("default", "off"):
                 helper.unlink()
-                # All four operations and both saved documents share one worker.
+            if case == "off":
+                assert not launches.exists()
+            if case == "default":
+                # All operations and all saved documents share one worker.
                 assert len(launches.read_text().splitlines()) == 1
             if case == "crash":
                 if "OCCT worker exited abnormally" not in text:
                     raise RuntimeError("Missing worker crash diagnostic")
                 continue
             if case == "all":
-                for op in ("fillet", "chamfer"):
+                for op in ("fillet", "chamfer", "Part fillet", "Part chamfer"):
                     replies = text.count(f"OCCT worker: {op} reply received")
                     published = text.count(f"OCCT worker: {op} completed")
                     if replies <= published:
                         raise RuntimeError(f"Rejected {op} replies counted as successful")
-            for op in ("fillet", "chamfer", "boolean", "offset"):
+                if "OCCT computation cancelled" in text:
+                    raise RuntimeError("Cancellation reported as a modelling error")
+            for op in ("fillet", "chamfer", "boolean", "offset", "Part fillet", "Part chamfer"):
                 if ("OCCT worker: " + op + " completed" in text) != (case in ("all", "default")):
                     raise RuntimeError(f"Unexpected routing for {case} {op}")
 

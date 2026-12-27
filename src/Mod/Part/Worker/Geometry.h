@@ -3,6 +3,7 @@
 
 #include "Protocol.h"
 
+#include <utility>
 #include <vector>
 #include <TopoDS_Shape.hxx>
 
@@ -43,17 +44,18 @@ struct Offset
 Frame booleanRequest(std::uint64_t id, const Shapes& operands, BooleanOp op, double fuzzy);
 Frame offsetRequest(std::uint64_t id, const TopoDS_Shape& source, const Offset& params);
 
+// One pair per selected edge, in millimetres. The second value of a chamfer by angle is in radians.
+using Sizes = std::vector<std::pair<double, double>>;
+
 struct Chamfer
 {
     Shapes faces;  // One oriented, adjacent face per selected edge.
-    double distance;
-    double second;  // Radians for AddDA, millimetres for Add.
     bool byAngle;
 };
 
 Frame chamferRequest(std::uint64_t id, const TopoDS_Shape& base, const Shapes& edges,
-                     const Chamfer& params);
-Frame request(std::uint64_t id, const TopoDS_Shape& base, const Shapes& edges, double radius);
+                     const Sizes& sizes, const Chamfer& params);
+Frame request(std::uint64_t id, const TopoDS_Shape& base, const Shapes& edges, const Sizes& radii);
 Frame execute(const Frame& input);
 Result decode(const Frame& reply, const Frame& input);
 }  // namespace OcctWorker
