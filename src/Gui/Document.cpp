@@ -2627,17 +2627,21 @@ bool Document::canClose(bool checkModify, bool checkLink)
                     const QString docName = QString::fromStdString(getDocument()->Label.getStrValue());
                     const QString text
                         = (!docName.isEmpty()
-                               ? QObject::tr("Failed to save document '%1'. Would you like to cancel the closure?")
+                               ? QObject::tr(
+                                     "Failed to save document '%1'. If you close it now, its "
+                                     "unsaved changes will be lost.\n\nClose anyway?"
+                                 )
                                      .arg(docName)
                                : QObject::tr(
-                                     "Document saving failed. Would you like to cancel the closure?"
+                                     "Failed to save the document. If you close it now, its unsaved "
+                                     "changes will be lost.\n\nClose anyway?"
                                  ));
                     int ret = QMessageBox::question(
                         getActiveView(),
                         QObject::tr("Unable to save document"),
                         text,
                         QMessageBox::Discard | QMessageBox::Cancel,
-                        QMessageBox::Discard
+                        QMessageBox::Cancel
                     );
                     if (ret == QMessageBox::Discard) {
                         ok = true;
