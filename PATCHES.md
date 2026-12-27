@@ -4,7 +4,7 @@ This file records why each patch exists and how it was made, so a patch can be
 recreated by hand if a rebase becomes too hard. The patches are applied in the
 order of `patches.txt` on top of `origin/releases/FreeCAD-26-3`. Patches 18 and 22 depend on patch 3, patches 19 and 20 depend on patch 18, and
 patch 21 depends on patch 20, and patch 23 depends on patch 21. Patch 25 depends on patch 23,
-patch 26 on patch 25, and patch 27 on `patch/dressup-outside-body`. The rebuild script snapshots the parent revisions
+patch 26 on patch 25, patch 27 on `patch/dressup-outside-body`, and patch 28 on patch 23. The rebuild script snapshots the parent revisions
 before rebasing and replays only each branch's own commits.
 
 Status: patches 1-5, 7-13 and 15-17 are not merged upstream (2026-12-25). Patches 6 and
@@ -583,6 +583,12 @@ FreeCADCmd with `-t TestPartApp`, `-t TestPartDesignApp` and `-t TestSketcherApp
 
 GUI tests only, for the visibility of Pad, LinearPattern and Draft outside a Body.
 Run FreeCAD with `-t TestPartDesignGui.TestDressUpOutsideBody`.
+
+## 28. patch/occt-8-only
+
+CMake refuses OCCT older than 8.0. The OCCT 7 code of patch 3 is removed. Do not send this
+patch upstream: upstream still supports OCCT 7, and patch 3 keeps that support for its branch.
+The OCCT 7 checks in upstream files stay. Their removal would cause rebase conflicts.
 
 ---
 

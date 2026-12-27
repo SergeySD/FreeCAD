@@ -26,3 +26,4 @@ patch/occt-worker-part-dressup
 patch/nested-progress-cancel
 patch/occt-worker-part-boolean
 patch/occt-worker-wire-offset
+patch/occt-8-only

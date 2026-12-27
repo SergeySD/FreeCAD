@@ -25,7 +25,7 @@ patch_parent() {
     patch/occt-fillet-validity|patch/occt-worker-persistent) echo patch/occt-worker ;;
     patch/occt-worker-defaults) echo patch/occt-worker-persistent ;;
     patch/occt-worker-part-dressup) echo patch/occt-worker-defaults ;;
-    patch/occt-worker-part-boolean) echo patch/occt-worker-part-dressup ;;
+    patch/occt-worker-part-boolean|patch/occt-8-only) echo patch/occt-worker-part-dressup ;;
     patch/occt-worker-wire-offset) echo patch/occt-worker-part-boolean ;;
     patch/dressup-outside-body-tests) echo patch/dressup-outside-body ;;
     *) echo "$new" ;;
