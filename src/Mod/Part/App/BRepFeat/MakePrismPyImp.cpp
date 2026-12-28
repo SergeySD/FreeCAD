@@ -361,7 +361,7 @@ PyObject* MakePrismPy::curves(PyObject* args) const
             continue;
         }
         std::unique_ptr<GeomCurve> gc(Part::makeFromCurve(hC));
-        tuple.setItem(i, Py::asObject(gc->getPyObject()));
+        tuple.setItem(i - S.Lower(), Py::asObject(gc->getPyObject()));
     }
 
     return Py::new_reference_to(tuple);
