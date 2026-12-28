@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
 
-from Metadata import export
+from Metadata import export, class_declarations, forward_declarations
 from Base.PyObjectBase import PyObjectBase
 from typing import overload
 from Base.Vector import Vector
@@ -17,6 +17,13 @@ from Part.TopoShapeWire import TopoShapeWire
     Constructor=True,
     Delete=True,
 )
+@forward_declarations("""
+#include <Mod/Part/App/OcctCalls.h>
+""")
+@class_declarations("""
+public:
+    mutable OcctRecorder recorder {"filletAlgo2d"};
+""")
 class FilletAlgo(PyObjectBase):
     """
     Algorithm that creates fillet edge

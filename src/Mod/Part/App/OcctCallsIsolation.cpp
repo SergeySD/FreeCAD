@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 #include "OcctCalls.h"
 #include "OcctIsolation.h"
+#include "OcctProbes.h"
 
 #include <algorithm>
 #include <filesystem>
@@ -109,20 +110,39 @@ struct LongRequest
         // In a background thread the progress bar belongs to another operation.
         if (client.cancelRequested) {
             progress.emplace(text, 0);
-            client.cancelRequested = [] {
-                Base::Sequencer().checkAbort();
-                if (Base::Sequencer().wasCanceled()) {
-                    // The first call received the key. This one asks the user.
-                    Base::Sequencer().checkAbort();
-                }
-                return Base::Sequencer().wasCanceled();
-            };
+            client.cancelRequested = OcctWorker::askCancel;
         }
     }
 
     std::optional<Base::SequencerLauncher> progress;
     OcctWorker::Client client;
 };
+
+// The reader settings are global in OCCT. The preferences and scripts change them.
+Occt::Calls readerSettings()
+{
+    Occt::Calls calls;
+    for (const auto& [name, value] : Settings::Stats().Items()) {
+        const char* text = Interface_Static::CVal(name.ToCString());
+        if (text && !name.StartsWith("write.")) {
+            calls.push_back({name.ToCString(), {std::string(text)}});
+        }
+    }
+    return calls;
+}
+
+std::optional<Occt::Reply> sendRead(const std::string& algorithm, const Occt::Calls& calls)
+{
+    const LongRequest request("Reading file...");
+    auto reply = send(request.client, algorithm, calls, "file reader");
+    if (reply) {
+        for (const auto& [gravity, text] : reply->messages) {
+            Message::DefaultMessenger()->Send(text.c_str(), static_cast<Message_Gravity>(gravity));
+        }
+        checkModel(*reply);
+    }
+    return reply;
+}
 
 // The Python classes read these values without a check.
 bool complete(const std::string& algorithm, const std::string& call, const Occt::Reply& reply)
@@ -142,6 +162,9 @@ bool complete(const std::string& algorithm, const std::string& call, const Occt:
     if (algorithm == "hiddenLines") {
         return shapes == (call == "edges" ? 1 : 11);
     }
+    if (algorithm.ends_with("2d")) {
+        return call == "result" ? shapes == 3 : counts == 1;
+    }
     return shapes == 1;
 }
 #endif
@@ -151,24 +174,9 @@ std::optional<std::vector<TopoDS_Shape>> Part::readFile(const std::string& path,
 {
 #ifdef FC_USE_OCCT_WORKER
     if (OcctWorker::enabled(OcctWorker::Operation::Import)) {
-        Occt::Calls calls;
-        // The reader settings are global in OCCT. The preferences and scripts change them.
-        if (kind != FileKind::Brep) {
-            for (const auto& [name, value] : Settings::Stats().Items()) {
-                const char* text = Interface_Static::CVal(name.ToCString());
-                if (text && !name.StartsWith("write.")) {
-                    calls.push_back({name.ToCString(), {std::string(text)}});
-                }
-            }
-        }
+        auto calls = kind == FileKind::Brep ? Occt::Calls() : readerSettings();
         calls.push_back({"read", {std::filesystem::absolute(path).string(), int(kind), oneShape}});
-
-        const LongRequest request("Reading file...");
-        if (auto reply = send(request.client, "read", calls, "file reader")) {
-            for (const auto& [gravity, text] : reply->messages) {
-                Message::DefaultMessenger()->Send(text.c_str(), static_cast<Message_Gravity>(gravity));
-            }
-            checkModel(*reply);
+        if (auto reply = sendRead("read", calls)) {
             if (reply->counts.size() != 1 || (reply->counts[0] && oneShape && reply->shapes.size() != 1)) {
                 throw OcctWorkerError("Rejected OCCT worker message");
             }
@@ -180,6 +188,27 @@ std::optional<std::vector<TopoDS_Shape>> Part::readFile(const std::string& path,
     }
 #endif
     return Occt::readFile(path, kind, oneShape);
+}
+
+std::optional<std::string> Part::readDocument([[maybe_unused]] const DocumentFile& file)
+{
+#ifdef FC_USE_OCCT_WORKER
+    if (OcctWorker::enabled(OcctWorker::Operation::Import)) {
+        auto calls = readerSettings();
+        calls.push_back(
+            {"document",
+             {std::filesystem::absolute(file.path).string(),
+              int(file.kind),
+              file.codePage,
+              file.visibleOnly,
+              file.autoNaming}}
+        );
+        if (auto reply = sendRead("document", calls)) {
+            return std::move(reply->document);
+        }
+    }
+#endif
+    return {};
 }
 
 std::vector<TopoDS_Shape> Part::normalProjections(
@@ -262,18 +291,10 @@ std::vector<TopoDS_Shape> Part::projectFaces(
 )
 {
 #ifdef FC_USE_OCCT_WORKER
-    // One request for all faces. The worker has no perspective here.
-    if (!faces.empty() && !projector.Perspective()) {
-        const auto& t = projector.FullTransformation();
-        std::vector<Occt::Arg> args;
-        std::array<double, 12> m {};
-        for (int i = 0; i < 12; ++i) {
-            m[i] = t.Value(i / 4 + 1, i % 4 + 1);
-        }
-        for (int i = 0; i < 12; i += 3) {
-            args.emplace_back(Triple {m[i], m[i + 1], m[i + 2]});
-        }
-        args.emplace_back(tolerance);
+    // One request for all faces.
+    if (!faces.empty()) {
+        std::vector<Occt::Arg> args {tolerance};
+        Occt::addProjector(args, projector);
         args.insert(args.end(), faces.begin(), faces.end());
         if (auto shapes = tool(OcctWorker::Operation::TechDraw, "projectFaces", std::move(args), faces.size())) {
             return std::move(*shapes);
@@ -281,6 +302,78 @@ std::vector<TopoDS_Shape> Part::projectFaces(
     }
 #endif
     return Occt::projectFaces(faces, projector, tolerance);
+}
+
+std::vector<TopoDS_Shape> Part::cleanWires(
+    const std::vector<TopoDS_Shape>& edges,
+    double precision,
+    double tolerance
+)
+{
+#ifdef FC_USE_OCCT_WORKER
+    // One request for all wires.
+    if (!edges.empty()) {
+        std::vector<Occt::Arg> args {precision, tolerance};
+        args.insert(args.end(), edges.begin(), edges.end());
+        if (auto wires
+            = tool(OcctWorker::Operation::TechDraw, "cleanWires", std::move(args), edges.size())) {
+            return std::move(*wires);
+        }
+    }
+#endif
+    return Occt::cleanWires(edges, precision, tolerance);
+}
+
+void Part::probe(
+    [[maybe_unused]] const char* algorithm,
+    [[maybe_unused]] const std::function<Occt::Calls()>& calls
+)
+{
+#ifdef FC_USE_OCCT_WORKER
+    if (OcctWorker::enabled(OcctWorker::Operation::Script)) {
+        const LongRequest request("Computing shape...");
+        const auto reply = send(request.client, algorithm, calls(), algorithm);
+        try {
+            if (reply) {
+                checkModel(*reply);
+            }
+        }
+        catch (const Standard_Failure& error) {
+            Base::Console().log("OCCT worker: {} test ended with {}\n", algorithm, error.what());
+        }
+    }
+#endif
+}
+
+void Part::probeFix(
+    ShapeFix_Root* tool,
+    const char* action,
+    const std::vector<Occt::Arg>& args,
+    const Occt::Calls& settings
+)
+{
+    probe("fix", [&] {
+        auto calls = Occt::describeTool(*tool);
+        calls.insert(calls.begin(), {tool->DynamicType()->Name(), {}});
+        calls.insert(calls.end(), settings.begin(), settings.end());
+        calls.push_back({action, args});
+        return calls;
+    });
+}
+
+void Part::probeFix(
+    const char* kind,
+    const char* action,
+    const std::vector<Occt::Arg>& args,
+    const Occt::Calls& inputs
+)
+{
+    probe("fix", [&] {
+        Occt::Calls calls {{kind, {}}};
+        calls.insert(calls.end(), inputs.begin(), inputs.end());
+        calls.push_back({action, args});
+        return calls;
+    });
 }
 
 OcctRecorder::OcctRecorder(const char* algorithm)

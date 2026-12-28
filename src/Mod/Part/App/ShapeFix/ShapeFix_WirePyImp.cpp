@@ -31,6 +31,7 @@
 
 #include "ShapeFix/ShapeFix_WirePy.h"
 #include "ShapeFix/ShapeFix_WirePy.cpp"
+#include "OcctProbes.h"
 #include "ShapeFix/ShapeFix_EdgePy.h"
 #include "GeometrySurfacePy.h"
 #include "OCCError.h"
@@ -191,6 +192,7 @@ PyObject* ShapeFix_WirePy::setMaxTailAngle(PyObject* args)
     }
 
     getShapeFix_WirePtr()->SetMaxTailAngle(angle);
+    recorder.add("tailAngle", {angle});
     Py_Return;
 }
 
@@ -202,6 +204,7 @@ PyObject* ShapeFix_WirePy::setMaxTailWidth(PyObject* args)
     }
 
     getShapeFix_WirePtr()->SetMaxTailWidth(width);
+    recorder.add("tailWidth", {width});
     Py_Return;
 }
 
@@ -251,6 +254,7 @@ PyObject* ShapeFix_WirePy::wireAPIMake(PyObject* args)
         return nullptr;
     }
 
+    probeFix(getShapeFix_WirePtr(), "wireAPIMake", {}, recorder.calls);
     TopoShape wire = getShapeFix_WirePtr()->WireAPIMake();
     return wire.getPyObject();
 }
@@ -271,6 +275,7 @@ PyObject* ShapeFix_WirePy::perform(PyObject* args)
         return nullptr;
     }
 
+    probeFix(getShapeFix_WirePtr(), "perform", {}, recorder.calls);
     Standard_Boolean ok = getShapeFix_WirePtr()->Perform();
     return Py::new_reference_to(Py::Boolean(ok));
 }
@@ -281,6 +286,7 @@ PyObject* ShapeFix_WirePy::fixReorder(PyObject* args)
         return nullptr;
     }
 
+    probeFix(getShapeFix_WirePtr(), "fixReorder", {}, recorder.calls);
     Standard_Boolean ok = getShapeFix_WirePtr()->FixReorder();
     return Py::new_reference_to(Py::Boolean(ok));
 }
@@ -291,6 +297,7 @@ PyObject* ShapeFix_WirePy::fixSmall(PyObject* args)
     double prec = 0.0;
     if (PyArg_ParseTuple(args, "O!|d", &PyBool_Type, &lock, &prec)) {
         try {
+            probeFix(getShapeFix_WirePtr(), "fixSmall", {Base::asBoolean(lock), prec}, recorder.calls);
             int num = getShapeFix_WirePtr()->FixSmall(Base::asBoolean(lock), prec);
             return Py::new_reference_to(Py::Long(num));
         }
@@ -304,6 +311,12 @@ PyObject* ShapeFix_WirePy::fixSmall(PyObject* args)
     int num;
     if (PyArg_ParseTuple(args, "iO!d", &num, &PyBool_Type, &lock, &prec)) {
         try {
+            probeFix(
+                getShapeFix_WirePtr(),
+                "fixSmallAt",
+                {num, Base::asBoolean(lock), prec},
+                recorder.calls
+            );
             bool ok = getShapeFix_WirePtr()->FixSmall(num, Base::asBoolean(lock), prec);
             return Py::new_reference_to(Py::Boolean(ok));
         }
@@ -327,6 +340,7 @@ PyObject* ShapeFix_WirePy::fixConnected(PyObject* args)
     double prec = -1.0;
     if (PyArg_ParseTuple(args, "|d", &prec)) {
         try {
+            probeFix(getShapeFix_WirePtr(), "fixConnected", {prec}, recorder.calls);
             Standard_Boolean ok = getShapeFix_WirePtr()->FixConnected(prec);
             return Py::new_reference_to(Py::Boolean(ok));
         }
@@ -340,6 +354,7 @@ PyObject* ShapeFix_WirePy::fixConnected(PyObject* args)
     int num;
     if (PyArg_ParseTuple(args, "id", &num, &prec)) {
         try {
+            probeFix(getShapeFix_WirePtr(), "fixConnectedAt", {num, prec}, recorder.calls);
             Standard_Boolean ok = getShapeFix_WirePtr()->FixConnected(num, prec);
             return Py::new_reference_to(Py::Boolean(ok));
         }
@@ -364,6 +379,7 @@ PyObject* ShapeFix_WirePy::fixEdgeCurves(PyObject* args)
         return nullptr;
     }
 
+    probeFix(getShapeFix_WirePtr(), "fixEdgeCurves", {}, recorder.calls);
     Standard_Boolean ok = getShapeFix_WirePtr()->FixEdgeCurves();
     return Py::new_reference_to(Py::Boolean(ok));
 }
@@ -376,6 +392,12 @@ PyObject* ShapeFix_WirePy::fixDegenerated(PyObject* args)
     }
 
     try {
+        if (num > -1) {
+            probeFix(getShapeFix_WirePtr(), "fixDegeneratedAt", {num}, recorder.calls);
+        }
+        else {
+            probeFix(getShapeFix_WirePtr(), "fixDegenerated", {}, recorder.calls);
+        }
         Standard_Boolean ok = num > -1 ? getShapeFix_WirePtr()->FixDegenerated(num)
                                        : getShapeFix_WirePtr()->FixDegenerated();
         return Py::new_reference_to(Py::Boolean(ok));
@@ -392,6 +414,7 @@ PyObject* ShapeFix_WirePy::fixSelfIntersection(PyObject* args)
         return nullptr;
     }
 
+    probeFix(getShapeFix_WirePtr(), "fixSelfIntersection", {}, recorder.calls);
     Standard_Boolean ok = getShapeFix_WirePtr()->FixSelfIntersection();
     return Py::new_reference_to(Py::Boolean(ok));
 }
@@ -401,6 +424,7 @@ PyObject* ShapeFix_WirePy::fixLacking(PyObject* args)
     PyObject* force = Py_False;
     if (PyArg_ParseTuple(args, "|O!", &PyBool_Type, &force)) {
         try {
+            probeFix(getShapeFix_WirePtr(), "fixLacking", {Base::asBoolean(force)}, recorder.calls);
             Standard_Boolean ok = getShapeFix_WirePtr()->FixLacking(Base::asBoolean(force));
             return Py::new_reference_to(Py::Boolean(ok));
         }
@@ -415,6 +439,7 @@ PyObject* ShapeFix_WirePy::fixLacking(PyObject* args)
     force = Py_False;
     if (PyArg_ParseTuple(args, "i|O!", &num, &PyBool_Type, &force)) {
         try {
+            probeFix(getShapeFix_WirePtr(), "fixLackingAt", {num, Base::asBoolean(force)}, recorder.calls);
             Standard_Boolean ok = getShapeFix_WirePtr()->FixLacking(num, Base::asBoolean(force));
             return Py::new_reference_to(Py::Boolean(ok));
         }
@@ -440,6 +465,7 @@ PyObject* ShapeFix_WirePy::fixClosed(PyObject* args)
         return nullptr;
     }
 
+    probeFix(getShapeFix_WirePtr(), "fixClosed", {prec}, recorder.calls);
     Standard_Boolean ok = getShapeFix_WirePtr()->FixClosed(prec);
     return Py::new_reference_to(Py::Boolean(ok));
 }
@@ -450,6 +476,7 @@ PyObject* ShapeFix_WirePy::fixGaps3d(PyObject* args)
         return nullptr;
     }
 
+    probeFix(getShapeFix_WirePtr(), "fixGaps3d", {}, recorder.calls);
     Standard_Boolean ok = getShapeFix_WirePtr()->FixGaps3d();
     return Py::new_reference_to(Py::Boolean(ok));
 }
@@ -460,6 +487,7 @@ PyObject* ShapeFix_WirePy::fixGaps2d(PyObject* args)
         return nullptr;
     }
 
+    probeFix(getShapeFix_WirePtr(), "fixGaps2d", {}, recorder.calls);
     Standard_Boolean ok = getShapeFix_WirePtr()->FixGaps2d();
     return Py::new_reference_to(Py::Boolean(ok));
 }
@@ -473,6 +501,7 @@ PyObject* ShapeFix_WirePy::fixGap3d(PyObject* args)
     }
 
     try {
+        probeFix(getShapeFix_WirePtr(), "fixGap3d", {num, Base::asBoolean(convert)}, recorder.calls);
         Standard_Boolean ok = getShapeFix_WirePtr()->FixGap3d(num, Base::asBoolean(convert));
         return Py::new_reference_to(Py::Boolean(ok));
     }
@@ -491,6 +520,7 @@ PyObject* ShapeFix_WirePy::fixGap2d(PyObject* args)
     }
 
     try {
+        probeFix(getShapeFix_WirePtr(), "fixGap2d", {num, Base::asBoolean(convert)}, recorder.calls);
         Standard_Boolean ok = getShapeFix_WirePtr()->FixGap2d(num, Base::asBoolean(convert));
         return Py::new_reference_to(Py::Boolean(ok));
     }
@@ -508,6 +538,7 @@ PyObject* ShapeFix_WirePy::fixSeam(PyObject* args)
     }
 
     try {
+        probeFix(getShapeFix_WirePtr(), "fixSeam", {num}, recorder.calls);
         Standard_Boolean ok = getShapeFix_WirePtr()->FixSeam(num);
         return Py::new_reference_to(Py::Boolean(ok));
     }
@@ -523,6 +554,7 @@ PyObject* ShapeFix_WirePy::fixShifted(PyObject* args)
         return nullptr;
     }
 
+    probeFix(getShapeFix_WirePtr(), "fixShifted", {}, recorder.calls);
     Standard_Boolean ok = getShapeFix_WirePtr()->FixShifted();
     return Py::new_reference_to(Py::Boolean(ok));
 }
@@ -533,6 +565,7 @@ PyObject* ShapeFix_WirePy::fixNotchedEdges(PyObject* args)
         return nullptr;
     }
 
+    probeFix(getShapeFix_WirePtr(), "fixNotchedEdges", {}, recorder.calls);
     Standard_Boolean ok = getShapeFix_WirePtr()->FixNotchedEdges();
     return Py::new_reference_to(Py::Boolean(ok));
 }
@@ -543,6 +576,7 @@ PyObject* ShapeFix_WirePy::fixTails(PyObject* args)
         return nullptr;
     }
 
+    probeFix(getShapeFix_WirePtr(), "fixTails", {}, recorder.calls);
     Standard_Boolean ok = getShapeFix_WirePtr()->FixTails();
     return Py::new_reference_to(Py::Boolean(ok));
 }

@@ -164,6 +164,7 @@ public:
     ewWireList getResult();
     std::vector<TopoDS_Wire> getResultWires();
     std::vector<TopoDS_Wire> getResultNoDups();
+    std::vector<TopoDS_Wire> makeWires(const ewWireList& result) const;
 
     std::vector<TopoDS_Vertex> makeUniqueVList(std::vector<TopoDS_Edge> edges);
     std::vector<WalkerEdge>    makeWalkerEdges(std::vector<TopoDS_Edge> edges,
@@ -172,7 +173,8 @@ public:
     size_t findUniqueVert(TopoDS_Vertex vx, std::vector<TopoDS_Vertex> &uniqueVert);
     std::vector<TopoDS_Wire> sortStrip(std::vector<TopoDS_Wire> fw, bool includeBiggest);
     std::vector<TopoDS_Wire> sortWiresBySize(std::vector<TopoDS_Wire>& w, bool reverse = false);
-    static TopoDS_Wire makeCleanWire(std::vector<TopoDS_Edge> edges, double tol = 0.10);
+    static std::vector<TopoDS_Wire> makeCleanWires(const std::vector<std::vector<TopoDS_Edge>>& edges,
+                                                   double tol = 0.10);
 
     std::vector<int> getEmbeddingRowIx(int v);
     std::vector<edge_t> getEmbeddingRow(int v);

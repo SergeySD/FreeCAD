@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 #include "OcctCalls.h"
 #include "OcctAlgo.h"
+#include "OcctProbes.h"
 
 #include <algorithm>
 #include <map>
@@ -39,6 +40,7 @@
 #include <ShapeUpgrade_UnifySameDomain.hxx>
 #include <Standard_ConstructionError.hxx>
 #include <Standard_Failure.hxx>
+#include <Standard_NotImplemented.hxx>
 #include <TColGeom_SequenceOfCurve.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
@@ -56,6 +58,8 @@
 
 namespace Part::Occt
 {
+std::string (*documentReader)(const DocumentFile& file, const std::function<void()>& configure) = nullptr;
+
 namespace
 {
 template<class Reader>
@@ -177,7 +181,7 @@ TopoDS_Shape planarFace(const std::vector<TopoDS_Shape>& wires, bool onXY)
 namespace
 {
 // Sort, orient and connect the edges.
-TopoDS_Wire cleanWire(const TopoDS_Shape& edges, double tolerance)
+TopoDS_Wire cleanWire(const TopoDS_Shape& edges, double precision, double tolerance)
 {
     Handle(ShapeExtend_WireData) data = new ShapeExtend_WireData();
     for (TopExp_Explorer it(edges, TopAbs_EDGE); it.More(); it.Next()) {
@@ -185,7 +189,7 @@ TopoDS_Wire cleanWire(const TopoDS_Shape& edges, double tolerance)
     }
     Handle(ShapeFix_Wire) fixer = new ShapeFix_Wire;
     fixer->Load(data);
-    fixer->SetPrecision(tolerance);
+    fixer->SetPrecision(precision);
     fixer->SetMaxTolerance(tolerance);
     fixer->ClosedWireMode() = Standard_True;
     fixer->ModifyGeometryMode() = Standard_True;
@@ -225,6 +229,19 @@ TopoDS_Shape faceWithHoles(std::vector<TopoDS_Wire> wires)
 }
 }  // namespace
 
+std::vector<TopoDS_Shape> cleanWires(
+    const std::vector<TopoDS_Shape>& edges,
+    double precision,
+    double tolerance
+)
+{
+    std::vector<TopoDS_Shape> wires;
+    for (const auto& group : edges) {
+        wires.push_back(cleanWire(group, precision, tolerance));
+    }
+    return wires;
+}
+
 std::vector<TopoDS_Shape> projectFaces(
     const std::vector<TopoDS_Shape>& faces,
     const HLRAlgo_Projector& projector,
@@ -242,7 +259,7 @@ std::vector<TopoDS_Shape> projectFaces(
             if (!edges.IsNull()) {
                 edges = BRepBuilderAPI_Transform(edges, mirror, Standard_True).Shape();
             }
-            const auto wire = cleanWire(edges, tolerance);
+            const auto wire = cleanWire(edges, tolerance, tolerance);
             constexpr double minWireArea = 0.000001;  // arbitrary very small face size
             if (!wire.IsNull() && BRep_Tool::IsClosed(wire)
                 && ShapeAnalysis::ContourArea(wire) > minWireArea) {
@@ -330,15 +347,13 @@ private:
     Reply& reply;
 };
 
-Reply replayRead(const Calls& calls)
+void configureReaders(const Calls& calls)
 {
-    IGESControl_Controller::Init();
-    STEPControl_Controller::Init();
     // Earlier requests of a reused process may have changed the settings, so each request has all.
     for (std::size_t i = 0; i + 1 < calls.size(); ++i) {
         const auto& name = calls[i].name;
         const auto& value = std::get<std::string>(calls[i].args.at(0));
-        // The colour import of FreeCAD adds settings that the plain readers do not know.
+        // The document readers add settings that the plain readers do not know.
         if (!Interface_Static::IsPresent(name.c_str())) {
             continue;
         }
@@ -347,10 +362,30 @@ Reply replayRead(const Calls& calls)
             throw Standard_ConstructionError(("Cannot set " + name).c_str());
         }
     }
-    const auto& args = calls.back().args;
+}
+
+template<class Read>
+Reply withMessages(Read&& read)
+{
     Reply reply;
     const Handle(MessageCollector) collector = new MessageCollector(reply);
     try {
+        read(reply);
+    }
+    catch (const Standard_Failure&) {
+        reply.error = std::current_exception();
+    }
+    Message::DefaultMessenger()->RemovePrinter(collector);
+    return reply;
+}
+
+Reply replayRead(const Calls& calls)
+{
+    IGESControl_Controller::Init();
+    STEPControl_Controller::Init();
+    configureReaders(calls);
+    const auto& args = calls.back().args;
+    return withMessages([&](Reply& reply) {
         const auto shapes = Occt::readFile(
             std::get<std::string>(args.at(0)),
             static_cast<FileKind>(integer(args.at(1))),
@@ -358,12 +393,25 @@ Reply replayRead(const Calls& calls)
         );
         reply.shapes = shapes.value_or(std::vector<TopoDS_Shape> {});
         reply.counts = {shapes.has_value()};
+    });
+}
+
+Reply replayDocument(const Calls& calls)
+{
+    if (!documentReader) {
+        throw Standard_NotImplemented("No reader for documents");
     }
-    catch (const Standard_Failure&) {
-        reply.error = std::current_exception();
-    }
-    Message::DefaultMessenger()->RemovePrinter(collector);
-    return reply;
+    const auto& args = calls.back().args;
+    const DocumentFile file {
+        std::get<std::string>(args.at(0)),
+        static_cast<FileKind>(integer(args.at(1))),
+        integer(args.at(2)),
+        flag(args.at(3)),
+        flag(args.at(4)),
+    };
+    return withMessages([&](Reply& reply) {
+        reply.document = documentReader(file, [&] { configureReaders(calls); });
+    });
 }
 
 Reply replayTool(const Calls& calls)
@@ -392,14 +440,15 @@ Reply replayTool(const Calls& calls)
         return {{planarFace(shapesFrom(args, 1), flag(args.at(0)))}, {}, {}, {}};
     }
     if (name == "projectFaces") {
-        gp_Trsf t;
-        std::array<double, 12> m {};
-        for (std::size_t i = 0; i < m.size(); ++i) {
-            m[i] = std::get<Triple>(args.at(i / 3))[i % 3];
-        }
-        t.SetValues(m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9], m[10], m[11]);
-        const HLRAlgo_Projector projector(t, Standard_False, 0.0);
-        return {projectFaces(shapesFrom(args, 5), projector, number(args.at(4))), {}, {}, {}};
+        return {
+            projectFaces(shapesFrom(args, 15), projectorFrom(args, 1), number(args.at(0))),
+            {},
+            {},
+            {}
+        };
+    }
+    if (name == "cleanWires") {
+        return {cleanWires(shapesFrom(args, 2), number(args.at(0)), number(args.at(1))), {}, {}, {}};
     }
     unknown(calls.front());
 }
@@ -626,15 +675,6 @@ Reply replayUnify(const Calls& calls)
     return {{maker.Shape()}, {}, {}, {}};
 }
 
-TopoDS_Shape edgeFrom(const Handle(Geom_Curve)& curve)
-{
-    TopoDS_Edge edge;
-    if (!curve.IsNull()) {
-        BRep_Builder().MakeEdge(edge, curve, Precision::Confusion());
-    }
-    return edge;
-}
-
 // The last call performs the feature or asks for the curves of an earlier one.
 Reply replayFeaturePrism(const Calls& calls)
 {
@@ -852,12 +892,21 @@ Reply replay(const std::string& algorithm, const Calls& calls)
 {
     static const std::map<std::string, Reply (*)(const Calls&)> algorithms {
         {"read", replayRead},
+        {"document", replayDocument},
         {"tool", replayTool},
         {"pipeShell", replayPipeShell},
         {"filling", replayFilling},
         {"unify", replayUnify},
         {"featurePrism", replayFeaturePrism},
         {"hiddenLines", replayHiddenLines},
+        {"chamfer2d", replayChamfer2d},
+        {"fillet2d", replayFillet2d},
+        {"filletAlgo2d", replayFilletAlgo2d},
+        {"anaFillet2d", replayAnaFillet2d},
+        {"fix", replayFix},
+        {"plate", replayPlate},
+        {"polyLines", replayPolyLines},
+        {"reshape", replayReshape},
     };
     try {
         return algorithms.at(algorithm)(calls);

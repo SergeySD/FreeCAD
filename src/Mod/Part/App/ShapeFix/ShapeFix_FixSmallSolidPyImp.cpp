@@ -29,6 +29,7 @@
 
 #include "ShapeFix/ShapeFix_FixSmallSolidPy.h"
 #include "ShapeFix/ShapeFix_FixSmallSolidPy.cpp"
+#include "OcctProbes.h"
 #include "TopoShapePy.h"
 
 
@@ -61,6 +62,7 @@ PyObject* ShapeFix_FixSmallSolidPy::setFixMode(PyObject* args)
     }
 
     getShapeFix_FixSmallSolidPtr()->SetFixMode(mode);
+    recorder.add("fixMode", {mode});
     Py_Return;
 }
 
@@ -72,6 +74,7 @@ PyObject* ShapeFix_FixSmallSolidPy::setVolumeThreshold(PyObject* args)
     }
 
     getShapeFix_FixSmallSolidPtr()->SetVolumeThreshold(value);
+    recorder.add("volume", {value});
     Py_Return;
 }
 
@@ -83,6 +86,7 @@ PyObject* ShapeFix_FixSmallSolidPy::setWidthFactorThreshold(PyObject* args)
     }
 
     getShapeFix_FixSmallSolidPtr()->SetWidthFactorThreshold(value);
+    recorder.add("widthFactor", {value});
     Py_Return;
 }
 
@@ -94,6 +98,12 @@ PyObject* ShapeFix_FixSmallSolidPy::remove(PyObject* args)
     }
 
     Handle(ShapeBuild_ReShape) context = new ShapeBuild_ReShape();
+    probeFix(
+        getShapeFix_FixSmallSolidPtr(),
+        "remove",
+        {static_cast<TopoShapePy*>(shape)->getTopoShapePtr()->getShape()},
+        recorder.calls
+    );
     TopoShape sh = getShapeFix_FixSmallSolidPtr()->Remove(
         static_cast<TopoShapePy*>(shape)->getTopoShapePtr()->getShape(),
         context
@@ -109,6 +119,12 @@ PyObject* ShapeFix_FixSmallSolidPy::merge(PyObject* args)
     }
 
     Handle(ShapeBuild_ReShape) context = new ShapeBuild_ReShape();
+    probeFix(
+        getShapeFix_FixSmallSolidPtr(),
+        "merge",
+        {static_cast<TopoShapePy*>(shape)->getTopoShapePtr()->getShape()},
+        recorder.calls
+    );
     TopoShape sh = getShapeFix_FixSmallSolidPtr()->Merge(
         static_cast<TopoShapePy*>(shape)->getTopoShapePtr()->getShape(),
         context

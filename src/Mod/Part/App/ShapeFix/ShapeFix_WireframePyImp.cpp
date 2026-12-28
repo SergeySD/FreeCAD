@@ -26,6 +26,7 @@
 
 #include "ShapeFix/ShapeFix_WireframePy.h"
 #include "ShapeFix/ShapeFix_WireframePy.cpp"
+#include "OcctProbes.h"
 #include "TopoShapePy.h"
 
 
@@ -88,6 +89,7 @@ PyObject* ShapeFix_WireframePy::fixWireGaps(PyObject* args)
         return nullptr;
     }
 
+    probeFix(getShapeFix_WireframePtr(), "fixWireGaps");
     bool ok = getShapeFix_WireframePtr()->FixWireGaps();
     return Py::new_reference_to(Py::Boolean(ok));
 }
@@ -98,6 +100,7 @@ PyObject* ShapeFix_WireframePy::fixSmallEdges(PyObject* args)
         return nullptr;
     }
 
+    probeFix(getShapeFix_WireframePtr(), "fixSmallEdges");
     bool ok = getShapeFix_WireframePtr()->FixSmallEdges();
     return Py::new_reference_to(Py::Boolean(ok));
 }

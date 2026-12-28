@@ -506,6 +506,9 @@ bool ImportOCAF2::createGroup(
 
 App::DocumentObject* ImportOCAF2::loadShapes()
 {
+    // A document from the OCCT worker replaces the data that the constructor saw.
+    aShapeTool = XCAFDoc_DocumentTool::ShapeTool(pDoc->Main());
+    aColorTool = XCAFDoc_DocumentTool::ColorTool(pDoc->Main());
     if (!options.useLinkGroup) {
         ImportLegacy legacy(*this);
         legacy.setMerge(options.merge);

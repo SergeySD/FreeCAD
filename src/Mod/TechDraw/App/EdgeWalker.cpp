@@ -31,17 +31,19 @@
 # include <cmath>
 # include <limits>
 # include <sstream>
+# include <BRep_Builder.hxx>
 # include <BRep_Tool.hxx>
-# include <BRepBuilderAPI_MakeWire.hxx>
 # include <ShapeAnalysis.hxx>
-# include <ShapeFix_ShapeTolerance.hxx>
-# include <ShapeExtend_WireData.hxx>
-# include <ShapeFix_Wire.hxx>
+# include <Standard_Failure.hxx>
 # include <TopExp.hxx>
+# include <TopoDS.hxx>
+# include <TopoDS_Compound.hxx>
 # include <boost/graph/boyer_myrvold_planar_test.hpp>
 
 
 #include <Base/Console.h>
+#include <Base/Exception.h>
+#include <Mod/Part/App/OcctCalls.h>
 
 #include "EdgeWalker.h"
 #include "DrawUtil.h"
@@ -175,8 +177,13 @@ std::vector<TopoDS_Wire> EdgeWalker::execute(std::vector<TopoDS_Edge> edgeList, 
     loadEdges(edgeList);
     bool success = prepare();
     if (success) {
-        std::vector<TopoDS_Wire> rw = getResultNoDups();
-        return sortStrip(rw, biggie);
+        try {
+            return sortStrip(getResultNoDups(), biggie);
+        }
+        catch (const Standard_Failure& e) {
+            // The callers expect the exceptions of FreeCAD.
+            throw Base::CADKernelError(e.what());
+        }
     }
     return std::vector<TopoDS_Wire>();
 }
@@ -190,81 +197,46 @@ ewWireList EdgeWalker::getResult()
 
 std::vector<TopoDS_Wire> EdgeWalker::getResultWires()
 {
-    //Base::Console().message("TRACE - EW::getResultWires()\n");
-    std::vector<TopoDS_Wire> fw;
-    ewWireList result = m_eV.getResult();
-    if (result.wires.empty()) {
-        return fw;
-    }
-
-    std::vector<ewWire>::iterator iWire = result.wires.begin();     // a WE within [WE]
-    for (;iWire != result.wires.end(); iWire++) {
-        std::vector<WalkerEdge>::iterator iEdge = (*iWire).wedges.begin();
-        std::vector<TopoDS_Edge> topoEdges;
-        for (;iEdge != (*iWire).wedges.end(); iEdge++) {
-            TopoDS_Edge e = m_saveInEdges.at((*iEdge).idx);
-            topoEdges.push_back(e);
-        }
-    TopoDS_Wire w = makeCleanWire(topoEdges, EWTOLERANCE);             //make 1 clean wire from its edges
-    fw.push_back(w);
-    }
-    return fw;
+    return makeWires(m_eV.getResult());
 }
 
 std::vector<TopoDS_Wire> EdgeWalker::getResultNoDups()
 {
-    //Base::Console().message("TRACE - EW::getResultNoDups()\n");
-    std::vector<TopoDS_Wire> fw;
-    ewWireList result = m_eV.getResult();
-    if (result.wires.empty()) {
-        return fw;
-    }
+    return makeWires(m_eV.getResult().removeDuplicateWires());
+}
 
-    result = result.removeDuplicateWires();
-
-    std::vector<ewWire>::iterator iWire = result.wires.begin();
-    for (;iWire != result.wires.end(); iWire++) {
-        std::vector<WalkerEdge>::iterator iEdge = (*iWire).wedges.begin();
-        std::vector<TopoDS_Edge> topoEdges;
-        for (;iEdge != (*iWire).wedges.end(); iEdge++) {
-            TopoDS_Edge e = m_saveInEdges.at((*iEdge).idx);
-            topoEdges.push_back(e);
+std::vector<TopoDS_Wire> EdgeWalker::makeWires(const ewWireList& result) const
+{
+    std::vector<std::vector<TopoDS_Edge>> edges;
+    for (const auto& wire : result.wires) {
+        auto& group = edges.emplace_back();
+        for (const auto& edge : wire.wedges) {
+            group.push_back(m_saveInEdges.at(edge.idx));
         }
-        TopoDS_Wire w = makeCleanWire(topoEdges, EWTOLERANCE);             //make 1 clean wire from its edges
-        fw.push_back(w);
     }
-    return fw;
+    return makeCleanWires(edges, EWTOLERANCE);
 }
 
 //* static *//
-//! make a clean wire with sorted, oriented, connected, etc edges
-TopoDS_Wire EdgeWalker::makeCleanWire(std::vector<TopoDS_Edge> edges, double tol)
+//! make clean wires with sorted, oriented, connected, etc edges
+std::vector<TopoDS_Wire> EdgeWalker::makeCleanWires(const std::vector<std::vector<TopoDS_Edge>>& edges,
+                                                    double tol)
 {
-    //Base::Console().message("TRACE - EW::makeCleanWire()\n");
-    TopoDS_Wire result;
-    BRepBuilderAPI_MakeWire mkWire;
-    ShapeFix_ShapeTolerance sTol;
-    Handle(ShapeExtend_WireData) wireData = new ShapeExtend_WireData();
-
-    for (const auto& e:edges) {
-        wireData->Add(e);
+    std::vector<TopoDS_Shape> groups;
+    BRep_Builder builder;
+    for (const auto& group : edges) {
+        TopoDS_Compound compound;
+        builder.MakeCompound(compound);
+        for (const auto& edge : group) {
+            builder.Add(compound, edge);
+        }
+        groups.push_back(compound);
     }
-
-    Handle(ShapeFix_Wire) fixer = new ShapeFix_Wire;
-    fixer->Load(wireData);
-    fixer->SetPrecision(2.0 * EWTOLERANCE);
-    fixer->SetMaxTolerance(tol);
-    fixer->ClosedWireMode() = Standard_True;
-    fixer->ModifyGeometryMode() = Standard_True;
-    fixer->ModifyTopologyMode() = Standard_False;
-    fixer->FixSelfIntersectingEdgeMode() = Standard_True;
-    fixer->FixIntersectingEdgesMode() = Standard_True;
-    fixer->FixIntersectingEdgesMode() = Standard_True;
-    fixer->FixConnectedMode() = Standard_True;
-    fixer->FixReorderMode() = Standard_True;
-    fixer->Perform();
-
-    return fixer->WireAPIMake();
+    std::vector<TopoDS_Wire> wires;
+    for (const auto& wire : Part::cleanWires(groups, 2.0 * EWTOLERANCE, tol)) {
+        wires.push_back(TopoDS::Wire(wire));
+    }
+    return wires;
 }
 
 std::vector<TopoDS_Vertex> EdgeWalker:: makeUniqueVList(std::vector<TopoDS_Edge> edges)

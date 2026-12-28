@@ -158,6 +158,7 @@
 #include "Interface.h"
 #include "CurveAlgo.h"
 #include "OcctCalls.h"
+#include "OcctProbes.h"
 #include "WireJoiner.h"
 #include "modelRefine.h"
 #include "OcctSolids.h"
@@ -2969,6 +2970,14 @@ TopoDS_Shape TopoShape::replaceShape(const std::vector<std::pair<TopoDS_Shape, T
     for (it = s.begin(); it != s.end(); ++it) {
         reshape.Replace(it->first, it->second);
     }
+    probe("reshape", [&] {
+        Occt::Calls calls;
+        for (const auto& item : s) {
+            calls.push_back({"replace", {item.first, item.second}});
+        }
+        calls.push_back({"apply", {this->_Shape}});
+        return calls;
+    });
     return reshape.Apply(this->_Shape, TopAbs_SHAPE);
 }
 
@@ -2978,6 +2987,14 @@ TopoDS_Shape TopoShape::removeShape(const std::vector<TopoDS_Shape>& s) const
     for (const auto& it : s) {
         reshape.Remove(it);
     }
+    probe("reshape", [&] {
+        Occt::Calls calls;
+        for (const auto& item : s) {
+            calls.push_back({"remove", {item}});
+        }
+        calls.push_back({"apply", {this->_Shape}});
+        return calls;
+    });
     return reshape.Apply(this->_Shape, TopAbs_SHAPE);
 }
 

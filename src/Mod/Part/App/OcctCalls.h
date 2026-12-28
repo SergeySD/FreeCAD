@@ -3,6 +3,7 @@
 
 #include <array>
 #include <exception>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -25,7 +26,13 @@ class HLRBRep_Algo;
 /// More OCCT algorithms without element names: file readers, TechDraw tools, Python algorithm classes.
 namespace Part
 {
-enum class FileKind { Step, Iges, Brep };
+enum class FileKind
+{
+    Step,
+    Iges,
+    Brep,
+    Gltf
+};
 
 // These run in the OCCT worker if its policy allows it. A failure is a Standard_Failure, and an
 // OcctWorkerFailure if the worker itself failed.
@@ -37,6 +44,21 @@ PartExport std::optional<std::vector<TopoDS_Shape>> readFile(
     FileKind kind,
     bool oneShape
 );
+/// Read a file with its names, colours and assembly structure. The result is an XCAF document in
+/// the binary format of OCCT, and it is empty if OCCT cannot read the file. No value means that the
+/// caller must read the file here. A failure is the same as for readFile().
+struct DocumentFile
+{
+    std::string path;
+    FileKind kind;
+    /// The Resource_FormatType of a STEP file.
+    int codePage = 0;
+    /// Ignore the invisible entities of an IGES file.
+    bool visibleOnly = true;
+    /// The global setting of XCAF that gives a name to each shape without one.
+    bool autoNaming = true;
+};
+PartExport std::optional<std::string> readDocument(const DocumentFile& file);
 /// Project the edges of each shape along the normals of a face.
 PartExport std::vector<TopoDS_Shape> normalProjections(
     const TopoDS_Shape& target,
@@ -65,6 +87,12 @@ PartExport std::vector<TopoDS_Shape> projectFaces(
     const HLRAlgo_Projector& projector,
     double tolerance
 );
+/// Sort, orient and connect the edges of each shape, and make one wire from them.
+PartExport std::vector<TopoDS_Shape> cleanWires(
+    const std::vector<TopoDS_Shape>& edges,
+    double precision,
+    double tolerance
+);
 
 /// The algorithms themselves. The worker compiles them too, so that both sides do the same.
 namespace Occt
@@ -90,7 +118,12 @@ struct Reply
     std::exception_ptr error = {};
     /// The gravity and the text of the OCCT messages of a file reader.
     std::vector<std::pair<int, std::string>> messages = {};
+    std::string document = {};
 };
+
+/// Only the worker sets this, because Part does not use XCAF. It must call the function after the
+/// start of the OCCT readers and before the read.
+extern std::string (*documentReader)(const DocumentFile& file, const std::function<void()>& configure);
 
 /// Run recorded calls on a new object of the named algorithm.
 Reply replay(const std::string& algorithm, const Calls& calls);
@@ -120,6 +153,11 @@ TopoDS_Shape planarFace(const std::vector<TopoDS_Shape>& wires, bool onXY);
 std::vector<TopoDS_Shape> projectFaces(
     const std::vector<TopoDS_Shape>& faces,
     const HLRAlgo_Projector& projector,
+    double tolerance
+);
+std::vector<TopoDS_Shape> cleanWires(
+    const std::vector<TopoDS_Shape>& edges,
+    double precision,
     double tolerance
 );
 }  // namespace Occt

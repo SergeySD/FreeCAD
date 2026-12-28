@@ -113,6 +113,7 @@
 #include <Base/Sequencer.h>
 #include <Base/Tools.h>
 #include "OcctFaultHandler.h"
+#include "OcctProbes.h"
 #include "OcctSolids.h"
 #include <ShapeAnalysis_FreeBoundsProperties.hxx>
 #include <BRepFeat_MakeRevol.hxx>
@@ -4362,6 +4363,14 @@ TopoShape& TopoShape::replaceElementShape(
     // something else?
     //  Note that remove works with a compound.
     shapes.push_back(shape);
+    probe("reshape", [&] {
+        Occt::Calls calls;
+        for (const auto& item : s) {
+            calls.push_back({"replace", {item.first.getShape(), item.second.getShape()}});
+        }
+        calls.push_back({"apply", {shape.getShape()}});
+        return calls;
+    });
     setShape(reshape.Apply(shape.getShape(), TopAbs_SHAPE));
     mapSubElement(shapes);
     return *this;
@@ -4379,6 +4388,14 @@ TopoShape& TopoShape::removeElementShape(const TopoShape& shape, const std::vect
         }
         reshape.Remove(sh.getShape());
     }
+    probe("reshape", [&] {
+        Occt::Calls calls;
+        for (const auto& item : s) {
+            calls.push_back({"remove", {item.getShape()}});
+        }
+        calls.push_back({"apply", {shape.getShape()}});
+        return calls;
+    });
     setShape(reshape.Apply(shape.getShape(), TopAbs_SHAPE));
     mapSubElement(shape);
     return *this;

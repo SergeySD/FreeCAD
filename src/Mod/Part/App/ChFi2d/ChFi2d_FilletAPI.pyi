@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
 
-from Base.Metadata import export
+from Base.Metadata import export, class_declarations, forward_declarations
 from Base.PyObjectBase import PyObjectBase
 from typing import overload
 from Base.Vector import Vector
@@ -17,6 +17,13 @@ from Part.PointPy import Point
     Constructor=True,
     Delete=True,
 )
+@forward_declarations("""
+#include <Mod/Part/App/OcctCalls.h>
+""")
+@class_declarations("""
+public:
+    mutable OcctRecorder recorder {"fillet2d"};
+""")
 class ChFi2d_FilletAPI(PyObjectBase):
     """
     Algorithm that creates fillet edge

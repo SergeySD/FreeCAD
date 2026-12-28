@@ -35,6 +35,7 @@
 
 #include "PlateSurfacePy.h"
 #include "PlateSurfacePy.cpp"
+#include "OcctProbes.h"
 #include "BSplineSurfacePy.h"
 #include "OCCError.h"
 
@@ -131,16 +132,26 @@ int PlateSurfacePy::PyInit(PyObject* args, PyObject* kwds)
             TolCurv,
             Base::asBoolean(Anisotropie)
         );
+        origin = {
+            {"create",
+             {Degree, NbPtsOnCur, NbIter, Tol2d, Tol3d, TolAng, TolCurv, Base::asBoolean(Anisotropie)}}
+        };
+        const auto addPoint = [&](const gp_Pnt& point) {
+            Handle(GeomPlate_PointConstraint) constraint = new GeomPlate_PointConstraint(point, 0);
+            buildPlate.Add(constraint);
+            origin.push_back(Occt::pointConstraint(*constraint));
+        };
         if (!surf.IsNull()) {
             buildPlate.LoadInitSurface(surf);
+            origin.push_back({"surface", {Occt::faceFrom(surf)}});
 
             if (!points && !curves) {
                 Standard_Real U1, U2, V1, V2;
                 surf->Bounds(U1, U2, V1, V2);
-                buildPlate.Add(new GeomPlate_PointConstraint(surf->Value(U1, V1), 0));
-                buildPlate.Add(new GeomPlate_PointConstraint(surf->Value(U1, V2), 0));
-                buildPlate.Add(new GeomPlate_PointConstraint(surf->Value(U2, V1), 0));
-                buildPlate.Add(new GeomPlate_PointConstraint(surf->Value(U2, V2), 0));
+                addPoint(surf->Value(U1, V1));
+                addPoint(surf->Value(U1, V2));
+                addPoint(surf->Value(U2, V1));
+                addPoint(surf->Value(U2, V2));
             }
         }
 
@@ -148,9 +159,7 @@ int PlateSurfacePy::PyInit(PyObject* args, PyObject* kwds)
             Py::Sequence list(points);
             for (Py::Sequence::iterator it = list.begin(); it != list.end(); ++it) {
                 Base::Vector3d vec = Py::Vector(*it).toVector();
-                Handle(GeomPlate_PointConstraint)
-                    PCont = new GeomPlate_PointConstraint(gp_Pnt(vec.x, vec.y, vec.z), 0);
-                buildPlate.Add(PCont);
+                addPoint(gp_Pnt(vec.x, vec.y, vec.z));
             }
         }
 
@@ -161,9 +170,15 @@ int PlateSurfacePy::PyInit(PyObject* args, PyObject* kwds)
             }
         }
 
+        origin.push_back({"perform", {}});
+        probe("plate", [this] { return origin; });
         buildPlate.Perform();
         getGeomPlateSurfacePtr()->setHandle(buildPlate.Surface());
         return 0;
+    }
+    catch (const Base::Exception& e) {
+        e.setPyException();
+        return -1;
     }
     catch (Standard_Failure& e) {
 
@@ -235,6 +250,16 @@ PyObject* PlateSurfacePy::makeApprox(PyObject* args, PyObject* kwds)
 
     PY_TRY
     {
+        if (!origin.empty()) {
+            probe("plate", [&] {
+                auto calls = origin;
+                calls.push_back(
+                    {"approx",
+                     {tol3d, maxSeg, maxDegree, dmax, critOrder, int(continuity), enlargeCoeff}}
+                );
+                return calls;
+            });
+        }
         GeomPlate_MakeApprox approx(
             Handle(GeomPlate_Surface)::DownCast(getGeomPlateSurfacePtr()->handle()),
             tol3d,

@@ -13,8 +13,9 @@ namespace OcctWorker
 using Json = nlohmann::json;
 constexpr unsigned maxRequests = 1000;
 constexpr std::size_t headerSize = 28;
-constexpr std::size_t maxMetadata = 8 * 1024 * 1024;
-constexpr std::size_t maxGeometry = 256 * 1024 * 1024;
+// The history needs about an eighth of the geometry. Only tests change these values.
+inline std::size_t maxMetadata = 512ULL * 1024 * 1024;
+inline std::size_t maxGeometry = 4096ULL * 1024 * 1024;
 
 enum class Kind : std::uint16_t { Request = 1, Reply = 2 };
 enum class Failure { Invalid, Incompatible, Model, History, Limit, Launch, Crash, Timeout, Cancelled };
@@ -97,6 +98,7 @@ private:
 };
 
 void require(bool condition);
+void checkGeometrySize(std::size_t size);
 std::string encode(const Frame& frame, Kind kind);
 std::size_t frameSize(std::string_view header, Kind kind);
 Frame read(std::istream& stream, Kind kind, std::uint64_t& id, bool persistent = false);

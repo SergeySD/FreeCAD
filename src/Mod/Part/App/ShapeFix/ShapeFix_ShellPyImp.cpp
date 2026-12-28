@@ -29,6 +29,7 @@
 
 #include "ShapeFix/ShapeFix_ShellPy.h"
 #include "ShapeFix/ShapeFix_ShellPy.cpp"
+#include "OcctProbes.h"
 #include "ShapeFix/ShapeFix_FacePy.h"
 #include "TopoShapeShellPy.h"
 
@@ -96,6 +97,7 @@ PyObject* ShapeFix_ShellPy::perform(PyObject* args)
         return nullptr;
     }
 
+    probeFix(getShapeFix_ShellPtr(), "perform", {}, recorder.calls);
     Standard_Boolean ok = getShapeFix_ShellPtr()->Perform();
     return Py::new_reference_to(Py::Boolean(ok ? true : false));
 }
@@ -158,6 +160,14 @@ PyObject* ShapeFix_ShellPy::fixFaceOrientation(PyObject* args)
         return nullptr;
     }
 
+    probeFix(
+        getShapeFix_ShellPtr(),
+        "fixFaceOrientation",
+        {static_cast<TopoShapePy*>(shell)->getTopoShapePtr()->getShape(),
+         Base::asBoolean(multiConex),
+         Base::asBoolean(nonManifold)},
+        recorder.calls
+    );
     bool ok = getShapeFix_ShellPtr()->FixFaceOrientation(
         TopoDS::Shell(static_cast<TopoShapePy*>(shell)->getTopoShapePtr()->getShape()),
         Base::asBoolean(multiConex),
@@ -174,6 +184,7 @@ PyObject* ShapeFix_ShellPy::setNonManifoldFlag(PyObject* args)
     }
 
     getShapeFix_ShellPtr()->SetNonManifoldFlag(Base::asBoolean(nonManifold));
+    recorder.add("nonManifold", {Base::asBoolean(nonManifold)});
     Py_Return;
 }
 

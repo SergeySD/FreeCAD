@@ -29,6 +29,7 @@
 
 #include "ShapeFix/ShapeFix_WireVertexPy.h"
 #include "ShapeFix/ShapeFix_WireVertexPy.cpp"
+#include "OcctProbes.h"
 #include "TopoShapeWirePy.h"
 
 
@@ -84,6 +85,13 @@ PyObject* ShapeFix_WireVertexPy::fixSame(PyObject* args)
         return nullptr;
     }
 
+    probeFix(
+        "ShapeFix_WireVertex",
+        "fixSame",
+        {},
+        {{"init",
+          {getShapeFix_WireVertexPtr()->Wire(), getShapeFix_WireVertexPtr()->Analyzer().Precision()}}}
+    );
     int num = getShapeFix_WireVertexPtr()->FixSame();
     return Py::new_reference_to(Py::Long(num));
 }
@@ -94,6 +102,13 @@ PyObject* ShapeFix_WireVertexPy::fix(PyObject* args)
         return nullptr;
     }
 
+    probeFix(
+        "ShapeFix_WireVertex",
+        "fix",
+        {},
+        {{"init",
+          {getShapeFix_WireVertexPtr()->Wire(), getShapeFix_WireVertexPtr()->Analyzer().Precision()}}}
+    );
     int num = getShapeFix_WireVertexPtr()->Fix();
     return Py::new_reference_to(Py::Long(num));
 }

@@ -24,6 +24,12 @@
 
 
 #include <algorithm>
+#include <sstream>
+#include <BinXCAFDrivers_DocumentRetrievalDriver.hxx>
+#include <PCDM_ReadWriter.hxx>
+#include <Storage_Data.hxx>
+#include <XCAFApp_Application.hxx>
+#include <XCAFDoc_ShapeTool.hxx>
 
 #include <TDataStd_Name.hxx>
 #include <TDF_ChildIterator.hxx>
@@ -33,8 +39,10 @@
 #include <boost/algorithm/string.hpp>
 #include <boost/format.hpp>
 
+#include "DocumentReader.h"
 #include "Tools.h"
 #include <Base/Console.h>
+#include <Mod/Part/App/OcctIsolation.h>
 #include <Mod/Part/App/TopoShape.h>
 
 // See https://dev.opencascade.org/content/occt-3d-viewer-becomes-srgb-aware
@@ -43,6 +51,34 @@
 FC_LOG_LEVEL_INIT("Import", true, true)
 
 using namespace Import;
+
+bool Tools::readDocument(
+    const Part::DocumentFile& file,
+    const Handle(TDocStd_Document) & document,
+    const Message_ProgressRange& progress
+)
+{
+    auto request = file;
+    request.autoNaming = XCAFDoc_ShapeTool::AutoNaming();
+    auto bytes = Part::readDocument(request);
+    if (!bytes) {
+        return readFile(file, document, progress);
+    }
+    if (bytes->empty()) {
+        return false;
+    }
+    std::istringstream in(std::move(*bytes));
+    // The driver expects the stream behind the header.
+    Handle(Storage_Data) header;
+    PCDM_ReadWriter::FileFormat(in, header);
+    const Handle(BinXCAFDrivers_DocumentRetrievalDriver) driver
+        = new BinXCAFDrivers_DocumentRetrievalDriver;
+    driver->Read(in, header, document, XCAFApp_Application::GetApplication(), {}, progress);
+    if (driver->GetStatus() != PCDM_RS_OK) {
+        throw Part::OcctWorkerError("Rejected OCCT worker message");
+    }
+    return true;
+}
 
 Base::Color Tools::convertColor(const Quantity_ColorRGBA& rgba)
 {

@@ -30,6 +30,7 @@
 
 #include "ShapeFix/ShapeFix_FixSmallFacePy.h"
 #include "ShapeFix/ShapeFix_FixSmallFacePy.cpp"
+#include "OcctProbes.h"
 #include "TopoShapeFacePy.h"
 
 
@@ -74,6 +75,7 @@ PyObject* ShapeFix_FixSmallFacePy::perform(PyObject* args)
         return nullptr;
     }
 
+    probeFix(getShapeFix_FixSmallFacePtr(), "perform");
     getShapeFix_FixSmallFacePtr()->Perform();
     Py_Return;
 }
@@ -84,6 +86,7 @@ PyObject* ShapeFix_FixSmallFacePy::fixSpotFace(PyObject* args)
         return nullptr;
     }
 
+    probeFix(getShapeFix_FixSmallFacePtr(), "fixSpotFace");
     TopoShape sh = getShapeFix_FixSmallFacePtr()->FixSpotFace();
     return sh.getPyObject();
 }
@@ -98,6 +101,7 @@ PyObject* ShapeFix_FixSmallFacePy::replaceVerticesInCaseOfSpot(PyObject* args)
     TopoDS_Face shape = TopoDS::Face(
         static_cast<TopoShapeFacePy*>(face)->getTopoShapePtr()->getShape()
     );
+    probeFix(getShapeFix_FixSmallFacePtr(), "replaceVerticesInCaseOfSpot", {shape});
     getShapeFix_FixSmallFacePtr()->ReplaceVerticesInCaseOfSpot(shape, 0.0);
     return TopoShape(shape).getPyObject();
 }
@@ -112,6 +116,7 @@ PyObject* ShapeFix_FixSmallFacePy::removeFacesInCaseOfSpot(PyObject* args)
     TopoDS_Face shape = TopoDS::Face(
         static_cast<TopoShapeFacePy*>(face)->getTopoShapePtr()->getShape()
     );
+    probeFix(getShapeFix_FixSmallFacePtr(), "removeFacesInCaseOfSpot", {shape});
     bool ok = getShapeFix_FixSmallFacePtr()->RemoveFacesInCaseOfSpot(shape);
     return Py::new_reference_to(Py::Boolean(ok));
 }
@@ -123,6 +128,7 @@ PyObject* ShapeFix_FixSmallFacePy::fixStripFace(PyObject* args)
         return nullptr;
     }
 
+    probeFix(getShapeFix_FixSmallFacePtr(), "fixStripFace", {Base::asBoolean(wasdone)});
     TopoShape sh = getShapeFix_FixSmallFacePtr()->FixStripFace(Base::asBoolean(wasdone));
     return sh.getPyObject();
 }
@@ -137,6 +143,7 @@ PyObject* ShapeFix_FixSmallFacePy::removeFacesInCaseOfStrip(PyObject* args)
     TopoDS_Face shape = TopoDS::Face(
         static_cast<TopoShapeFacePy*>(face)->getTopoShapePtr()->getShape()
     );
+    probeFix(getShapeFix_FixSmallFacePtr(), "removeFacesInCaseOfStrip", {shape});
     bool ok = getShapeFix_FixSmallFacePtr()->RemoveFacesInCaseOfStrip(shape);
     return Py::new_reference_to(Py::Boolean(ok));
 }
@@ -148,6 +155,11 @@ PyObject* ShapeFix_FixSmallFacePy::fixSplitFace(PyObject* args)
         return nullptr;
     }
 
+    probeFix(
+        getShapeFix_FixSmallFacePtr(),
+        "fixSplitFace",
+        {static_cast<TopoShapePy*>(shape)->getTopoShapePtr()->getShape()}
+    );
     TopoShape sh = getShapeFix_FixSmallFacePtr()->FixSplitFace(
         static_cast<TopoShapeFacePy*>(shape)->getTopoShapePtr()->getShape()
     );
@@ -164,6 +176,7 @@ PyObject* ShapeFix_FixSmallFacePy::fixFace(PyObject* args)
     TopoDS_Face shape = TopoDS::Face(
         static_cast<TopoShapeFacePy*>(face)->getTopoShapePtr()->getShape()
     );
+    probeFix(getShapeFix_FixSmallFacePtr(), "fixFace", {shape});
     TopoShape sh = getShapeFix_FixSmallFacePtr()->FixFace(shape);
     return sh.getPyObject();
 }
@@ -174,6 +187,7 @@ PyObject* ShapeFix_FixSmallFacePy::fixShape(PyObject* args)
         return nullptr;
     }
 
+    probeFix(getShapeFix_FixSmallFacePtr(), "fixShape");
     TopoShape shape = getShapeFix_FixSmallFacePtr()->FixShape();
     return shape.getPyObject();
 }

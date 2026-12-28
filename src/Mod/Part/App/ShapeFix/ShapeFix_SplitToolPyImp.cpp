@@ -30,6 +30,7 @@
 
 #include "ShapeFix/ShapeFix_SplitToolPy.h"
 #include "ShapeFix/ShapeFix_SplitToolPy.cpp"
+#include "OcctProbes.h"
 #include "TopoShapeEdgePy.h"
 #include "TopoShapeFacePy.h"
 #include "TopoShapeVertexPy.h"
@@ -51,7 +52,7 @@ PyObject* ShapeFix_SplitToolPy::PyMake(struct _typeobject*, PyObject*, PyObject*
 // constructor method
 int ShapeFix_SplitToolPy::PyInit(PyObject* args, PyObject* /*kwds*/)
 {
-    if (PyArg_ParseTuple(args, "")) {
+    if (!PyArg_ParseTuple(args, "")) {
         return -1;
     }
     return 0;
@@ -87,6 +88,7 @@ PyObject* ShapeFix_SplitToolPy::splitEdge(PyObject* args)
             TopoDS_Shape v = static_cast<TopoShapePy*>(vert)->getTopoShapePtr()->getShape();
             TopoDS_Shape f = static_cast<TopoShapePy*>(face)->getTopoShapePtr()->getShape();
 
+            probeFix("ShapeFix_SplitTool", "splitEdge", {e, param1, v, f, tol3d, tol2d});
             ok = getShapeFix_SplitToolPtr()->SplitEdge(
                 TopoDS::Edge(e),
                 param1,
@@ -119,6 +121,7 @@ PyObject* ShapeFix_SplitToolPy::splitEdge(PyObject* args)
             TopoDS_Shape v = static_cast<TopoShapePy*>(vert)->getTopoShapePtr()->getShape();
             TopoDS_Shape f = static_cast<TopoShapePy*>(face)->getTopoShapePtr()->getShape();
 
+            probeFix("ShapeFix_SplitTool", "splitEdgeRange", {e, param1, param2, v, f, tol3d, tol2d});
             ok = getShapeFix_SplitToolPtr()->SplitEdge(
                 TopoDS::Edge(e),
                 param1,
@@ -171,6 +174,7 @@ PyObject* ShapeFix_SplitToolPy::cutEdge(PyObject* args)
     TopoDS_Shape e = static_cast<TopoShapePy*>(edge)->getTopoShapePtr()->getShape();
     TopoDS_Shape f = static_cast<TopoShapePy*>(face)->getTopoShapePtr()->getShape();
     Standard_Boolean iscutline;
+    probeFix("ShapeFix_SplitTool", "cutEdge", {e, pend, cut, f});
     bool ok
         = getShapeFix_SplitToolPtr()->CutEdge(TopoDS::Edge(e), pend, cut, TopoDS::Face(f), iscutline);
     return Py::new_reference_to(Py::Boolean(ok));

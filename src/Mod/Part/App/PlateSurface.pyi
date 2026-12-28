@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
 
-from Base.Metadata import export
+from Base.Metadata import export, class_declarations, forward_declarations
 from BSplineSurface import BSplineSurface
 from GeometrySurface import GeometrySurface
 
@@ -12,6 +12,15 @@ from GeometrySurface import GeometrySurface
     Include="Mod/Part/App/Geometry.h",
     Constructor=True,
 )
+@forward_declarations("""
+#include <Mod/Part/App/OcctCalls.h>
+""")
+@class_declarations("""
+public:
+    // The worker cannot receive a plate surface, so makeApprox() needs its inputs.
+    // shortcut: a copy of the object loses them, and then makeApprox() runs without a test.
+    Occt::Calls origin;
+""")
 class PlateSurface(GeometrySurface):
     """
     Represents a plate surface in FreeCAD. Plate surfaces can be defined by specifying points or curves as constraints, and they can also be approximated to B-spline surfaces using the makeApprox method. This class is commonly used in CAD modeling for creating surfaces that represent flat or curved plates, such as sheet metal components or structural elements.

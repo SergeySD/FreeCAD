@@ -30,6 +30,7 @@
 
 #include "ShapeFix/ShapeFix_FacePy.h"
 #include "ShapeFix/ShapeFix_FacePy.cpp"
+#include "OcctProbes.h"
 #include "ShapeFix/ShapeFix_WirePy.h"
 #include <Mod/Part/App/GeometrySurfacePy.h>
 #include <Mod/Part/App/TopoShapeFacePy.h>
@@ -155,6 +156,11 @@ PyObject* ShapeFix_FacePy::add(PyObject* args)
         return nullptr;
     }
 
+    probeFix(
+        getShapeFix_FacePtr(),
+        "add",
+        {static_cast<TopoShapePy*>(wire)->getTopoShapePtr()->getShape()}
+    );
     getShapeFix_FacePtr()->Add(
         TopoDS::Wire(static_cast<TopoShapePy*>(wire)->getTopoShapePtr()->getShape())
     );
@@ -167,6 +173,7 @@ PyObject* ShapeFix_FacePy::fixOrientation(PyObject* args)
         return nullptr;
     }
 
+    probeFix(getShapeFix_FacePtr(), "fixOrientation");
     Standard_Boolean ok = getShapeFix_FacePtr()->FixOrientation();
     return Py::new_reference_to(Py::Boolean(ok));
 }
@@ -177,6 +184,7 @@ PyObject* ShapeFix_FacePy::fixAddNaturalBound(PyObject* args)
         return nullptr;
     }
 
+    probeFix(getShapeFix_FacePtr(), "fixAddNaturalBound");
     Standard_Boolean ok = getShapeFix_FacePtr()->FixAddNaturalBound();
     return Py::new_reference_to(Py::Boolean(ok));
 }
@@ -187,6 +195,7 @@ PyObject* ShapeFix_FacePy::fixMissingSeam(PyObject* args)
         return nullptr;
     }
 
+    probeFix(getShapeFix_FacePtr(), "fixMissingSeam");
     Standard_Boolean ok = getShapeFix_FacePtr()->FixMissingSeam();
     return Py::new_reference_to(Py::Boolean(ok));
 }
@@ -198,6 +207,7 @@ PyObject* ShapeFix_FacePy::fixSmallAreaWire(PyObject* args)
         return nullptr;
     }
 
+    probeFix(getShapeFix_FacePtr(), "fixSmallAreaWire", {Base::asBoolean(removeSmall)});
     Standard_Boolean ok = getShapeFix_FacePtr()->FixSmallAreaWire(Base::asBoolean(removeSmall));
     return Py::new_reference_to(Py::Boolean(ok));
 }
@@ -209,6 +219,7 @@ PyObject* ShapeFix_FacePy::fixLoopWire(PyObject* args)
     }
 
     TopTools_SequenceOfShape aResWires;
+    probeFix(getShapeFix_FacePtr(), "fixLoopWire");
     Standard_Boolean ok = getShapeFix_FacePtr()->FixLoopWire(aResWires);
     Py::List list;
     for (int index = aResWires.Lower(); index <= aResWires.Upper(); index++) {
@@ -224,6 +235,7 @@ PyObject* ShapeFix_FacePy::fixIntersectingWires(PyObject* args)
         return nullptr;
     }
 
+    probeFix(getShapeFix_FacePtr(), "fixIntersectingWires");
     Standard_Boolean ok = getShapeFix_FacePtr()->FixIntersectingWires();
     return Py::new_reference_to(Py::Boolean(ok));
 }
@@ -234,6 +246,7 @@ PyObject* ShapeFix_FacePy::fixWiresTwoCoincidentEdges(PyObject* args)
         return nullptr;
     }
 
+    probeFix(getShapeFix_FacePtr(), "fixWiresTwoCoincidentEdges");
     Standard_Boolean ok = getShapeFix_FacePtr()->FixWiresTwoCoincEdges();
     return Py::new_reference_to(Py::Boolean(ok));
 }
@@ -244,6 +257,7 @@ PyObject* ShapeFix_FacePy::fixPeriodicDegenerated(PyObject* args)
         return nullptr;
     }
 
+    probeFix(getShapeFix_FacePtr(), "fixPeriodicDegenerated");
     Standard_Boolean ok = getShapeFix_FacePtr()->FixPeriodicDegenerated();
     return Py::new_reference_to(Py::Boolean(ok));
 }
@@ -254,6 +268,7 @@ PyObject* ShapeFix_FacePy::perform(PyObject* args)
         return nullptr;
     }
 
+    probeFix(getShapeFix_FacePtr(), "perform");
     Standard_Boolean ok = getShapeFix_FacePtr()->Perform();
     return Py::new_reference_to(Py::Boolean(ok));
 }

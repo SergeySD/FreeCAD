@@ -13,6 +13,7 @@
 #include <Mod/Part/App/OcctSolids.h>
 #include <Mod/Part/App/TopoShape.h>
 #include <src/App/InitApplication.h>
+#include <utility>
 #ifdef FCOW_TEST_PROGRAM
 # include <Mod/Part/Worker/PartBridge.h>
 #endif
@@ -53,6 +54,21 @@ bool isolates()
 #endif
 }
 
+// The real limit of a request is too large for a test.
+class SmallLimit
+{
+#ifdef FCOW_TEST_PROGRAM
+public:
+    ~SmallLimit()
+    {
+        OcctWorker::maxMetadata = before;
+    }
+
+private:
+    std::size_t before = std::exchange(OcctWorker::maxMetadata, 8 * 1024 * 1024);
+#endif
+};
+
 gp_Trsf mirror(double x)
 {
     gp_Trsf trsf;
@@ -79,6 +95,7 @@ TEST_F(OcctSolids, splitsRequestThatIsTooLarge)
     }
     const TopoDS_Edge edge = BRepBuilderAPI_MakeEdge(gp_Pnt(1, 2, 3), gp_Pnt(4, 5, 7));
     const TopoDS_Wire wire = BRepBuilderAPI_MakeWire(edge);
+    [[maybe_unused]] const SmallLimit limit;
     CountReplies count;
     const auto shapes = Part::transformed(wire, trsfs, true);
     EXPECT_EQ(count.replies, isolates() ? 2 : 0);
@@ -95,6 +112,7 @@ TEST_F(OcctSolids, buildsHereIfOneRequestIsTooLarge)
     // The values after the axis are not used.
     Part::PrimitiveSpec params {Part::PrimitiveSpec::Box, {1, 2, 3, 0, 0, 0, 0, 0, 1}};
     params.values.resize(1000000, 1.0 / 3);
+    [[maybe_unused]] const SmallLimit limit;
     CountReplies count;
     EXPECT_FALSE(Part::makePrimitive(params).IsNull());
     EXPECT_EQ(count.replies, 0);

@@ -8,6 +8,11 @@
 #include <sys/resource.h>
 #include <unistd.h>
 
+namespace OcctWorker
+{
+std::string writeDocument(const Part::DocumentFile& file, const std::function<void()>& configure);
+}
+
 namespace
 {
 bool belowMemoryLimit()
@@ -63,6 +68,7 @@ int main(int argc, char** argv)
     if (output < 0 || dup2(STDERR_FILENO, STDOUT_FILENO) < 0) {
         return 1;
     }
+    Part::Occt::documentReader = writeDocument;
     try {
         for (unsigned count = 1; ; ++count) {
             if (count > 1) {

@@ -50,6 +50,21 @@ PartExport std::optional<Refined> refine(Part::TopoShape& source);
 // Work in the background does not block the user, and TechDraw expects long runs there.
 constexpr int backgroundTimeoutMs = 600000;
 
+// The progress bar delivers the Escape key during a long request.
+inline bool askCancel()
+{
+    // Without a progress bar nothing blocks the user input, which could then start other commands.
+    if (!Base::Sequencer().isRunning()) {
+        return false;
+    }
+    Base::Sequencer().checkAbort();
+    if (Base::Sequencer().wasCanceled()) {
+        // The first call received the key. This one asks the user.
+        Base::Sequencer().checkAbort();
+    }
+    return Base::Sequencer().wasCanceled();
+}
+
 inline Client applicationClient()
 {
     const QDir home(QString::fromStdString(App::Application::getHomePath()));
@@ -67,6 +82,8 @@ inline Client applicationClient()
     }
     else {
         client.cancelRequested = [] { return Base::Sequencer().wasCanceled(); };
+        client.largeTimeoutMs = backgroundTimeoutMs;
+        client.largeCancelRequested = askCancel;
     }
     return client;
 }

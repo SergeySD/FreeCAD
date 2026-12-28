@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
 
-from Base.Metadata import export
+from Base.Metadata import export, class_declarations, forward_declarations
 from Base.PyObjectBase import PyObjectBase
 from Part.TopoShape import TopoShape
 from Part.TopoShapeFace import TopoShapeFace
@@ -12,6 +12,13 @@ from Part.TopoShapeShell import TopoShapeShell
     Constructor=True,
     Delete=True,
 )
+@forward_declarations("""
+#include <Mod/Part/App/OcctCalls.h>
+""")
+@class_declarations("""
+public:
+    mutable OcctRecorder recorder {"fix"};
+""")
 class ShapeFix_FaceConnect(PyObjectBase):
     """
     Rebuilds connectivity between faces in shell

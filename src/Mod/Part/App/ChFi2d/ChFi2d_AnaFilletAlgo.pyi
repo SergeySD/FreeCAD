@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
 
-from Metadata import export
+from Metadata import export, class_declarations, forward_declarations
 from Base.PyObjectBase import PyObjectBase
 from Part.App.Plane import Plane
 from Part.TopoShapeEdge import TopoShapeEdge
@@ -16,6 +16,13 @@ from typing import Tuple, overload
     Constructor=True,
     Delete=True,
 )
+@forward_declarations("""
+#include <Mod/Part/App/OcctCalls.h>
+""")
+@class_declarations("""
+public:
+    mutable OcctRecorder recorder {"anaFillet2d"};
+""")
 class AnaFilletAlgo(PyObjectBase):
     """
     An analytical algorithm for calculation of the fillets.

@@ -36,6 +36,10 @@ struct Client
 
     bool (*cancelRequested)() = nullptr;
 
+    // For a request above largeRequest bytes, which can take minutes.
+    int largeTimeoutMs = 0;
+    bool (*largeCancelRequested)() = nullptr;
+
     Session* session = nullptr;
 
     // Steps of Part::FollowUp for each operation with history.

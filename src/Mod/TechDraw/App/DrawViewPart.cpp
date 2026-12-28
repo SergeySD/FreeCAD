@@ -1098,20 +1098,17 @@ std::vector<TechDraw::BaseGeomPtr> DrawViewPart::getFaceEdgesByIndex(int idx) co
 
 std::vector<TopoDS_Wire> DrawViewPart::getWireForFace(int idx) const
 {
-    std::vector<TopoDS_Wire> result;
-    std::vector<TopoDS_Edge> edges;
+    std::vector<std::vector<TopoDS_Edge>> edges;
     const std::vector<TechDraw::FacePtr>& faces = getFaceGeometry();
     TechDraw::FacePtr ourFace = faces.at(idx);
     for (auto& w : ourFace->wires) {
-        edges.clear();
+        auto& group = edges.emplace_back();
         for (auto& g : w->geoms) {
-            edges.push_back(g->getOCCEdge());
+            group.push_back(g->getOCCEdge());
         }
-        TopoDS_Wire occwire = EdgeWalker::makeCleanWire(edges);
-        result.push_back(occwire);
     }
 
-    return result;
+    return EdgeWalker::makeCleanWires(edges);
 }
 
 Base::BoundBox3d DrawViewPart::getBoundingBox() const { return bbox; }

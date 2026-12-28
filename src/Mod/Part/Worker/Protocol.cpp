@@ -72,6 +72,11 @@ void require(bool condition)
     }
 }
 
+void checkGeometrySize(std::size_t size)
+{
+    checkSizes(0, size);
+}
+
 std::string encode(const Frame& frame, Kind kind)
 {
     checkSizes(0, frame.geometry.size());

@@ -31,6 +31,7 @@
 
 #include "ShapeFix/ShapeFix_SolidPy.h"
 #include "ShapeFix/ShapeFix_SolidPy.cpp"
+#include "OcctProbes.h"
 #include "ShapeFix/ShapeFix_ShellPy.h"
 #include "TopoShapeShellPy.h"
 #include "TopoShapeSolidPy.h"
@@ -87,6 +88,7 @@ PyObject* ShapeFix_SolidPy::perform(PyObject* args)
         return nullptr;
     }
 
+    probeFix(getShapeFix_SolidPtr(), "perform");
     Standard_Boolean ok = getShapeFix_SolidPtr()->Perform();
     return Py::new_reference_to(Py::Boolean(ok ? true : false));
 }
@@ -99,6 +101,7 @@ PyObject* ShapeFix_SolidPy::solidFromShell(PyObject* args)
     }
 
     TopoDS_Shape shape = static_cast<TopoShapePy*>(shell)->getTopoShapePtr()->getShape();
+    probeFix(getShapeFix_SolidPtr(), "solidFromShell", {shape});
     TopoShape solid = getShapeFix_SolidPtr()->SolidFromShell(TopoDS::Shell(shape));
     return solid.getPyObject();
 }

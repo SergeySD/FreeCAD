@@ -555,10 +555,9 @@ std::vector<LineSet> DrawGeomHatch::getFaceOverlay(int iFace)
 //! TODO: DVP can serve these up ready to use
 TopoDS_Face DrawGeomHatch::extractFace(DrawViewPart* source, int iface )
 {
-    std::vector<TopoDS_Wire> faceWires = source->getWireForFace(iface);
-
     TopoDS_Shape face;
     try {
+        const auto faceWires = source->getWireForFace(iface);
         face = Part::planarFace({faceWires.begin(), faceWires.end()}, /*onXY=*/true);
     }
     catch (const Standard_Failure& e) {

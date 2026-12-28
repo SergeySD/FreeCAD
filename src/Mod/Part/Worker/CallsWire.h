@@ -14,6 +14,6 @@ using Shapes = std::vector<TopoDS_Shape>;
 // The recorded calls of one algorithm as metadata. The shapes go into the geometry block.
 Json encodeCalls(const std::string& algorithm, const Part::Occt::Calls& calls, Shapes& shapes);
 // Worker side: run the calls and add their values to the reply.
-Shapes runCalls(const Json& data, const Shapes& shapes, Json& reply);
+Shapes runCalls(const Json& data, const Shapes& shapes, Json& reply, std::string& document);
 Part::Occt::Reply decodeCalls(const Json& data, Shapes shapes);
 }  // namespace OcctWorker

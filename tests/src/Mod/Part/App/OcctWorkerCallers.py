@@ -48,6 +48,8 @@ def write_inputs():
     return {name: shape.exportBrepToString() for name, shape in dict(
         box=Part.makeBox(10, 10, 10),
         rod=Part.makeCylinder(3, 8, V(5, 5, 12)),
+        crumb=Part.makeBox(1, 1, 1, V(30, 0, 0)),
+        side=Part.makePlane(10, 10),
         shell=Part.makePolygon([V(0, 0, 0), V(5, 0, 0), V(10, 0, 0)]).extrude(V(0, 0, 10)),
         triangle=Part.Face(Part.makePolygon([V(3, 3, 10), V(6, 3, 10), V(6, 6, 10), V(3, 3, 10)])),
     ).items()}
@@ -63,7 +65,8 @@ def algorithms(files):
     for name, text in json.loads(Path(files["json"]).read_text()).items():
         inputs[name] = Part.Shape()
         inputs[name].importBrepFromString(text)
-    box, rod, shell, triangle = (inputs[name] for name in ("box", "rod", "shell", "triangle"))
+    box, rod, shell, triangle, crumb, side = (
+        inputs[name] for name in ("box", "rod", "shell", "triangle", "crumb", "side"))
     spine = Part.Wire([Part.makeLine((0, 0, 0), (0, 0, 10)),
                        Part.Arc(V(0, 0, 10), V(6 - 18**0.5, 0, 10 + 18**0.5), V(6, 0, 16)).toShape()])
     square = Part.makePolygon([V(-1, -1, 0), V(1, -1, 0), V(1, 1, 0), V(-1, 1, 0), V(-1, -1, 0)])
@@ -307,7 +310,197 @@ def algorithms(files):
             found.append(outline(lines.hCompound()))
         return found
 
+    corner = Part.makePolygon([V(0, 0, 0), V(10, 0, 0), V(10, 10, 0)])
+    plane = Part.Plane()
+
+    @algorithm
+    def fillets_2d():
+        found = []
+        for name in ("FilletAPI", "FilletAlgo", "AnaFilletAlgo"):
+            maker = getattr(Part.ChFi2d, name)(corner, plane)
+            at = () if name == "AnaFilletAlgo" else (V(10, 0, 0),)
+            assert maker.perform(2.0), name
+            if at:
+                assert maker.numberOfResults(*at) == 1, name
+            found += [outline(shape) for shape in maker.result(*at)]
+            assert abs(found[-3][4][0][0] - 3.1415926) < 1e-3, found[-3]
+            maker.init(*corner.Edges, plane)
+            maker.perform(1.0)
+            found += [outline(shape) for shape in maker.result(*at)]
+        return found
+
+    def document(kind):
+        """The import with names, colours and structure."""
+        import Import
+
+        doc = App.newDocument("Structure")
+        try:
+            Import.insert(files[kind], doc.Name, useLinkGroup=True)
+            assert doc.Objects
+            return [[item.Label, item.TypeId, outline(item.Shape)] for item in doc.Objects
+                    if hasattr(item, "Shape")]
+        finally:
+            App.closeDocument(doc.Name)
+
+    result["document step"] = lambda: document("step")
+    result["document iges"] = lambda: document("iges")
+
+    @algorithm
+    def chamfer_2d():
+        maker = Part.ChFi2d.ChamferAPI(corner)
+        assert maker.perform()
+        found = [outline(shape) for shape in maker.result(1, 2)]
+        assert abs(found[0][4][0][0] - 5**0.5) < 1e-9, found
+        return found
+
+    # The worker only tests the next ones. FreeCAD repeats them, so that the shapes keep their identity.
+    @algorithm
+    def replace_shape():
+        shape = box
+        less = shape.removeShape([box.Faces[0]])
+        assert [face.isSame(old) for face, old in zip(less.Faces, box.Faces[1:])] == [True] * 5
+        shape = Part.Compound([box, rod])
+        return [outline(less), outline(shape.replaceShape([(rod, crumb)]))]
+
+    @algorithm
+    def plate():
+        maker = Part.GeomPlate.BuildPlateSurface(plane, 3, 10, 3)
+        maker.add(Part.GeomPlate.PointConstraint(V(5, 5, 2), 0))
+        for edge in side.Edges:
+            maker.add(Part.GeomPlate.CurveConstraint(
+                Part.LineSegment(*(vertex.Point for vertex in edge.Vertexes)), 0))
+        maker.perform()
+        shape = maker.surface()
+        approx = shape.makeApprox(Tol3d=0.01, MaxSegments=9, MaxDegree=8, MaxDistance=0.1, CritOrder=0,
+                                  Continuity="C1", EnlargeCoeff=1.1)
+        return [maker.isDone(), maker.G0Error(), [*shape.value(5, 5)], [*approx.value(5, 5)]]
+
+    @algorithm
+    def poly_lines():
+        shape = box.copy()
+        shape.tessellate(0.1)
+        maker = Part.HLRBRep.PolyAlgo(shape)
+        maker.setProjector(Origin=V(0, 0, 0), ZDir=V(1, 1, 1))
+        maker.update()
+        lines = Part.HLRBRep.PolyHLRToShape()
+        lines.update(maker)
+        found = [outline(lines.vCompound()), outline(lines.hCompound())]
+        assert found[0] != "null" and found[1] != "null", found
+        return found
+
+    def fixer(function):
+        """Fresh shapes for each run, because these tools change them in place."""
+        result["fix " + function.__name__] = lambda: [
+            outline(item) if hasattr(item, "Edges") else item
+            for item in function(box.copy(), rod.copy(), triangle.copy().Faces[0])]
+        return function
+
+    fix = Part.ShapeFix
+
+    @fixer
+    def whole_shape(box, rod, region):
+        found = []
+        for source in (box, rod, region):
+            maker = fix.Shape(source)
+            maker.fixFaceTool().FixMissingSeamMode = False
+            found += [maker.perform(), maker.shape()]
+        return found
+
+    @fixer
+    def wire(box, rod, region):
+        maker = fix.Wire(region.OuterWire, region, 1e-3)
+        maker.setMaxTailWidth(0.1)
+        found = [getattr(maker, name)() for name in ("fixReorder", "fixConnected", "fixTails", "perform")]
+        return found + [maker.fixSmall(1, True, 1e-3), maker.wire()]
+
+    @fixer
+    def solid_and_shell(box, rod, region):
+        maker = fix.Solid()
+        maker.init(box)
+        found = [maker.perform(), maker.solid(), maker.solidFromShell(box.Shells[0])]
+        maker = fix.Shell(box.Shells[0])
+        maker.setNonManifoldFlag(True)
+        return found + [maker.perform(), maker.shell()]
+
+    @fixer
+    def face(box, rod, region):
+        maker = fix.Face(rod.Faces[0])
+        found = [maker.fixOrientation(), maker.fixLoopWire()[0], maker.perform(), maker.face()]
+        maker = fix.Face(plane, 1e-5, True)
+        maker.add(region.OuterWire)
+        return found + [maker.perform(), maker.result()]
+
+    @fixer
+    def edge(box, rod, region):
+        shape = region
+        maker = fix.Edge()
+        place = App.Placement()
+        found = []
+        for name, *args in (("fixRemovePCurve", shape), ("fixAddPCurve", shape, False),
+                            ("fixAddPCurve", shape.Surface, place, False), ("fixReversed2d", shape),
+                            ("fixVertexTolerance",), ("fixVertexTolerance", shape),
+                            ("fixSameParameter",), ("fixSameParameter", shape), ("fixRemoveCurve3d",),
+                            ("fixAddCurve3d",)):
+            found.append(getattr(maker, name)(shape.Edges[0], *args))
+        return found + [shape]
+
+    @fixer
+    def small_parts(box, rod, region):
+        shape = Part.Compound([box, crumb])
+        maker = fix.FixSmallSolid()
+        maker.setFixMode(2)
+        maker.setVolumeThreshold(5.0)
+        found = [maker.remove(shape)]
+        assert len(found[0].Solids) == 1
+        maker = fix.FixSmallFace()
+        maker.init(box)
+        maker.perform()
+        found += [maker.fixShape(), maker.fixFace(region)]
+        maker = fix.Wireframe(box)
+        found += [maker.fixWireGaps(), maker.fixSmallEdges(), maker.shape()]
+        maker = fix.SplitCommonVertex()
+        maker.init(box)
+        maker.perform()
+        return found + [maker.shape()]
+
+    @fixer
+    def connections(box, rod, region):
+        first, second = Part.makeLine(V(0, 0, 0), V(1, 0, 0)), Part.makeLine(V(1, 1e-4, 0), V(1, 1, 0))
+        maker = fix.EdgeConnect()
+        maker.add(first, second)
+        maker.build()
+        shape = box.Shells[0]
+        maker = fix.FaceConnect()
+        maker.add(shape.Faces[0], shape.Faces[2])
+        found = [first, second, maker.build(shape, 1e-3, 1e-3)]
+        maker = fix.ShapeTolerance()
+        maker.setTolerance(shape, 0.01)
+        assert abs(shape.getTolerance(0) - 0.01) < 1e-9
+        maker = fix.SplitTool()
+        side = region.Edges[0]
+        middle = sum(side.ParameterRange) / 2
+        return found + [*maker.splitEdge(side, middle, Part.Vertex(side.valueAt(middle)), region, 1e-3, 1e-3)]
+
+    @fixer
+    def free_bounds(box, rod, region):
+        return [fix.FreeBounds(shell, 1e-3, 1e-3, True, True).closedWires(),
+                fix.FreeBounds(shell, 1e-3, True, True).closedWires()]
+
     return result
+
+
+def edge_walker():
+    """The wires in a pile of edges: two squares side by side, and their outline."""
+    import FreeCAD as App
+    import Part
+    import TechDraw
+
+    points = [(0, 0), (5, 0), (5, 5), (0, 5), (0, 0)]
+    edges = [edge for shift in (0, 5) for edge in Part.makePolygon(
+        [App.Vector(x + shift, y, 0) for x, y in points]).Edges]
+    found = TechDraw.edgeWalker(edges[:7], True)
+    assert len(found) == 3, found
+    return [outline(shape) for shape in found]
 
 
 def refused(call):
@@ -316,7 +509,7 @@ def refused(call):
         call()
     except Exception as error:
         line = traceback.extract_tb(error.__traceback__)[-1].line
-        assert re.search(r"\b(maker|m|lines|shape)\.\w+\(|getattr\(lines, name\)", line), line
+        assert re.search(r"\b(maker|m|lines|shape|fix|Import)\.\w+\(|getattr\((lines|maker), name\)", line), line
         return str(error)
     raise AssertionError("no error")
 
@@ -469,6 +662,7 @@ def check(case, folder, tools):
     assert any(found["feature_prism"][2::3]), found["feature_prism"]
     assert found["read step"][2] == found["read brep"][2] == 2
     found["errors"] = model_errors()
+    found["edge walker"] = edge_walker()
     check_settings()
     for kind in ("step", "iges"):
         import Part
@@ -619,6 +813,13 @@ def check_faults(folder, tools):
             assert recompute(item), (request, name)
             assert same(view_edges(item.getVisibleEdges()), before[name], 1e-6), (request, name)
 
+    wires = edge_walker()
+    with fault("crash", "cleanWires"):
+        assert "exited abnormally" in raised(edge_walker)
+    with fault("limit", "cleanWires") as text:
+        assert same(edge_walker(), wires, 1e-6)
+        assert "too large for the OCCT worker: cleanWires" in text()
+
     # A sketch reports the failure and keeps its external geometry and the links.
     rod = doc.addObject("Part::Feature", "Rod")
     rod.Shape = Part.makeCylinder(3, 9)
@@ -690,8 +891,10 @@ def check_faults(folder, tools):
 # The operations of each policy mode of these callers.
 MODES = {
     "import": ("file reader",),
-    "script": ("pipeShell", "filling", "unify", "featurePrism", "hiddenLines"),
-    "techdraw": ("extrudeTool", "cylinderTool", "planarFace", "projectFaces"),
+    "script": ("pipeShell", "filling", "unify", "featurePrism", "hiddenLines", "chamfer2d", "fillet2d",
+               "filletAlgo2d", "anaFillet2d", "fix", "plate", "polyLines", "reshape"),
+    "techdraw": ("extrudeTool", "cylinderTool", "planarFace", "projectFaces", "cleanWires"),
 }
 ROUTES = ("file reader", "pipeShell", "filling", "unify", "featurePrism", "hiddenLines",
-          "normalProjection", "cutByHalfSpaces", "extrudeTool", "cylinderTool", "planarFace", "projectFaces")
+          "normalProjection", "cutByHalfSpaces", "extrudeTool", "cylinderTool", "planarFace", "projectFaces",
+          "cleanWires", *MODES["script"][5:])

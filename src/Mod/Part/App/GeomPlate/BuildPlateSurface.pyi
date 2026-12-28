@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
 
-from Base.Metadata import export, constmethod
+from Base.Metadata import export, constmethod, class_declarations, forward_declarations
 from Base.PyObjectBase import PyObjectBase
 from Part.GeometrySurface import GeometrySurface
 from Part.GeomPlate.CurveConstraint import CurveConstraint
@@ -15,6 +15,13 @@ from typing import List
     Constructor=True,
     Delete=True,
 )
+@forward_declarations("""
+#include <Mod/Part/App/OcctCalls.h>
+""")
+@class_declarations("""
+public:
+    mutable OcctRecorder recorder {"plate"};
+""")
 class BuildPlateSurface(PyObjectBase):
     """
     This class provides an algorithm for constructing such a plate surface.

@@ -31,6 +31,7 @@
 
 #include "ChFi2d/ChFi2d_ChamferAPIPy.h"
 #include "ChFi2d/ChFi2d_ChamferAPIPy.cpp"
+#include "OcctProbes.h"
 #include "TopoShapeEdgePy.h"
 #include "TopoShapeWirePy.h"
 
@@ -53,6 +54,8 @@ int ChFi2d_ChamferAPIPy::PyInit(PyObject* args, PyObject* /*kwd*/)
     if (PyArg_ParseTuple(args, "O!", &TopoShapeWirePy::Type, &wire)) {
         TopoDS_Shape shape = static_cast<TopoShapeWirePy*>(wire)->getTopoShapePtr()->getShape();
         getChFi2d_ChamferAPIPtr()->Init(TopoDS::Wire(shape));
+        recorder.clear();
+        recorder.add("init", {shape});
         return 0;
     }
 
@@ -63,6 +66,8 @@ int ChFi2d_ChamferAPIPy::PyInit(PyObject* args, PyObject* /*kwd*/)
         TopoDS_Shape shape1 = static_cast<TopoShapeEdgePy*>(edge1)->getTopoShapePtr()->getShape();
         TopoDS_Shape shape2 = static_cast<TopoShapeEdgePy*>(edge2)->getTopoShapePtr()->getShape();
         getChFi2d_ChamferAPIPtr()->Init(TopoDS::Edge(shape1), TopoDS::Edge(shape2));
+        recorder.clear();
+        recorder.add("init", {shape1, shape2});
         return 0;
     }
 
@@ -88,6 +93,8 @@ PyObject* ChFi2d_ChamferAPIPy::init(PyObject* args)
     if (PyArg_ParseTuple(args, "O!", &TopoShapeWirePy::Type, &wire)) {
         TopoDS_Shape shape = static_cast<TopoShapeWirePy*>(wire)->getTopoShapePtr()->getShape();
         getChFi2d_ChamferAPIPtr()->Init(TopoDS::Wire(shape));
+        recorder.clear();
+        recorder.add("init", {shape});
         Py_Return;
     }
 
@@ -98,6 +105,8 @@ PyObject* ChFi2d_ChamferAPIPy::init(PyObject* args)
         TopoDS_Shape shape1 = static_cast<TopoShapeEdgePy*>(edge1)->getTopoShapePtr()->getShape();
         TopoDS_Shape shape2 = static_cast<TopoShapeEdgePy*>(edge2)->getTopoShapePtr()->getShape();
         getChFi2d_ChamferAPIPtr()->Init(TopoDS::Edge(shape1), TopoDS::Edge(shape2));
+        recorder.clear();
+        recorder.add("init", {shape1, shape2});
         Py_Return;
     }
 
@@ -117,7 +126,14 @@ PyObject* ChFi2d_ChamferAPIPy::perform(PyObject* args)
     }
 
     try {
-        bool ok = getChFi2d_ChamferAPIPtr()->Perform();
+        bool ok = false;
+        if (const auto reply = recorder.ask("perform", {})) {
+            ok = reply->counts[0] != 0;
+            recorder.add("perform", {});
+        }
+        else {
+            ok = getChFi2d_ChamferAPIPtr()->Perform();
+        }
         return Py::new_reference_to(Py::Boolean(ok));
     }
     catch (Standard_Failure& e) {
@@ -135,7 +151,15 @@ PyObject* ChFi2d_ChamferAPIPy::result(PyObject* args)
 
     try {
         TopoDS_Edge theEdge1, theEdge2;
-        TopoDS_Shape res_edge = getChFi2d_ChamferAPIPtr()->Result(theEdge1, theEdge2, length1, length2);
+        TopoDS_Shape res_edge;
+        if (const auto reply = recorder.ask("result", {length1, length2})) {
+            res_edge = reply->shapes[0];
+            theEdge1 = TopoDS::Edge(reply->shapes[1]);
+            theEdge2 = TopoDS::Edge(reply->shapes[2]);
+        }
+        else {
+            res_edge = getChFi2d_ChamferAPIPtr()->Result(theEdge1, theEdge2, length1, length2);
+        }
 
         Py::TupleN tuple(
             Py::asObject(TopoShape(res_edge).getPyObject()),

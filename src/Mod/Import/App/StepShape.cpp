@@ -36,6 +36,7 @@
 #include <StepData_StepModel.hxx>
 #include <TColStd_HSequenceOfTransient.hxx>
 
+#include <Mod/Part/App/OcctCalls.h>
 #include "StepShape.h"
 
 
@@ -57,6 +58,10 @@ int StepShape::read(const char* fileName)
         throw Base::FileException(str.str().c_str());
     }
 
+    // Read the file in the OCCT worker first, because a damaged one can crash OCCT.
+    if (!Part::readFile(fileName, Part::FileKind::Step, false)) {
+        throw Base::FileException("Cannot open STEP file");
+    }
     if (aReader.ReadFile((Standard_CString)fileName) != IFSelect_RetDone) {
         throw Base::FileException("Cannot open STEP file");
     }

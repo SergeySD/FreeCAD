@@ -26,6 +26,7 @@
 
 #include "ShapeFix/ShapeFix_SplitCommonVertexPy.h"
 #include "ShapeFix/ShapeFix_SplitCommonVertexPy.cpp"
+#include "OcctProbes.h"
 #include "TopoShapePy.h"
 
 
@@ -81,6 +82,7 @@ PyObject* ShapeFix_SplitCommonVertexPy::perform(PyObject* args)
         return nullptr;
     }
 
+    probeFix(getShapeFix_SplitCommonVertexPtr(), "perform");
     getShapeFix_SplitCommonVertexPtr()->Perform();
     Py_Return;
 }

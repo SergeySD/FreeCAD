@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
 
-from Base.Metadata import export
+from Base.Metadata import export, class_declarations, forward_declarations
 from typing import Tuple, overload
 
 from Base.PyObjectBase import PyObjectBase
@@ -13,6 +13,13 @@ from Base.PyObjectBase import PyObjectBase
     Constructor=True,
     Delete=True,
 )
+@forward_declarations("""
+#include <Mod/Part/App/OcctCalls.h>
+""")
+@class_declarations("""
+public:
+    mutable OcctRecorder recorder {"chamfer2d"};
+""")
 class ChFi2d_ChamferAPI(PyObjectBase):
     """
     Algorithm that creates a chamfer between two linear edges

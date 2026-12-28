@@ -10,6 +10,7 @@
 #include <limits>
 #include <sstream>
 #include <thread>
+#include <utility>
 #include <set>
 #include <TopoDS_Solid.hxx>
 #include <BRepBuilderAPI_Sewing.hxx>
@@ -125,6 +126,21 @@ protected:
         expectFailure(expected, [&] { decode(test.exchange(input), input); });
         EXPECT_FALSE(client.fillet(box, edges(box, {1}), {{1, 1}}).shape.IsNull());
     }
+};
+
+// The real limits are too large for a test.
+struct SmallLimit
+{
+    explicit SmallLimit(std::size_t& limit)
+        : limit(limit)
+        , before(std::exchange(limit, 1 << 20))
+    {}
+    ~SmallLimit()
+    {
+        limit = before;
+    }
+    std::size_t& limit;
+    std::size_t before;
 };
 
 TEST_F(Worker, validGeometryAndHistory)
@@ -633,8 +649,11 @@ TEST_F(Worker, surfaceReportsTypeOfModelFailure)
                   typeid(Standard_ConstructionError).name())
             << op;
     }
-    EXPECT_THROW(surfaceRequest(38, {Part::SurfaceOp::FixFaces, {bent}, {},
-                                     std::vector<double>(400000)}), Error);
+    {
+        const SmallLimit limit(maxMetadata);
+        EXPECT_THROW(surfaceRequest(38, {Part::SurfaceOp::FixFaces, {bent}, {},
+                                         std::vector<double>(400000)}), Error);
+    }
     auto input = surfaceRequest(37, {Part::SurfaceOp::Sections, {bent}, {}, {}});
     input.metadata["kind"] = int(Part::SurfaceOp::Count);
     EXPECT_EQ(client.exchange(input).metadata.at("status"), "INVALID_REQUEST");
@@ -724,7 +743,7 @@ TEST_F(Worker, plainOperations)
 
     const auto input = splitFlatRequest(40, cross, 1e-7, true);
     auto bad = client.exchange(input);
-    expectFailure(Failure::Limit, [&] { client.hiddenLines(box, projector, {.isoCount = 1001}); });
+    EXPECT_FALSE(client.hiddenLines(box, projector, {.isoCount = 1001}).visible[Part::HiddenLines::Iso].IsNull());
 
     // The plain operations share an envelope. Only hidden lines can have null groups.
     auto revolution = input;
@@ -1341,6 +1360,26 @@ TEST_F(Worker, timeoutDuringComputation)
     EXPECT_FALSE(client.fillet(box, edges(box, {1}), {{1, 1}}).shape.IsNull());
 }
 
+TEST_F(Worker, largeRequestHasItsOwnDeadline)
+{
+    auto input = sample();
+    input.metadata["test"] = "hang";
+    Client running {fixture.executable, 500};
+    running.largeTimeoutMs = 2000;
+    using Clock = std::chrono::steady_clock;
+    auto started = Clock::now();
+    expectFailure(Failure::Timeout, [&] { running.exchange(input); });
+    EXPECT_LT(Clock::now() - started, std::chrono::milliseconds(1500));
+
+    input.geometry.resize(17 * 1024 * 1024);
+    started = Clock::now();
+    expectFailure(Failure::Timeout, [&] { running.exchange(input); });
+    EXPECT_GE(Clock::now() - started, std::chrono::milliseconds(1900));
+
+    running.largeCancelRequested = [] { return true; };
+    expectFailure(Failure::Cancelled, [&] { running.exchange(input); });
+}
+
 TEST_F(Worker, cancelAndMissingExecutable)
 {
     std::atomic_bool cancelled {true};
@@ -1506,6 +1545,13 @@ TEST_F(Worker, protocolHeaderAndErrorCodes)
     }
 }
 
+TEST_F(Worker, geometryLimit)
+{
+    const SmallLimit limit(maxGeometry);
+    maxGeometry = 100;
+    expectFailure(Failure::Limit, [&] { client.fillet(box, edges(box, {1}), {{1, 1}}); });
+}
+
 TEST_F(Worker, recordedCalls)
 {
     using Part::Occt::Calls;
@@ -1526,9 +1572,12 @@ TEST_F(Worker, recordedCalls)
     expectFailure(Failure::Invalid, [&] { client.calls("none", cylinder); });
     expectFailure(Failure::Invalid, [&] { client.calls("tool", {{"cylinderTool", {}}}); });
     expectFailure(Failure::Invalid, [&] { client.calls("tool", {{"cylinderTool", {box, 1, 2, 3, 4}}}); });
-    expectFailure(Failure::Limit, [&] {
-        client.calls("unify", Calls(maxMetadata / 8, {"internalEdges", {true}}));
-    });
+    {
+        const SmallLimit limit(maxMetadata);
+        expectFailure(Failure::Limit, [&] {
+            client.calls("unify", Calls(maxMetadata / 8, {"internalEdges", {true}}));
+        });
+    }
     auto stopped = client;
     stopped.cancelRequested = [] { return true; };
     expectFailure(Failure::Cancelled, [&] { stopped.calls("tool", cylinder); });
@@ -1572,6 +1621,7 @@ TEST_F(Worker, boundedSerialization)
     expectFailure(Failure::Limit, [&] { out << "d"; });
     EXPECT_EQ(buffer.bytes, "abc");
     auto input = sample();
+    const SmallLimit limit(maxMetadata);
     input.metadata["extra"] = std::string(maxMetadata, 'x');
     expectFailure(Failure::Limit, [&] { encode(input, Kind::Request); });
 }
@@ -1588,7 +1638,7 @@ TEST_F(Worker, invalidFrames)
     bytes[4] = 2;
     reject(bytes, Failure::Incompatible);
     bytes = packet;
-    bytes[19] = 1;
+    bytes[19] = 0x7f;
     reject(bytes, Failure::Limit);
     bytes = packet;
     const auto build = bytes.find("fcow-");

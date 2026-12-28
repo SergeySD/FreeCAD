@@ -17,7 +17,10 @@ namespace
 {
 constexpr std::size_t maxMessage = 1024;
 // Bound the nodes of the message before it exists. The encoder checks the exact size.
-constexpr std::size_t maxValues = maxMetadata / 8;
+std::size_t maxValues()
+{
+    return maxMetadata / 8;
+}
 
 Json number(double value)
 {
@@ -91,7 +94,7 @@ Json encodeCalls(const std::string& algorithm, const Part::Occt::Calls& calls, S
     std::size_t count = 0;
     for (const auto& [name, args] : calls) {
         count += args.size() + 1;
-        if (count > maxValues) {
+        if (count > maxValues()) {
             throw Error(Failure::Limit, "OCCT metadata exceeds size limit");
         }
         Json values = Json::array();
@@ -103,7 +106,7 @@ Json encodeCalls(const std::string& algorithm, const Part::Occt::Calls& calls, S
     return {{"operation", "calls"}, {"algorithm", algorithm}, {"calls", std::move(list)}};
 }
 
-Shapes runCalls(const Json& data, const Shapes& shapes, Json& reply)
+Shapes runCalls(const Json& data, const Shapes& shapes, Json& reply, std::string& document)
 try {
     Part::Occt::Calls calls;
     for (const auto& call : data.at("calls")) {
@@ -127,7 +130,7 @@ try {
     for (auto& [gravity, text] : result.messages) {
         reply["messages"].push_back({gravity, message(std::move(text))});
     }
-    if (result.counts.size() > maxValues) {
+    if (result.counts.size() > maxValues()) {
         throw Error(Failure::Limit, "OCCT metadata exceeds size limit");
     }
     reply["counts"] = result.counts;
@@ -135,6 +138,7 @@ try {
     for (double value : result.numbers) {
         numbers.push_back(number(value));
     }
+    document = std::move(result.document);
     return std::move(result.shapes);
 }
 catch (const std::logic_error&) {  // std::map::at, std::vector::at, std::stod

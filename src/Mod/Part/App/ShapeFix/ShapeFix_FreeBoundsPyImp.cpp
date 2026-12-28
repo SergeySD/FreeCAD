@@ -29,6 +29,8 @@
 
 #include "ShapeFix/ShapeFix_FreeBoundsPy.h"
 #include "ShapeFix/ShapeFix_FreeBoundsPy.cpp"
+#include "OcctProbes.h"
+#include "OCCError.h"
 #include "TopoShapePy.h"
 
 
@@ -46,71 +48,79 @@ PyObject* ShapeFix_FreeBoundsPy::PyMake(struct _typeobject*, PyObject*, PyObject
 }
 
 // constructor method
-int ShapeFix_FreeBoundsPy::PyInit(PyObject* args, PyObject* /*kwds*/)
-{
-    if (PyArg_ParseTuple(args, "")) {
-        setTwinPointer(new ShapeFix_FreeBounds);
-        return 0;
-    }
+int ShapeFix_FreeBoundsPy::PyInit(PyObject* args, PyObject* /*kwds*/) {
+    // Python does not catch a C++ exception of a constructor.
+    PY_TRY {if (PyArg_ParseTuple(args, "")) {setTwinPointer(new ShapeFix_FreeBounds);
+return 0;
+}
 
-    PyErr_Clear();
-    PyObject* shape;
-    PyObject* splitclosed;
-    PyObject* splitopen;
-    double sewtoler;
-    double closetoler;
-    if (PyArg_ParseTuple(
-            args,
-            "O!ddO!O!",
-            &TopoShapePy::Type,
-            &shape,
-            &sewtoler,
-            &closetoler,
-            &PyBool_Type,
-            &splitclosed,
-            &PyBool_Type,
-            &splitopen
-        )) {
-        TopoDS_Shape sh = static_cast<TopoShapePy*>(shape)->getTopoShapePtr()->getShape();
-        setTwinPointer(new ShapeFix_FreeBounds(
-            sh,
-            sewtoler,
-            closetoler,
-            Base::asBoolean(splitclosed),
-            Base::asBoolean(splitopen)
-        ));
-        return 0;
-    }
-
-    PyErr_Clear();
-    if (PyArg_ParseTuple(
-            args,
-            "O!dO!O!",
-            &TopoShapePy::Type,
-            &shape,
-            &closetoler,
-            &PyBool_Type,
-            &splitclosed,
-            &PyBool_Type,
-            &splitopen
-        )) {
-        TopoDS_Shape sh = static_cast<TopoShapePy*>(shape)->getTopoShapePtr()->getShape();
-        setTwinPointer(new ShapeFix_FreeBounds(
-            sh,
-            closetoler,
-            Base::asBoolean(splitclosed),
-            Base::asBoolean(splitopen)
-        ));
-        return 0;
-    }
-
-    PyErr_SetString(
-        PyExc_TypeError,
-        "ShapeFix_FreeBounds()\n"
-        "ShapeFix_FreeBounds(shape, sewtolerance, closetolerance, splitClosed, splitOpen)\n"
-        "ShapeFix_FreeBounds(shape, closetolerance, splitClosed, splitOpen)"
+PyErr_Clear();
+PyObject* shape;
+PyObject* splitclosed;
+PyObject* splitopen;
+double sewtoler;
+double closetoler;
+if (PyArg_ParseTuple(
+        args,
+        "O!ddO!O!",
+        &TopoShapePy::Type,
+        &shape,
+        &sewtoler,
+        &closetoler,
+        &PyBool_Type,
+        &splitclosed,
+        &PyBool_Type,
+        &splitopen
+    )) {
+    TopoDS_Shape sh = static_cast<TopoShapePy*>(shape)->getTopoShapePtr()->getShape();
+    probeFix(
+        "ShapeFix_FreeBounds",
+        "sew",
+        {sh, sewtoler, closetoler, Base::asBoolean(splitclosed), Base::asBoolean(splitopen)}
     );
-    return -1;
+    setTwinPointer(new ShapeFix_FreeBounds(
+        sh,
+        sewtoler,
+        closetoler,
+        Base::asBoolean(splitclosed),
+        Base::asBoolean(splitopen)
+    ));
+    return 0;
+}
+
+PyErr_Clear();
+if (PyArg_ParseTuple(
+        args,
+        "O!dO!O!",
+        &TopoShapePy::Type,
+        &shape,
+        &closetoler,
+        &PyBool_Type,
+        &splitclosed,
+        &PyBool_Type,
+        &splitopen
+    )) {
+    TopoDS_Shape sh = static_cast<TopoShapePy*>(shape)->getTopoShapePtr()->getShape();
+    probeFix(
+        "ShapeFix_FreeBounds",
+        "connect",
+        {sh, closetoler, Base::asBoolean(splitclosed), Base::asBoolean(splitopen)}
+    );
+    setTwinPointer(
+        new ShapeFix_FreeBounds(sh, closetoler, Base::asBoolean(splitclosed), Base::asBoolean(splitopen))
+    );
+    return 0;
+}
+
+PyErr_SetString(
+    PyExc_TypeError,
+    "ShapeFix_FreeBounds()\n"
+    "ShapeFix_FreeBounds(shape, sewtolerance, closetolerance, splitClosed, splitOpen)\n"
+    "ShapeFix_FreeBounds(shape, closetolerance, splitClosed, splitOpen)"
+);
+return -1;
+}
+_PY_CATCH_OCC(return -1)
 }
 
 PyObject* ShapeFix_FreeBoundsPy::closedWires(PyObject* args)

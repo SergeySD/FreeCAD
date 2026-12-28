@@ -33,6 +33,7 @@
 
 #include "ChFi2d/ChFi2d_FilletAPIPy.h"
 #include "ChFi2d/ChFi2d_FilletAPIPy.cpp"
+#include "OcctProbes.h"
 #include "TopoShapeEdgePy.h"
 #include "TopoShapeWirePy.h"
 #include "PlanePy.h"
@@ -63,6 +64,8 @@ int ChFi2d_FilletAPIPy::PyInit(PyObject* args, PyObject* /*kwd*/)
             static_cast<PlanePy*>(plane)->getGeomPlanePtr()->handle()
         );
         getChFi2d_FilletAPIPtr()->Init(TopoDS::Wire(shape), hPlane->Pln());
+        recorder.clear();
+        recorder.add("init", {shape, Occt::faceFrom(hPlane)});
         return 0;
     }
 
@@ -85,6 +88,8 @@ int ChFi2d_FilletAPIPy::PyInit(PyObject* args, PyObject* /*kwd*/)
             static_cast<PlanePy*>(plane)->getGeomPlanePtr()->handle()
         );
         getChFi2d_FilletAPIPtr()->Init(TopoDS::Edge(shape1), TopoDS::Edge(shape2), hPlane->Pln());
+        recorder.clear();
+        recorder.add("init", {shape1, shape2, Occt::faceFrom(hPlane)});
         return 0;
     }
 
@@ -114,6 +119,8 @@ PyObject* ChFi2d_FilletAPIPy::init(PyObject* args)
             static_cast<PlanePy*>(plane)->getGeomPlanePtr()->handle()
         );
         getChFi2d_FilletAPIPtr()->Init(TopoDS::Wire(shape), hPlane->Pln());
+        recorder.clear();
+        recorder.add("init", {shape, Occt::faceFrom(hPlane)});
         Py_Return;
     }
 
@@ -136,6 +143,8 @@ PyObject* ChFi2d_FilletAPIPy::init(PyObject* args)
             static_cast<PlanePy*>(plane)->getGeomPlanePtr()->handle()
         );
         getChFi2d_FilletAPIPtr()->Init(TopoDS::Edge(shape1), TopoDS::Edge(shape2), hPlane->Pln());
+        recorder.clear();
+        recorder.add("init", {shape1, shape2, Occt::faceFrom(hPlane)});
         Py_Return;
     }
 
@@ -156,7 +165,14 @@ PyObject* ChFi2d_FilletAPIPy::perform(PyObject* args)
     }
 
     try {
-        bool ok = getChFi2d_FilletAPIPtr()->Perform(radius);
+        bool ok = false;
+        if (const auto reply = recorder.ask("perform", {radius})) {
+            ok = reply->counts[0] != 0;
+            recorder.add("perform", {radius});
+        }
+        else {
+            ok = getChFi2d_FilletAPIPtr()->Perform(radius);
+        }
         return Py::new_reference_to(Py::Boolean(ok));
     }
     catch (Standard_Failure& e) {
@@ -174,7 +190,10 @@ PyObject* ChFi2d_FilletAPIPy::numberOfResults(PyObject* args)
 
     try {
         Base::Vector3d* vec = static_cast<Base::VectorPy*>(pnt)->getVectorPtr();
-        Standard_Integer num = getChFi2d_FilletAPIPtr()->NbResults(gp_Pnt(vec->x, vec->y, vec->z));
+        const auto reply = recorder.ask("numberOfResults", {Occt::Triple {vec->x, vec->y, vec->z}});
+        Standard_Integer num = reply
+            ? reply->counts[0]
+            : getChFi2d_FilletAPIPtr()->NbResults(gp_Pnt(vec->x, vec->y, vec->z));
         return Py::new_reference_to(Py::Long(num));
     }
     catch (Standard_Failure& e) {
@@ -195,12 +214,17 @@ PyObject* ChFi2d_FilletAPIPy::result(PyObject* args)
 
     try {
         TopoDS_Edge theEdge1, theEdge2;
-        TopoDS_Shape res_edge = getChFi2d_FilletAPIPtr()->Result(
-            Base::convertTo<gp_Pnt>(*vec),
-            theEdge1,
-            theEdge2,
-            solution
-        );
+        TopoDS_Shape res_edge;
+        if (const auto reply
+            = recorder.ask("result", {Occt::Triple {vec->x, vec->y, vec->z}, solution})) {
+            res_edge = reply->shapes[0];
+            theEdge1 = TopoDS::Edge(reply->shapes[1]);
+            theEdge2 = TopoDS::Edge(reply->shapes[2]);
+        }
+        else {
+            res_edge = getChFi2d_FilletAPIPtr()
+                           ->Result(Base::convertTo<gp_Pnt>(*vec), theEdge1, theEdge2, solution);
+        }
 
         Py::TupleN tuple(
             Py::asObject(TopoShape(res_edge).getPyObject()),

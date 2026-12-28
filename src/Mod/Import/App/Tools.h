@@ -31,6 +31,9 @@
 #include <XCAFDoc_ColorTool.hxx>
 #include <XCAFDoc_ShapeTool.hxx>
 #include <Base/Color.h>
+#include <Message_ProgressRange.hxx>
+#include <TDocStd_Document.hxx>
+#include <Mod/Part/App/OcctCalls.h>
 
 #include <Standard_Version.hxx>
 
@@ -63,6 +66,14 @@ struct LabelHasher
 
 struct Tools
 {
+    /// Read a file in the OCCT worker, or here if its policy or its size excludes the worker.
+    /// A document from the worker replaces the data of the given one. Return false if OCCT cannot
+    /// read it.
+    static bool readDocument(
+        const Part::DocumentFile& file,
+        const Handle(TDocStd_Document) & document,
+        const Message_ProgressRange& progress
+    );
     static Base::Color convertColor(const Quantity_ColorRGBA& rgba);
     static Quantity_ColorRGBA convertColor(const Base::Color& col);
     static std::string labelName(TDF_Label label);

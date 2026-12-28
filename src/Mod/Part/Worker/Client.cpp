@@ -17,6 +17,7 @@ namespace OcctWorker
 namespace
 {
 std::atomic_bool stopping {false};
+constexpr std::size_t largeRequest = 16 * 1024 * 1024;
 
 // Register before the first exchange, including when loaded into an existing app.
 // Qt runs startup routines again for each new application instance.
@@ -69,6 +70,14 @@ void Client::checkCancellation() const
 
 Frame Client::exchange(const Frame& input) const
 {
+    if (largeTimeoutMs > timeoutMs && input.geometry.size() > largeRequest) {
+        auto large = *this;
+        large.timeoutMs = largeTimeoutMs;
+        if (largeCancelRequested) {
+            large.cancelRequested = largeCancelRequested;
+        }
+        return large.exchange(input);
+    }
     require(QFileInfo(executable).isAbsolute() && timeoutMs > 0);
     QDeadlineTimer deadline(timeoutMs, Qt::PreciseTimer);
     const bool longRequest = timeoutMs > 60000;

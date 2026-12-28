@@ -26,6 +26,7 @@
 
 #include "ShapeFix/ShapeFix_ShapePy.h"
 #include "ShapeFix/ShapeFix_ShapePy.cpp"
+#include "OcctProbes.h"
 #include "ShapeFix/ShapeFix_EdgePy.h"
 #include "ShapeFix/ShapeFix_FacePy.h"
 #include "ShapeFix/ShapeFix_ShellPy.h"
@@ -81,6 +82,7 @@ PyObject* ShapeFix_ShapePy::perform(PyObject* args)
         return nullptr;
     }
 
+    probeFix(getShapeFix_ShapePtr(), "perform");
     Standard_Boolean ok = getShapeFix_ShapePtr()->Perform();
     return Py::new_reference_to(Py::Boolean(ok ? true : false));
 }

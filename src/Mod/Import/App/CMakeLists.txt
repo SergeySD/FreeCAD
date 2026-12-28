@@ -4,11 +4,14 @@ set(Import_LIBS
     Part
     ${OCC_OCAF_LIBRARIES}
     ${OCC_OCAF_DEBUG_LIBRARIES}
+    TKBinXCAF
 )
 
 SET(Import_SRCS
     AppImport.cpp
     AppImportPy.cpp
+    DocumentReader.cpp
+    DocumentReader.h
     ExportOCAF.cpp
     ExportOCAF.h
     ExportOCAF2.cpp

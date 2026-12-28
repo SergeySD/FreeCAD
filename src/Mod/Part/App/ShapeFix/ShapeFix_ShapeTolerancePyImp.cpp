@@ -29,6 +29,7 @@
 
 #include "ShapeFix/ShapeFix_ShapeTolerancePy.h"
 #include "ShapeFix/ShapeFix_ShapeTolerancePy.cpp"
+#include "OcctProbes.h"
 #include "TopoShapePy.h"
 
 
@@ -65,6 +66,7 @@ PyObject* ShapeFix_ShapeTolerancePy::limitTolerance(PyObject* args)
     }
 
     TopoDS_Shape sh = static_cast<TopoShapePy*>(shape)->getTopoShapePtr()->getShape();
+    probeFix("ShapeFix_ShapeTolerance", "limitTolerance", {sh, tmin, tmax, int(styp)});
     bool ok = getShapeFix_ShapeTolerancePtr()->LimitTolerance(sh, tmin, tmax, styp);
     return Py::new_reference_to(Py::Boolean(ok));
 }
@@ -79,6 +81,7 @@ PyObject* ShapeFix_ShapeTolerancePy::setTolerance(PyObject* args)
     }
 
     TopoDS_Shape sh = static_cast<TopoShapePy*>(shape)->getTopoShapePtr()->getShape();
+    probeFix("ShapeFix_ShapeTolerance", "setTolerance", {sh, prec, int(styp)});
     getShapeFix_ShapeTolerancePtr()->SetTolerance(sh, prec, styp);
     Py_Return;
 }

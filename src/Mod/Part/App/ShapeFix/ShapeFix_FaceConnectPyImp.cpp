@@ -30,6 +30,7 @@
 
 #include "ShapeFix/ShapeFix_FaceConnectPy.h"
 #include "ShapeFix/ShapeFix_FaceConnectPy.cpp"
+#include "OcctProbes.h"
 #include "TopoShapeFacePy.h"
 #include "TopoShapeShellPy.h"
 
@@ -67,6 +68,7 @@ PyObject* ShapeFix_FaceConnectPy::add(PyObject* args)
     TopoDS_Shape f1 = static_cast<TopoShapeFacePy*>(face1)->getTopoShapePtr()->getShape();
     TopoDS_Shape f2 = static_cast<TopoShapeFacePy*>(face2)->getTopoShapePtr()->getShape();
     getShapeFix_FaceConnectPtr()->Add(TopoDS::Face(f1), TopoDS::Face(f2));
+    recorder.add("add", {f1, f2});
     Py_Return;
 }
 
@@ -80,6 +82,7 @@ PyObject* ShapeFix_FaceConnectPy::build(PyObject* args)
     }
 
     TopoDS_Shape sh = static_cast<TopoShapeShellPy*>(shell)->getTopoShapePtr()->getShape();
+    probeFix("ShapeFix_FaceConnect", "build", {sh, sewtoler, fixtoler}, recorder.calls);
     TopoShape res = getShapeFix_FaceConnectPtr()->Build(TopoDS::Shell(sh), sewtoler, fixtoler);
     return res.getPyObject();
 }
@@ -91,6 +94,7 @@ PyObject* ShapeFix_FaceConnectPy::clear(PyObject* args)
     }
 
     getShapeFix_FaceConnectPtr()->Clear();
+    recorder.clear();
     Py_Return;
 }
 

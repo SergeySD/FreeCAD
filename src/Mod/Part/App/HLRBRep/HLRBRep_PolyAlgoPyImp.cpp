@@ -39,6 +39,7 @@
 
 #include "HLRBRep/HLRBRep_PolyAlgoPy.h"
 #include "HLRBRep/HLRBRep_PolyAlgoPy.cpp"
+#include "OcctProbes.h"
 #include "TopoShapePy.h"
 #include "Tools.h"
 
@@ -136,6 +137,17 @@ PyObject* HLRBRep_PolyAlgoPy::update(PyObject* args)
         return nullptr;
     }
 
+    probe("polyLines", [this] {
+        auto* algo = getHLRBRep_PolyAlgoPtr();
+        std::vector<Occt::Arg> args;
+        Occt::addProjector(args, algo->Projector());
+        args.emplace_back(algo->TolAngular());
+        args.emplace_back(algo->TolCoef());
+        for (int i = 1; i <= algo->NbShapes(); ++i) {
+            args.emplace_back(algo->Shape(i));
+        }
+        return Occt::Calls {{"update", args}};
+    });
     getHLRBRep_PolyAlgoPtr()->Update();
     Py_Return;
 }

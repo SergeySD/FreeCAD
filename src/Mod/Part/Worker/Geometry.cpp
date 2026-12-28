@@ -73,8 +73,6 @@ namespace OcctWorker
 {
 namespace
 {
-constexpr int maxIsoCount = 1000;
-
 int index(const Json& value, int maximum, int minimum = 1)
 {
     require(value.is_number_integer() && value >= minimum && value <= maximum);
@@ -964,6 +962,8 @@ Frame encodePlain(std::uint64_t id, Json data, const Shapes& shapes)
     TopoDS_Compound empty;
     builder.MakeCompound(empty);
     BinTools_ShapeSet set;
+    // This algorithm works on the mesh. Must be set before the first shape.
+    set.SetWithTriangles(data.contains("algorithm") && data["algorithm"] == "polyLines");
     data["shapes"] = plainRefs(set, shapes);
     set.Add(empty);
     return {id, std::move(data), serialize(set)};
@@ -992,7 +992,7 @@ Frame constructPlain(const Frame& input)
                                               data.at("focus").get<double>());
             const auto lines = Part::Occt::hiddenLines(
                 shapes[0], projector,
-                {index(data.at("isoCount"), maxIsoCount, 0), data.at("polygon").get<bool>(),
+                {index(data.at("isoCount"), std::numeric_limits<int>::max(), 0), data.at("polygon").get<bool>(),
                  data.at("curves").get<bool>()});
             results.assign(lines.visible.begin(), lines.visible.end());
             results.insert(results.end(), lines.hidden.begin(), lines.hidden.end());
@@ -1037,7 +1037,13 @@ Frame constructPlain(const Frame& input)
                                                data.at("copy").get<bool>())};
         }
         else if (op == "calls") {
-            results = runCalls(data, shapes, reply);
+            std::string document;
+            results = runCalls(data, shapes, reply, document);
+            if (!document.empty()) {
+                checkGeometrySize(document.size());
+                reply["document"] = true;
+                return {input.id, std::move(reply), std::move(document)};
+            }
         }
         else {
             require(shapes.size() >= 4);
@@ -1829,9 +1835,6 @@ Frame hiddenLinesRequest(std::uint64_t id, const TopoDS_Shape& shape,
                          const HLRAlgo_Projector& projector, const Part::HiddenLineOptions& options)
 {
     require(!shape.IsNull());
-    if (options.isoCount > maxIsoCount) {
-        throw Error(Failure::Limit, "Projection exceeds the worker iso line limit");
-    }
     // Transformation() has no translation.
     const auto& source = projector.FullTransformation();
     Json transform = Json::array();
@@ -2092,6 +2095,13 @@ try {
     if (input.metadata.at("operation") == "surface") {
         Result result;
         result.surface = decodeSurface(reply, input);
+        return result;
+    }
+    if (data.contains("document")) {
+        require(input.metadata.at("algorithm") == "document");
+        Result result;
+        result.calls = decodeCalls(data, {});
+        result.calls.document = reply.geometry;
         return result;
     }
     if (const auto& op = input.metadata.at("operation"); isPlain(op)) {

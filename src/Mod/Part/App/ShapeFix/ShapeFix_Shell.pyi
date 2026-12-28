@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
 
-from Metadata import export
+from Metadata import export, class_declarations, forward_declarations
 from Part.App.ShapeFix.ShapeFix_Face import ShapeFix_Face
 from Part.App.ShapeFix.ShapeFix_Root import ShapeFix_Root
 from Part.TopoShape import TopoShape
@@ -14,6 +14,13 @@ from Part.TopoShapeShell import TopoShapeShell
     FatherInclude="Mod/Part/App/ShapeFix/ShapeFix_RootPy.h",
     Constructor=True,
 )
+@forward_declarations("""
+#include <Mod/Part/App/OcctCalls.h>
+""")
+@class_declarations("""
+public:
+    mutable OcctRecorder recorder {"fix"};
+""")
 class ShapeFix_Shell(ShapeFix_Root):
     """
     Root class for fixing operations

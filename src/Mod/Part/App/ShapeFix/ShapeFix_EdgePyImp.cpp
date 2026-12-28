@@ -31,6 +31,7 @@
 
 #include "ShapeFix/ShapeFix_EdgePy.h"
 #include "ShapeFix/ShapeFix_EdgePy.cpp"
+#include "OcctProbes.h"
 #include "GeometrySurfacePy.h"
 #include "Tools.h"
 #include "TopoShapeEdgePy.h"
@@ -70,6 +71,7 @@ PyObject* ShapeFix_EdgePy::fixRemovePCurve(PyObject* args)
         TopoDS_Shape e = static_cast<TopoShapePy*>(edge)->getTopoShapePtr()->getShape();
         TopoDS_Shape f = static_cast<TopoShapePy*>(face)->getTopoShapePtr()->getShape();
 
+        probeFix("ShapeFix_Edge", "fixRemovePCurve", {e, f});
         bool ok = getShapeFix_EdgePtr()->FixRemovePCurve(TopoDS::Edge(e), TopoDS::Face(f));
         return Py::new_reference_to(Py::Boolean(ok));
     }
@@ -93,6 +95,7 @@ PyObject* ShapeFix_EdgePy::fixRemovePCurve(PyObject* args)
         Base::Placement* pm = static_cast<Base::PlacementPy*>(plm)->getPlacementPtr();
         TopLoc_Location loc = Tools::fromPlacement(*pm);
 
+        probeFix("ShapeFix_Edge", "fixRemovePCurve", {e, Occt::faceFrom(surf, loc)});
         bool ok = getShapeFix_EdgePtr()->FixRemovePCurve(TopoDS::Edge(e), surf, loc);
         return Py::new_reference_to(Py::Boolean(ok));
     }
@@ -114,6 +117,7 @@ PyObject* ShapeFix_EdgePy::fixRemoveCurve3d(PyObject* args)
     }
 
     TopoDS_Shape e = static_cast<TopoShapePy*>(edge)->getTopoShapePtr()->getShape();
+    probeFix("ShapeFix_Edge", "fixRemoveCurve3d", {e});
     bool ok = getShapeFix_EdgePtr()->FixRemoveCurve3d(TopoDS::Edge(e));
     return Py::new_reference_to(Py::Boolean(ok));
 }
@@ -138,6 +142,7 @@ PyObject* ShapeFix_EdgePy::fixAddPCurve(PyObject* args)
         TopoDS_Shape e = static_cast<TopoShapePy*>(edge)->getTopoShapePtr()->getShape();
         TopoDS_Shape f = static_cast<TopoShapePy*>(face)->getTopoShapePtr()->getShape();
 
+        probeFix("ShapeFix_Edge", "fixAddPCurve", {e, f, Base::asBoolean(seam), prec});
         bool ok = getShapeFix_EdgePtr()
                       ->FixAddPCurve(TopoDS::Edge(e), TopoDS::Face(f), Base::asBoolean(seam), prec);
         return Py::new_reference_to(Py::Boolean(ok));
@@ -165,6 +170,11 @@ PyObject* ShapeFix_EdgePy::fixAddPCurve(PyObject* args)
         Base::Placement* pm = static_cast<Base::PlacementPy*>(plm)->getPlacementPtr();
         TopLoc_Location loc = Tools::fromPlacement(*pm);
 
+        probeFix(
+            "ShapeFix_Edge",
+            "fixAddPCurve",
+            {e, Occt::faceFrom(surf, loc), Base::asBoolean(seam), prec}
+        );
         bool ok = getShapeFix_EdgePtr()
                       ->FixAddPCurve(TopoDS::Edge(e), surf, loc, Base::asBoolean(seam), prec);
         return Py::new_reference_to(Py::Boolean(ok));
@@ -187,6 +197,7 @@ PyObject* ShapeFix_EdgePy::fixAddCurve3d(PyObject* args)
     }
 
     TopoDS_Shape e = static_cast<TopoShapePy*>(edge)->getTopoShapePtr()->getShape();
+    probeFix("ShapeFix_Edge", "fixAddCurve3d", {e});
     bool ok = getShapeFix_EdgePtr()->FixAddCurve3d(TopoDS::Edge(e));
     return Py::new_reference_to(Py::Boolean(ok));
 }
@@ -203,10 +214,12 @@ PyObject* ShapeFix_EdgePy::fixVertexTolerance(PyObject* args)
 
     if (face) {
         TopoDS_Shape f = static_cast<TopoShapePy*>(face)->getTopoShapePtr()->getShape();
+        probeFix("ShapeFix_Edge", "fixVertexToleranceOn", {e, f});
         bool ok = getShapeFix_EdgePtr()->FixVertexTolerance(TopoDS::Edge(e), TopoDS::Face(f));
         return Py::new_reference_to(Py::Boolean(ok));
     }
     else {
+        probeFix("ShapeFix_Edge", "fixVertexTolerance", {e});
         bool ok = getShapeFix_EdgePtr()->FixVertexTolerance(TopoDS::Edge(e));
         return Py::new_reference_to(Py::Boolean(ok));
     }
@@ -220,6 +233,7 @@ PyObject* ShapeFix_EdgePy::fixReversed2d(PyObject* args)
         TopoDS_Shape e = static_cast<TopoShapePy*>(edge)->getTopoShapePtr()->getShape();
         TopoDS_Shape f = static_cast<TopoShapePy*>(face)->getTopoShapePtr()->getShape();
 
+        probeFix("ShapeFix_Edge", "fixReversed2d", {e, f});
         bool ok = getShapeFix_EdgePtr()->FixReversed2d(TopoDS::Edge(e), TopoDS::Face(f));
         return Py::new_reference_to(Py::Boolean(ok));
     }
@@ -243,6 +257,7 @@ PyObject* ShapeFix_EdgePy::fixReversed2d(PyObject* args)
         Base::Placement* pm = static_cast<Base::PlacementPy*>(plm)->getPlacementPtr();
         TopLoc_Location loc = Tools::fromPlacement(*pm);
 
+        probeFix("ShapeFix_Edge", "fixReversed2d", {e, Occt::faceFrom(surf, loc)});
         bool ok = getShapeFix_EdgePtr()->FixReversed2d(TopoDS::Edge(e), surf, loc);
         return Py::new_reference_to(Py::Boolean(ok));
     }
@@ -263,6 +278,7 @@ PyObject* ShapeFix_EdgePy::fixSameParameter(PyObject* args)
     if (PyArg_ParseTuple(args, "O!|d", &TopoShapeEdgePy::Type, &edge, &tolerance)) {
         TopoDS_Shape e = static_cast<TopoShapePy*>(edge)->getTopoShapePtr()->getShape();
 
+        probeFix("ShapeFix_Edge", "fixSameParameter", {e, tolerance});
         bool ok = getShapeFix_EdgePtr()->FixSameParameter(TopoDS::Edge(e), tolerance);
         return Py::new_reference_to(Py::Boolean(ok));
     }
@@ -275,6 +291,7 @@ PyObject* ShapeFix_EdgePy::fixSameParameter(PyObject* args)
         TopoDS_Shape e = static_cast<TopoShapePy*>(edge)->getTopoShapePtr()->getShape();
         TopoDS_Shape f = static_cast<TopoShapePy*>(face)->getTopoShapePtr()->getShape();
 
+        probeFix("ShapeFix_Edge", "fixSameParameterOn", {e, f, tolerance});
         bool ok = getShapeFix_EdgePtr()->FixSameParameter(TopoDS::Edge(e), TopoDS::Face(f), tolerance);
         return Py::new_reference_to(Py::Boolean(ok));
     }

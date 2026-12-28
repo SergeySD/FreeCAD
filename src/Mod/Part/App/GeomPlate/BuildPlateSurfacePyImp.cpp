@@ -32,6 +32,8 @@
 
 #include "GeomPlate/BuildPlateSurfacePy.h"
 #include "GeomPlate/BuildPlateSurfacePy.cpp"
+#include "OcctProbes.h"
+#include "PlateSurfacePy.h"
 #include "GeomPlate/CurveConstraintPy.h"
 #include "GeomPlate/PointConstraintPy.h"
 #include "Geometry2d.h"
@@ -143,6 +145,12 @@ int BuildPlateSurfacePy::PyInit(PyObject* args, PyObject* kwds)
             Base::asBoolean(anisotropy)
         ));
 
+        recorder.clear();
+        recorder.add(
+            "create",
+            {degree, nbPtsOnCur, nbIter, tol2d, tol3d, tolAng, tolCurv, Base::asBoolean(anisotropy)}
+        );
+
         if (surf) {
             GeomSurface* surface = static_cast<GeometrySurfacePy*>(surf)->getGeomSurfacePtr();
             Handle(Geom_Surface) handle = Handle(Geom_Surface)::DownCast(surface->handle());
@@ -151,6 +159,7 @@ int BuildPlateSurfacePy::PyInit(PyObject* args, PyObject* kwds)
                 return -1;
             }
             ptr->LoadInitSurface(handle);
+            recorder.add("surface", {Occt::faceFrom(handle)});
         }
 
         setTwinPointer(ptr.release());
@@ -177,6 +186,7 @@ PyObject* BuildPlateSurfacePy::init(PyObject* args)
 
     try {
         getGeomPlate_BuildPlateSurfacePtr()->Init();
+        recorder.add("init");
         Py_Return;
     }
     catch (const Standard_Failure& e) {
@@ -201,6 +211,7 @@ PyObject* BuildPlateSurfacePy::loadInitSurface(PyObject* args)
 
     try {
         getGeomPlate_BuildPlateSurfacePtr()->LoadInitSurface(handle);
+        recorder.add("surface", {Occt::faceFrom(handle)});
         Py_Return;
     }
     catch (const Standard_Failure& e) {
@@ -221,12 +232,18 @@ PyObject* BuildPlateSurfacePy::add(PyObject* args)
             GeomPlate_PointConstraint* pc
                 = static_cast<PointConstraintPy*>(cont)->getGeomPlate_PointConstraintPtr();
             getGeomPlate_BuildPlateSurfacePtr()->Add(new GeomPlate_PointConstraint(*pc));
+            if (recorder.active()) {
+                recorder.calls.push_back(Occt::pointConstraint(*pc));
+            }
             Py_Return;
         }
         else if (PyObject_TypeCheck(cont, &CurveConstraintPy::Type)) {
             GeomPlate_CurveConstraint* cc
                 = static_cast<CurveConstraintPy*>(cont)->getGeomPlate_CurveConstraintPtr();
             getGeomPlate_BuildPlateSurfacePtr()->Add(new GeomPlate_CurveConstraint(*cc));
+            if (recorder.active()) {
+                recorder.calls.push_back(Occt::curveConstraint(*cc));
+            }
             Py_Return;
         }
         else {
@@ -249,6 +266,7 @@ PyObject* BuildPlateSurfacePy::setNbBounds(PyObject* args)
 
     try {
         getGeomPlate_BuildPlateSurfacePtr()->SetNbBounds(count);
+        recorder.add("bounds", {count});
         Py_Return;
     }
     catch (const Standard_Failure& e) {
@@ -264,6 +282,8 @@ PyObject* BuildPlateSurfacePy::perform(PyObject* args)
     }
 
     try {
+        recorder.add("perform");
+        probe("plate", [this] { return recorder.calls; });
         getGeomPlate_BuildPlateSurfacePtr()->Perform();
         Py_Return;
     }
@@ -302,7 +322,11 @@ PyObject* BuildPlateSurfacePy::surface(PyObject* args) const
         }
 
         std::unique_ptr<GeomSurface> geo(makeFromSurface(hSurf));
-        return geo->getPyObject();
+        PyObject* result = geo->getPyObject();
+        if (PyObject_TypeCheck(result, &PlateSurfacePy::Type)) {
+            static_cast<PlateSurfacePy*>(result)->origin = recorder.calls;
+        }
+        return result;
     }
     catch (const Standard_Failure& e) {
         PyErr_SetString(PyExc_RuntimeError, e.GetMessageString());

@@ -29,6 +29,7 @@
 
 #include "ShapeFix/ShapeFix_EdgeConnectPy.h"
 #include "ShapeFix/ShapeFix_EdgeConnectPy.cpp"
+#include "OcctProbes.h"
 #include "TopoShapeEdgePy.h"
 
 
@@ -63,6 +64,7 @@ PyObject* ShapeFix_EdgeConnectPy::add(PyObject* args)
         TopoDS_Shape e1 = static_cast<TopoShapeEdgePy*>(edge1)->getTopoShapePtr()->getShape();
         TopoDS_Shape e2 = static_cast<TopoShapeEdgePy*>(edge2)->getTopoShapePtr()->getShape();
         getShapeFix_EdgeConnectPtr()->Add(TopoDS::Edge(e1), TopoDS::Edge(e2));
+        recorder.add("addEdges", {e1, e2});
         Py_Return;
     }
 
@@ -70,6 +72,7 @@ PyObject* ShapeFix_EdgeConnectPy::add(PyObject* args)
     if (PyArg_ParseTuple(args, "O!", &TopoShapePy::Type, &edge1)) {
         TopoDS_Shape shape = static_cast<TopoShapePy*>(edge1)->getTopoShapePtr()->getShape();
         getShapeFix_EdgeConnectPtr()->Add(shape);
+        recorder.add("add", {shape});
         Py_Return;
     }
 
@@ -87,6 +90,7 @@ PyObject* ShapeFix_EdgeConnectPy::build(PyObject* args)
         return nullptr;
     }
 
+    probeFix("ShapeFix_EdgeConnect", "build", {}, recorder.calls);
     getShapeFix_EdgeConnectPtr()->Build();
     Py_Return;
 }
@@ -98,6 +102,7 @@ PyObject* ShapeFix_EdgeConnectPy::clear(PyObject* args)
     }
 
     getShapeFix_EdgeConnectPtr()->Clear();
+    recorder.clear();
     Py_Return;
 }
 

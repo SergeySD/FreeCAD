@@ -585,6 +585,8 @@ SET(Part_SRCS
     OcctCalls.cpp
     OcctCalls.h
     OcctCallsIsolation.cpp
+    OcctProbes.cpp
+    OcctProbes.h
     ShapeAnalysis_FreeBoundsFix.cpp
     ShapeAnalysis_FreeBoundsFix.h
     BSplineCurveBiArcs.cpp

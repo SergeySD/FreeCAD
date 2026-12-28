@@ -95,7 +95,7 @@ if(TARGET FreeCADOcctWorker)
     add_executable(OcctWorkerWatchdogFixture OcctWorkerWatchdogFixture.cpp
         ${CMAKE_SOURCE_DIR}/src/Mod/Part/Worker/Main.cpp)
     target_include_directories(OcctWorkerWatchdogFixture PRIVATE ${CMAKE_SOURCE_DIR}/src/Mod/Part/Worker)
-    target_link_libraries(OcctWorkerWatchdogFixture PRIVATE OcctWorkerProtocol)
+    target_link_libraries(OcctWorkerWatchdogFixture PRIVATE OcctWorkerDocument)
     add_executable(OcctWorker_tests_run OcctWorker.cpp)
     target_include_directories(OcctWorker_tests_run PRIVATE ${CMAKE_SOURCE_DIR}/src/Mod/Part/Worker)
     target_link_libraries(OcctWorker_tests_run PRIVATE OcctWorkerClient GTest::gtest_main)
