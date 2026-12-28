@@ -699,6 +699,15 @@ model of about 296 MiB: 0.07 s and 8.4 s.
 **Tests.** The same as for patch 30, plus TestPartApp, TestPartDesignApp, TestPartDesignGui,
 TestSketcherApp, TestArch, TestArchGui and TestCAMGui. Tested only on macOS arm64.
 
+## 34. patch/iges-loose-faces
+
+IGES stores a solid as faces without a shell. The default import mode took only solids and shells
+from a compound, so `Import.insert` gave an empty document. With `merge=True` the faces were lost.
+The importer now keeps a compound without solids and shells as one object, and loose faces next
+to solids as another one. Loose edges next to solids are still skipped.
+
+This patch depends only on the release branch. Test: `FreeCADCmd -t TestImportApp`.
+
 ## Sanitizer build
 
 `build/asan` in `FreeCAD-mine` (ASan and UBSan). Configure it with the preset
