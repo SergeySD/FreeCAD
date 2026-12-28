@@ -27,6 +27,7 @@
 #include <memory>
 #include <BRepOffsetAPI_MakeFilling.hxx>
 #include <GeomAbs_Shape.hxx>
+#include <StdFail_NotDone.hxx>
 #include <gp_Pnt.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Face.hxx>
@@ -144,6 +145,20 @@ int BRepOffsetAPI_MakeFillingPy::PyInit(PyObject* args, PyObject* kwds)
 
 
         setTwinPointer(ptr.release());
+        recorder.clear();
+        recorder.add(
+            "init",
+            {degree,
+             nbPtsOnCur,
+             nbIter,
+             Base::asBoolean(anisotropy),
+             tol2d,
+             tol3d,
+             tolAng,
+             tolCurv,
+             maxDeg,
+             maxSegments}
+        );
         return 0;
     }
     catch (const Standard_Failure& e) {
@@ -174,6 +189,7 @@ PyObject* BRepOffsetAPI_MakeFillingPy::setConstrParam(PyObject* args, PyObject* 
 
     try {
         getBRepOffsetAPI_MakeFillingPtr()->SetConstrParam(tol2d, tol3d, tolAng, tolCurv);
+        recorder.add("constraints", {tol2d, tol3d, tolAng, tolCurv});
         Py_Return;
     }
     catch (const Standard_Failure& e) {
@@ -208,6 +224,7 @@ PyObject* BRepOffsetAPI_MakeFillingPy::setResolParam(PyObject* args, PyObject* k
     try {
         getBRepOffsetAPI_MakeFillingPtr()
             ->SetResolParam(degree, nbPtsOnCur, nbIter, Base::asBoolean(anisotropy));
+        recorder.add("resolution", {degree, nbPtsOnCur, nbIter, Base::asBoolean(anisotropy)});
         Py_Return;
     }
     catch (const Standard_Failure& e) {
@@ -228,6 +245,7 @@ PyObject* BRepOffsetAPI_MakeFillingPy::setApproxParam(PyObject* args, PyObject* 
 
     try {
         getBRepOffsetAPI_MakeFillingPtr()->SetApproxParam(maxDeg, maxSegments);
+        recorder.add("approximation", {maxDeg, maxSegments});
         Py_Return;
     }
     catch (const Standard_Failure& e) {
@@ -253,6 +271,7 @@ PyObject* BRepOffsetAPI_MakeFillingPy::loadInitSurface(PyObject* args)
 
     try {
         getBRepOffsetAPI_MakeFillingPtr()->LoadInitSurface(face);
+        recorder.add("surface", {face});
         Py_Return;
     }
     catch (const Standard_Failure& e) {
@@ -272,6 +291,7 @@ PyObject* BRepOffsetAPI_MakeFillingPy::add(PyObject* args, PyObject* kwds)
         try {
             Base::Vector3d vec = static_cast<Base::VectorPy*>(pnt)->value();
             getBRepOffsetAPI_MakeFillingPtr()->Add(gp_Pnt(vec.x, vec.y, vec.z));
+            recorder.add("point", {Occt::Triple {vec.x, vec.y, vec.z}});
             Py_Return;
         }
         catch (const Standard_Failure& e) {
@@ -312,6 +332,7 @@ PyObject* BRepOffsetAPI_MakeFillingPy::add(PyObject* args, PyObject* kwds)
             }
 
             getBRepOffsetAPI_MakeFillingPtr()->Add(face, static_cast<GeomAbs_Shape>(order));
+            recorder.add("face", {face, order});
             Py_Return;
         }
         catch (const Standard_Failure& e) {
@@ -355,6 +376,7 @@ PyObject* BRepOffsetAPI_MakeFillingPy::add(PyObject* args, PyObject* kwds)
 
             getBRepOffsetAPI_MakeFillingPtr()
                 ->Add(edge, static_cast<GeomAbs_Shape>(order), Base::asBoolean(isbound));
+            recorder.add("edge", {edge, order, Base::asBoolean(isbound)});
             Py_Return;
         }
         catch (const Standard_Failure& e) {
@@ -406,6 +428,7 @@ PyObject* BRepOffsetAPI_MakeFillingPy::add(PyObject* args, PyObject* kwds)
 
             getBRepOffsetAPI_MakeFillingPtr()
                 ->Add(edge, face, static_cast<GeomAbs_Shape>(order), Base::asBoolean(isbound));
+            recorder.add("edgeOnFace", {edge, face, order, Base::asBoolean(isbound)});
             Py_Return;
         }
         catch (const Standard_Failure& e) {
@@ -447,6 +470,7 @@ PyObject* BRepOffsetAPI_MakeFillingPy::add(PyObject* args, PyObject* kwds)
             }
 
             getBRepOffsetAPI_MakeFillingPtr()->Add(u, v, face, static_cast<GeomAbs_Shape>(order));
+            recorder.add("pointOnFace", {u, v, face, order});
             Py_Return;
         }
         catch (const Standard_Failure& e) {
@@ -466,7 +490,9 @@ PyObject* BRepOffsetAPI_MakeFillingPy::build(PyObject* args)
     }
 
     try {
-        getBRepOffsetAPI_MakeFillingPtr()->Build();
+        if (!recorder.compute("build")) {
+            getBRepOffsetAPI_MakeFillingPtr()->Build();
+        }
         Py_Return;
     }
     catch (const Standard_Failure& e) {
@@ -482,7 +508,8 @@ PyObject* BRepOffsetAPI_MakeFillingPy::isDone(PyObject* args)
     }
 
     try {
-        Standard_Boolean ok = getBRepOffsetAPI_MakeFillingPtr()->IsDone();
+        Standard_Boolean ok = recorder.result ? recorder.result->counts.at(0) != 0
+                                              : getBRepOffsetAPI_MakeFillingPtr()->IsDone();
         return Py_BuildValue("O", (ok ? Py_True : Py_False));
     }
     catch (const Standard_Failure& e) {
@@ -490,6 +517,35 @@ PyObject* BRepOffsetAPI_MakeFillingPy::isDone(PyObject* args)
         return nullptr;
     }
 }
+
+namespace
+{
+// The error of the last build in the worker. No value means that the local object has the build.
+// The last argument receives that build if the model is too large for the worker.
+std::optional<double> constraintError(
+    OcctRecorder& recorder,
+    int order,
+    int index,
+    std::unique_ptr<BRepOffsetAPI_MakeFilling>& local
+)
+{
+    if (!recorder.active()) {
+        return {};
+    }
+    // OCCT reads a null pointer here if the object has no build.
+    if (!recorder.result || !recorder.result->counts.at(0)) {
+        throw StdFail_NotDone("BRepOffsetAPI_MakeFilling: not built");
+    }
+    if (index < 1) {
+        return recorder.result->numbers.at(order);
+    }
+    if (const auto reply = recorder.ask("error", {order, index}, recorder.built)) {
+        return reply->numbers.at(0);
+    }
+    local = Occt::rebuildFilling(recorder.calls, recorder.built);
+    return {};
+}
+}  // namespace
 
 PyObject* BRepOffsetAPI_MakeFillingPy::G0Error(PyObject* args)
 {
@@ -499,6 +555,14 @@ PyObject* BRepOffsetAPI_MakeFillingPy::G0Error(PyObject* args)
     }
 
     try {
+        std::unique_ptr<BRepOffsetAPI_MakeFilling> local;
+        if (const auto error = constraintError(recorder, 0, index, local)) {
+            return PyFloat_FromDouble(*error);
+        }
+        if (local) {
+            delete getBRepOffsetAPI_MakeFillingPtr();
+            setTwinPointer(local.release());
+        }
         Standard_Real v = index < 1 ? getBRepOffsetAPI_MakeFillingPtr()->G0Error()
                                     : getBRepOffsetAPI_MakeFillingPtr()->G0Error(index);
         return PyFloat_FromDouble(v);
@@ -517,6 +581,14 @@ PyObject* BRepOffsetAPI_MakeFillingPy::G1Error(PyObject* args)
     }
 
     try {
+        std::unique_ptr<BRepOffsetAPI_MakeFilling> local;
+        if (const auto error = constraintError(recorder, 1, index, local)) {
+            return PyFloat_FromDouble(*error);
+        }
+        if (local) {
+            delete getBRepOffsetAPI_MakeFillingPtr();
+            setTwinPointer(local.release());
+        }
         Standard_Real v = index < 1 ? getBRepOffsetAPI_MakeFillingPtr()->G1Error()
                                     : getBRepOffsetAPI_MakeFillingPtr()->G1Error(index);
         return PyFloat_FromDouble(v);
@@ -535,6 +607,14 @@ PyObject* BRepOffsetAPI_MakeFillingPy::G2Error(PyObject* args)
     }
 
     try {
+        std::unique_ptr<BRepOffsetAPI_MakeFilling> local;
+        if (const auto error = constraintError(recorder, 2, index, local)) {
+            return PyFloat_FromDouble(*error);
+        }
+        if (local) {
+            delete getBRepOffsetAPI_MakeFillingPtr();
+            setTwinPointer(local.release());
+        }
         Standard_Real v = index < 1 ? getBRepOffsetAPI_MakeFillingPtr()->G2Error()
                                     : getBRepOffsetAPI_MakeFillingPtr()->G2Error(index);
         return PyFloat_FromDouble(v);
@@ -552,6 +632,10 @@ PyObject* BRepOffsetAPI_MakeFillingPy::shape(PyObject* args)
     }
 
     try {
+        const bool built = recorder.result && recorder.result->counts.at(0);
+        if (built || recorder.compute("shape")) {
+            return new TopoShapePy(new TopoShape(recorder.result->shapes.at(0)));
+        }
         const TopoDS_Shape& shape = this->getBRepOffsetAPI_MakeFillingPtr()->Shape();
         return new TopoShapePy(new TopoShape(shape));
     }

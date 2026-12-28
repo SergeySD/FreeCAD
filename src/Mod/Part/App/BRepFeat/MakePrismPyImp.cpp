@@ -24,6 +24,7 @@
 
 #include <Mod/Part/PartGlobal.h>
 
+#include <BRep_Tool.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Edge.hxx>
 #include <TopoDS_Face.hxx>
@@ -93,6 +94,11 @@ int MakePrismPy::PyInit(PyObject* args, PyObject* kwds)
             ));
 
             setTwinPointer(ptr.release());
+            recorder.clear();
+            recorder.add(
+                "init",
+                {sbase, pbase, skface, Occt::Triple {dir.x, dir.y, dir.z}, Fuse, Base::asBoolean(Modify)}
+            );
             return 0;
         }
         catch (const Standard_Failure& e) {
@@ -106,6 +112,7 @@ int MakePrismPy::PyInit(PyObject* args, PyObject* kwds)
         try {
             std::unique_ptr<BRepFeat_MakePrism> ptr(new BRepFeat_MakePrism());
             setTwinPointer(ptr.release());
+            recorder.clear();
             return 0;
         }
         catch (const Standard_Failure& e) {
@@ -170,6 +177,11 @@ PyObject* MakePrismPy::init(PyObject* args, PyObject* kwds)
         Base::Vector3d dir = static_cast<Base::VectorPy*>(Direction)->value();
         getBRepFeat_MakePrismPtr()
             ->Init(sbase, pbase, skface, gp_Dir(dir.x, dir.y, dir.z), Fuse, Base::asBoolean(Modify));
+        recorder.clear();
+        recorder.add(
+            "init",
+            {sbase, pbase, skface, Occt::Triple {dir.x, dir.y, dir.z}, Fuse, Base::asBoolean(Modify)}
+        );
 
         Py_Return;
     }
@@ -202,6 +214,7 @@ PyObject* MakePrismPy::add(PyObject* args, PyObject* kwds)
         TopoDS_Edge edge = TopoDS::Edge(static_cast<TopoShapePy*>(Edge)->getTopoShapePtr()->getShape());
         TopoDS_Face face = TopoDS::Face(static_cast<TopoShapePy*>(Face)->getTopoShapePtr()->getShape());
         getBRepFeat_MakePrismPtr()->Add(edge, face);
+        recorder.add("add", {edge, face});
 
         Py_Return;
     }
@@ -210,6 +223,19 @@ PyObject* MakePrismPy::add(PyObject* args, PyObject* kwds)
         return nullptr;
     }
 }
+
+namespace
+{
+bool perform(OcctRecorder& recorder, const char* name, std::vector<Occt::Arg> args)
+{
+    if (!recorder.compute(name, args)) {
+        return false;
+    }
+    // The curves need the same state again.
+    recorder.add(name, std::move(args));
+    return true;
+}
+}  // namespace
 
 PyObject* MakePrismPy::perform(PyObject* args, PyObject* kwds)
 {
@@ -229,7 +255,9 @@ PyObject* MakePrismPy::perform(PyObject* args, PyObject* kwds)
         try {
             TopoDS_Shape from = static_cast<TopoShapePy*>(From)->getTopoShapePtr()->getShape();
             TopoDS_Shape until = static_cast<TopoShapePy*>(Until)->getTopoShapePtr()->getShape();
-            getBRepFeat_MakePrismPtr()->Perform(from, until);
+            if (!::perform(recorder, "fromUntil", {from, until})) {
+                getBRepFeat_MakePrismPtr()->Perform(from, until);
+            }
             Py_Return;
         }
         catch (const Standard_Failure& e) {
@@ -243,7 +271,9 @@ PyObject* MakePrismPy::perform(PyObject* args, PyObject* kwds)
     if (Base::Wrapped_ParseTupleAndKeywords(args, kwds, "O!", keywords_u, &(TopoShapePy::Type), &Until)) {
         try {
             TopoDS_Shape until = static_cast<TopoShapePy*>(Until)->getTopoShapePtr()->getShape();
-            getBRepFeat_MakePrismPtr()->Perform(until);
+            if (!::perform(recorder, "until", {until})) {
+                getBRepFeat_MakePrismPtr()->Perform(until);
+            }
             Py_Return;
         }
         catch (const Standard_Failure& e) {
@@ -257,7 +287,9 @@ PyObject* MakePrismPy::perform(PyObject* args, PyObject* kwds)
     static const std::array<const char*, 2> keywords_l {"Length", nullptr};
     if (Base::Wrapped_ParseTupleAndKeywords(args, kwds, "d", keywords_l, &length)) {
         try {
-            getBRepFeat_MakePrismPtr()->Perform(length);
+            if (!::perform(recorder, "length", {length})) {
+                getBRepFeat_MakePrismPtr()->Perform(length);
+            }
             Py_Return;
         }
         catch (const Standard_Failure& e) {
@@ -283,7 +315,9 @@ PyObject* MakePrismPy::performUntilEnd(PyObject* args)
     }
 
     try {
-        getBRepFeat_MakePrismPtr()->PerformUntilEnd();
+        if (!::perform(recorder, "untilEnd", {})) {
+            getBRepFeat_MakePrismPtr()->PerformUntilEnd();
+        }
         Py_Return;
     }
     catch (const Standard_Failure& e) {
@@ -301,7 +335,9 @@ PyObject* MakePrismPy::performFromEnd(PyObject* args)
 
     try {
         TopoDS_Shape until = static_cast<TopoShapePy*>(Until)->getTopoShapePtr()->getShape();
-        getBRepFeat_MakePrismPtr()->PerformFromEnd(until);
+        if (!::perform(recorder, "fromEnd", {until})) {
+            getBRepFeat_MakePrismPtr()->PerformFromEnd(until);
+        }
         Py_Return;
     }
     catch (const Standard_Failure& e) {
@@ -317,7 +353,9 @@ PyObject* MakePrismPy::performThruAll(PyObject* args)
     }
 
     try {
-        getBRepFeat_MakePrismPtr()->PerformThruAll();
+        if (!::perform(recorder, "thruAll", {})) {
+            getBRepFeat_MakePrismPtr()->PerformThruAll();
+        }
         Py_Return;
     }
     catch (const Standard_Failure& e) {
@@ -336,7 +374,9 @@ PyObject* MakePrismPy::performUntilHeight(PyObject* args)
 
     try {
         TopoDS_Shape until = static_cast<TopoShapePy*>(Until)->getTopoShapePtr()->getShape();
-        getBRepFeat_MakePrismPtr()->PerformUntilHeight(until, length);
+        if (!::perform(recorder, "untilHeight", {until, length})) {
+            getBRepFeat_MakePrismPtr()->PerformUntilHeight(until, length);
+        }
         Py_Return;
     }
     catch (const Standard_Failure& e) {
@@ -345,6 +385,29 @@ PyObject* MakePrismPy::performUntilHeight(PyObject* args)
     }
 }
 
+namespace
+{
+Handle(Geom_Curve) curveOf(const TopoDS_Shape& edge)
+{
+    double first {};
+    double last {};
+    return edge.IsNull() ? Handle(Geom_Curve)() : BRep_Tool::Curve(TopoDS::Edge(edge), first, last);
+}
+
+std::optional<Occt::Reply> askAfterPerform(OcctRecorder& recorder, BRepFeat_MakePrism& maker, const char* name)
+{
+    if (!recorder.active() || !recorder.result) {
+        return {};
+    }
+    auto reply = recorder.ask(name);
+    if (!reply) {
+        // Too large. The local object did not perform the feature yet.
+        Occt::applyFeaturePrism(maker, recorder.calls);
+    }
+    return reply;
+}
+}  // namespace
+
 PyObject* MakePrismPy::curves(PyObject* args) const
 {
     if (!PyArg_ParseTuple(args, "")) {
@@ -352,7 +415,15 @@ PyObject* MakePrismPy::curves(PyObject* args) const
     }
 
     TColGeom_SequenceOfCurve S;
-    getBRepFeat_MakePrismPtr()->Curves(S);
+    const auto reply = askAfterPerform(recorder, *getBRepFeat_MakePrismPtr(), "curves");
+    if (reply) {
+        for (const auto& edge : reply->shapes) {
+            S.Append(curveOf(edge));
+        }
+    }
+    else {
+        getBRepFeat_MakePrismPtr()->Curves(S);
+    }
 
     Py::Tuple tuple(S.Length());
     for (int i = S.Lower(); i <= S.Upper(); ++i) {
@@ -373,7 +444,8 @@ PyObject* MakePrismPy::barycCurve(PyObject* args) const
         return nullptr;
     }
 
-    Handle(Geom_Curve) hC = getBRepFeat_MakePrismPtr()->BarycCurve();
+    const auto reply = askAfterPerform(recorder, *getBRepFeat_MakePrismPtr(), "centerCurve");
+    Handle(Geom_Curve) hC = reply ? curveOf(reply->shapes.at(0)) : getBRepFeat_MakePrismPtr()->BarycCurve();
     if (hC.IsNull()) {
         Py_Return;
     }
@@ -388,7 +460,8 @@ PyObject* MakePrismPy::shape(PyObject* args) const
     }
 
     try {
-        TopoShape shape(getBRepFeat_MakePrismPtr()->Shape());
+        const bool done = recorder.result && recorder.result->counts.at(0);
+        TopoShape shape(done ? recorder.result->shapes.at(0) : getBRepFeat_MakePrismPtr()->Shape());
         return shape.getPyObject();
     }
     catch (const Standard_Failure& e) {

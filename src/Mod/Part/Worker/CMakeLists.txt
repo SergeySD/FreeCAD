@@ -7,8 +7,9 @@ set(occt_repair ${CMAKE_CURRENT_SOURCE_DIR}/../App/OcctRepair.cpp ${CMAKE_CURREN
 set(occt_solids ${CMAKE_CURRENT_SOURCE_DIR}/../App/OcctSolids)
 set(surface_algo CurveAlgo.cpp FaceMakerAlgo.cpp ShapeAnalysis_FreeBoundsFix.cpp SurfaceAlgo.cpp WireJoinerCore.cpp)
 list(TRANSFORM surface_algo PREPEND ../App/)
+set(occt_calls ${CMAKE_CURRENT_SOURCE_DIR}/../App/OcctCalls)
 add_library(OcctWorkerProtocol STATIC Protocol.cpp Geometry.cpp ${offset_fix}.cpp ${occt_algo}.cpp ${occt_repair}
-    ${occt_solids}.cpp ${surface_algo})
+    ${occt_solids}.cpp ${surface_algo} CallsWire.cpp ${occt_calls}.cpp)
 target_compile_definitions(OcctWorkerProtocol PRIVATE PartExport=)
 target_include_directories(OcctWorkerProtocol PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_BINARY_DIR}/src)
 target_include_directories(OcctWorkerProtocol SYSTEM PUBLIC ${OCC_INCLUDE_DIR} ${nlohmann_json_INCLUDE_DIRS})
@@ -25,7 +26,8 @@ set(worker_sources Protocol.cpp Protocol.h Geometry.cpp Geometry.h Client.cpp Cl
     ../App/OcctRepair.cpp ../App/OcctRepair.h ../App/modelRefine.cpp ../App/modelRefine.h
     ../App/OcctSolids.cpp ../App/OcctSolids.h
     ${surface_algo} ../App/CurveAlgo.h ../App/ShapeAnalysis_FreeBoundsFix.h
-    ../App/SurfaceAlgo.h ../App/SurfaceAlgoImpl.h ../App/WireJoinerCore.h)
+    ../App/SurfaceAlgo.h ../App/SurfaceAlgoImpl.h ../App/WireJoinerCore.h
+    CallsWire.cpp CallsWire.h ../App/OcctCalls.cpp ../App/OcctCalls.h)
 set(worker_hashes "")
 foreach(source IN LISTS worker_sources)
     set(path "${CMAKE_CURRENT_SOURCE_DIR}/${source}")

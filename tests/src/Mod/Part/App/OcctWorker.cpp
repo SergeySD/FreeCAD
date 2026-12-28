@@ -40,6 +40,7 @@
 #include <Standard_NumericError.hxx>
 #include <Standard_Overflow.hxx>
 #include <Standard_ProgramError.hxx>
+#include <Standard_TypeMismatch.hxx>
 #include <StdFail_InfiniteSolutions.hxx>
 #include <StdFail_NotDone.hxx>
 #include <typeinfo>
@@ -1480,6 +1481,34 @@ TEST_F(Worker, protocolHeaderAndErrorCodes)
         EXPECT_EQ(id, input.id);
         expectFailure(code, [&] { decode(reply, input); });
     }
+}
+
+TEST_F(Worker, recordedCalls)
+{
+    using Part::Occt::Calls;
+    const Calls prism {{"extrudeTool", {box, Part::Occt::Triple {1, 0, 0}, true}}};
+    // A wrong shape type is a model error, not a protocol error.
+    const auto refused = client.calls("tool", prism);
+    ASSERT_TRUE(refused.error);
+    EXPECT_THROW(std::rethrow_exception(refused.error), Standard_TypeMismatch);
+    const Calls read {{"read", {std::string("/none/\xff.brep"), 0, true}}};
+    EXPECT_EQ(client.calls("read", read).counts, std::vector<int> {0});
+    const Calls cylinder {{"cylinderTool", {Part::Occt::Triple {}, Part::Occt::Triple {0, 0, 1},
+                                            Part::Occt::Triple {1, 0, 0}, 2.0, 5.0}}};
+    const auto reply = client.calls("tool", cylinder);
+    ASSERT_EQ(reply.shapes.size(), 1);
+    EXPECT_FALSE(reply.error || reply.shapes[0].IsNull());
+
+    // Wrong names, counts and types must not stop the process.
+    expectFailure(Failure::Invalid, [&] { client.calls("none", cylinder); });
+    expectFailure(Failure::Invalid, [&] { client.calls("tool", {{"cylinderTool", {}}}); });
+    expectFailure(Failure::Invalid, [&] { client.calls("tool", {{"cylinderTool", {box, 1, 2, 3, 4}}}); });
+    expectFailure(Failure::Limit, [&] {
+        client.calls("unify", Calls(maxMetadata / 8, {"internalEdges", {true}}));
+    });
+    auto stopped = client;
+    stopped.cancelRequested = [] { return true; };
+    expectFailure(Failure::Cancelled, [&] { stopped.calls("tool", cylinder); });
 }
 
 TEST_F(Worker, substitutedSource)

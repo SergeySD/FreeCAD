@@ -51,9 +51,9 @@
 #include <Base/Tools.h>
 #include <Base/Vector3D.h>
 #include <Mod/Part/App/PartPyCXX.h>
+#include <Mod/Part/App/OcctIsolation.h>
 #include <Mod/Part/App/GeometryMigrationExtension.h>
 #include <Mod/Part/App/TopoShapeOpCode.h>
-#include <Mod/Part/App/OcctIsolation.h>
 #include <Mod/Part/App/WireJoiner.h>
 
 #include <memory>
@@ -332,6 +332,9 @@ App::DocumentObjectExecReturn* SketchObject::execute()
     try {
         rebuildExternalGeometry();
         Constraints.acceptGeometry(getCompleteGeometry());
+    }
+    catch (const Part::OcctWorkerError& e) {
+        return new App::DocumentObjectExecReturn(e.what());
     }
     catch (const Base::Exception&) {
         // 9/16/24: We used to clear the constraints here, but we no longer want to do that

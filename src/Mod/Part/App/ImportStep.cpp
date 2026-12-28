@@ -46,6 +46,7 @@
 #include <Base/Console.h>
 
 #include "ImportStep.h"
+#include "OcctCalls.h"
 #include "encodeFilename.h"
 #include "ShapeMapHasher.h"
 #include "PartFeature.h"
@@ -65,29 +66,19 @@ int Part::ImportStepParts(App::Document* pcDoc, const char* Name)
     StepElement_AnalysisItemWithinRepresentation stepElement;
     StepVisual_AnnotationCurveOccurrence stepVis;
 
-    STEPControl_Reader aReader;
     TopoDS_Shape aShape;
     Base::FileInfo fi(Name);
 
     if (!fi.exists()) {
         throw Base::FileNotFoundException(Name);
     }
-    std::string encodednamestr = encodeFilename(std::string(Name));
-    const char* encodedname = encodednamestr.c_str();
-
-    if (aReader.ReadFile((Standard_CString)encodedname) != IFSelect_RetDone) {
+    const auto shapes = readFile(encodeFilename(std::string(Name)), FileKind::Step, /*oneShape=*/false);
+    if (!shapes) {
         throw Base::FileReadException(Name);
     }
 
-    // Root transfers
-    Standard_Integer nbr = aReader.NbRootsForTransfer();
-    for (Standard_Integer n = 1; n <= nbr; n++) {
-        Base::Console().log("STEP: Transferring Root {}\n", n);
-        aReader.TransferRoot(n);
-    }
-
     // Collecting resulting entities
-    Standard_Integer nbs = aReader.NbShapes();
+    const auto nbs = static_cast<Standard_Integer>(shapes->size());
     if (nbs == 0) {
         throw Base::FileException("No shapes found in file", Name);
     }
@@ -97,7 +88,7 @@ int Part::ImportStepParts(App::Document* pcDoc, const char* Name)
 
         for (Standard_Integer i = 1; i <= nbs; i++) {
             Base::Console().log("STEP:   Transferring Shape {}\n", i);
-            aShape = aReader.Shape(i);
+            aShape = (*shapes)[i - 1];
 
             // load each solid as an own object
             TopExp_Explorer ex;

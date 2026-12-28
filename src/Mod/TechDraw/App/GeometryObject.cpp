@@ -59,6 +59,7 @@
 #include <chrono>
 
 #include <Base/Console.h>
+#include <Mod/Part/App/OcctCalls.h>
 #include <Mod/Part/App/PartFeature.h>
 
 #include "Cosmetic.h"
@@ -279,10 +280,7 @@ TopoDS_Shape GeometryObject::simpleProjection(const TopoDS_Shape& shape, const g
 {
     gp_Pln plane(projCS);
     TopoDS_Face paper = BRepBuilderAPI_MakeFace(plane);
-    BRepAlgo_NormalProjection projector(paper);
-    projector.Add(shape);
-    projector.Build();
-    return projector.Projection();
+    return Part::normalProjection(paper, shape);
 }
 
 TopoDS_Shape GeometryObject::projectFace(const TopoDS_Shape& face, const gp_Ax2& CS)

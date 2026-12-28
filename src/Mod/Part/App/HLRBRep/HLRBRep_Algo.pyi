@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
 
-from Base.Metadata import export, class_declarations
+from Base.Metadata import export, class_declarations, forward_declarations
 from Base.PyObjectBase import PyObjectBase
 
 @export(
@@ -9,6 +9,9 @@ from Base.PyObjectBase import PyObjectBase
     Include="HLRBRep_Algo.hxx",
     Constructor=True,
 )
+@forward_declarations("""
+#include <Mod/Part/App/OcctCalls.h>
+""")
 @class_declarations("""
 private:
     Handle(HLRBRep_Algo) hAlgo;
@@ -17,6 +20,8 @@ public:
     Handle(HLRBRep_Algo) handle() {
         return hAlgo;
     }
+    // The output objects use it too.
+    std::shared_ptr<OcctRecorder> recorder = std::make_shared<OcctRecorder>("hiddenLines");
 """)
 class HLRBRep_Algo(PyObjectBase):
     """

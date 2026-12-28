@@ -24,6 +24,7 @@
 
 #include <Mod/Part/PartGlobal.h>
 
+#include <numeric>
 #include <BRepOffsetAPI_MakePipeShell.hxx>
 #include <gp_Ax2.hxx>
 #include <gp_Dir.hxx>
@@ -56,7 +57,9 @@ PyObject* BRepOffsetAPI_MakePipeShellPy::PyMake(struct _typeobject*, PyObject* a
     }
     const TopoDS_Shape& wire = static_cast<TopoShapePy*>(obj)->getTopoShapePtr()->getShape();
     if (!wire.IsNull() && wire.ShapeType() == TopAbs_WIRE) {
-        return new BRepOffsetAPI_MakePipeShellPy(new BRepOffsetAPI_MakePipeShell(TopoDS::Wire(wire)));
+        auto* self = new BRepOffsetAPI_MakePipeShellPy(new BRepOffsetAPI_MakePipeShell(TopoDS::Wire(wire)));
+        self->recorder.add("spine", {wire});
+        return self;
     }
 
     PyErr_SetString(PartExceptionOCCError, "A valid wire is needed as argument");
@@ -84,6 +87,7 @@ PyObject* BRepOffsetAPI_MakePipeShellPy::setFrenetMode(PyObject* args)
 
     try {
         this->getBRepOffsetAPI_MakePipeShellPtr()->SetMode(Base::asBoolean(obj));
+        recorder.add("frenet", {Base::asBoolean(obj)});
         Py_Return;
     }
     catch (Standard_Failure& e) {
@@ -100,9 +104,15 @@ PyObject* BRepOffsetAPI_MakePipeShellPy::setTrihedronMode(PyObject* args)
     }
 
     try {
-        gp_Pnt p = Base::convertTo<gp_Pnt>(Py::Vector(pnt, false).toVector());
-        gp_Dir d = Base::convertTo<gp_Dir>(Py::Vector(dir, false).toVector());
+        const auto origin = Py::Vector(pnt, false).toVector();
+        const auto normal = Py::Vector(dir, false).toVector();
+        gp_Pnt p = Base::convertTo<gp_Pnt>(origin);
+        gp_Dir d = Base::convertTo<gp_Dir>(normal);
         this->getBRepOffsetAPI_MakePipeShellPtr()->SetMode(gp_Ax2(p, d));
+        recorder.add(
+            "trihedron",
+            {Occt::Triple {origin.x, origin.y, origin.z}, Occt::Triple {normal.x, normal.y, normal.z}}
+        );
         Py_Return;
     }
     catch (Standard_Failure& e) {
@@ -119,8 +129,10 @@ PyObject* BRepOffsetAPI_MakePipeShellPy::setBiNormalMode(PyObject* args)
     }
 
     try {
-        gp_Dir d = Base::convertTo<gp_Dir>(Py::Vector(dir, false).toVector());
+        const auto normal = Py::Vector(dir, false).toVector();
+        gp_Dir d = Base::convertTo<gp_Dir>(normal);
         this->getBRepOffsetAPI_MakePipeShellPtr()->SetMode(d);
+        recorder.add("binormal", {Occt::Triple {normal.x, normal.y, normal.z}});
         Py_Return;
     }
     catch (Standard_Failure& e) {
@@ -139,6 +151,7 @@ PyObject* BRepOffsetAPI_MakePipeShellPy::setSpineSupport(PyObject* args)
     try {
         const TopoDS_Shape& s = static_cast<Part::TopoShapePy*>(shape)->getTopoShapePtr()->getShape();
         Standard_Boolean ok = this->getBRepOffsetAPI_MakePipeShellPtr()->SetMode(s);
+        recorder.add("support", {s});
         return Py::new_reference_to(Py::Boolean(ok ? true : false));
     }
     catch (Standard_Failure& e) {
@@ -184,6 +197,7 @@ PyObject* BRepOffsetAPI_MakePipeShellPy::setAuxiliarySpine(PyObject* args)
         }
         this->getBRepOffsetAPI_MakePipeShellPtr()
             ->SetMode(TopoDS::Wire(s), Base::asBoolean(curv), typeOfCantact);
+        recorder.add("auxiliary", {s, Base::asBoolean(curv), int(typeOfCantact)});
         Py_Return;
     }
     catch (Standard_Failure& e) {
@@ -218,6 +232,7 @@ PyObject* BRepOffsetAPI_MakePipeShellPy::add(PyObject* args, PyObject* kwds)
                 = static_cast<Part::TopoShapePy*>(profile)->getTopoShapePtr()->getShape();
             this->getBRepOffsetAPI_MakePipeShellPtr()
                 ->Add(s, Base::asBoolean(withContact), Base::asBoolean(withCorrection));
+            recorder.add("add", {s, Base::asBoolean(withContact), Base::asBoolean(withCorrection)});
             Py_Return;
         }
         catch (Standard_Failure& e) {
@@ -252,6 +267,7 @@ PyObject* BRepOffsetAPI_MakePipeShellPy::add(PyObject* args, PyObject* kwds)
             );
             this->getBRepOffsetAPI_MakePipeShellPtr()
                 ->Add(s, v, Base::asBoolean(withContact), Base::asBoolean(withCorrection));
+            recorder.add("addAt", {s, v, Base::asBoolean(withContact), Base::asBoolean(withCorrection)});
             Py_Return;
         }
         catch (Standard_Failure& e) {
@@ -279,6 +295,7 @@ PyObject* BRepOffsetAPI_MakePipeShellPy::remove(PyObject* args)
     try {
         const TopoDS_Shape& s = static_cast<Part::TopoShapePy*>(prof)->getTopoShapePtr()->getShape();
         this->getBRepOffsetAPI_MakePipeShellPtr()->Delete(s);
+        recorder.add("remove", {s});
         Py_Return;
     }
     catch (Standard_Failure& e) {
@@ -310,6 +327,9 @@ PyObject* BRepOffsetAPI_MakePipeShellPy::getStatus(PyObject* args)
     }
 
     try {
+        if (recorder.result) {
+            return Py::new_reference_to(Py::Long(recorder.result->counts.at(1)));
+        }
         Standard_Integer val = this->getBRepOffsetAPI_MakePipeShellPtr()->GetStatus();
         return Py::new_reference_to(Py::Long(val));
     }
@@ -326,6 +346,14 @@ PyObject* BRepOffsetAPI_MakePipeShellPy::makeSolid(PyObject* args)
     }
 
     try {
+        if (recorder.result && recorder.result->counts.at(0)) {
+            if (recorder.compute("solid", {}, recorder.built)) {
+                return Py::new_reference_to(Py::Boolean(recorder.result->counts.at(2) != 0));
+            }
+            auto maker = Occt::rebuildPipe(recorder.calls, recorder.built);
+            delete getBRepOffsetAPI_MakePipeShellPtr();
+            setTwinPointer(maker.release());
+        }
         Standard_Boolean ok = this->getBRepOffsetAPI_MakePipeShellPtr()->MakeSolid();
         return Py::new_reference_to(Py::Boolean(ok ? true : false));
     }
@@ -342,7 +370,9 @@ PyObject* BRepOffsetAPI_MakePipeShellPy::build(PyObject* args)
     }
 
     try {
-        this->getBRepOffsetAPI_MakePipeShellPtr()->Build();
+        if (!recorder.compute("build")) {
+            this->getBRepOffsetAPI_MakePipeShellPtr()->Build();
+        }
         Py_Return;
     }
     catch (Standard_Failure& e) {
@@ -358,6 +388,10 @@ PyObject* BRepOffsetAPI_MakePipeShellPy::shape(PyObject* args)
     }
 
     try {
+        const bool built = recorder.result && recorder.result->counts.at(0);
+        if (built || recorder.compute("shape")) {
+            return new TopoShapePy(new TopoShape(recorder.result->shapes.at(0)));
+        }
         const TopoDS_Shape& shape = this->getBRepOffsetAPI_MakePipeShellPtr()->Shape();
         return new TopoShapePy(new TopoShape(shape));
     }
@@ -374,6 +408,9 @@ PyObject* BRepOffsetAPI_MakePipeShellPy::firstShape(PyObject* args)
     }
 
     try {
+        if (recorder.result && recorder.result->counts.at(0)) {
+            return new TopoShapePy(new TopoShape(recorder.result->shapes.at(1)));
+        }
         TopoDS_Shape shape = this->getBRepOffsetAPI_MakePipeShellPtr()->FirstShape();
         return new TopoShapePy(new TopoShape(shape));
     }
@@ -390,6 +427,9 @@ PyObject* BRepOffsetAPI_MakePipeShellPy::lastShape(PyObject* args)
     }
 
     try {
+        if (recorder.result && recorder.result->counts.at(0)) {
+            return new TopoShapePy(new TopoShape(recorder.result->shapes.at(2)));
+        }
         TopoDS_Shape shape = this->getBRepOffsetAPI_MakePipeShellPtr()->LastShape();
         return new TopoShapePy(new TopoShape(shape));
     }
@@ -408,9 +448,22 @@ PyObject* BRepOffsetAPI_MakePipeShellPy::generated(PyObject* args)
 
     try {
         const TopoDS_Shape& s = static_cast<Part::TopoShapePy*>(shape)->getTopoShapePtr()->getShape();
+        Py::List shapes;
+        if (recorder.result && recorder.result->counts.at(0)) {
+            const auto& images = recorder.result->shapes;
+            const auto& counts = recorder.result->counts;
+            // The images follow the shape, first and last shape. Their numbers follow three flags.
+            const std::size_t index = Occt::pipeSources(recorder.calls).FindIndex(s) + 2;
+            if (index > 2 && index < counts.size()) {
+                std::size_t first = std::accumulate(counts.begin() + 3, counts.begin() + index, 3);
+                for (int i = 0; i < counts[index]; ++i) {
+                    shapes.append(Py::asObject(new TopoShapePy(new TopoShape(images.at(first + i)))));
+                }
+            }
+            return Py::new_reference_to(shapes);
+        }
         const TopTools_ListOfShape& list = this->getBRepOffsetAPI_MakePipeShellPtr()->Generated(s);
 
-        Py::List shapes;
         TopTools_ListIteratorOfListOfShape it;
         for (it.Initialize(list); it.More(); it.Next()) {
             const TopoDS_Shape& s = it.Value();
@@ -433,6 +486,7 @@ PyObject* BRepOffsetAPI_MakePipeShellPy::setTolerance(PyObject* args)
 
     try {
         this->getBRepOffsetAPI_MakePipeShellPtr()->SetTolerance(tol3d, boundTol, tolAngular);
+        recorder.add("tolerance", {tol3d, boundTol, tolAngular});
         Py_Return;
     }
     catch (Standard_Failure& e) {
@@ -452,6 +506,7 @@ PyObject* BRepOffsetAPI_MakePipeShellPy::setTransitionMode(PyObject* args)
         this->getBRepOffsetAPI_MakePipeShellPtr()->SetTransitionMode(
             BRepBuilderAPI_TransitionMode(mode)
         );
+        recorder.add("transition", {mode});
         Py_Return;
     }
     catch (Standard_Failure& e) {
@@ -469,6 +524,7 @@ PyObject* BRepOffsetAPI_MakePipeShellPy::setMaxDegree(PyObject* args)
 
     try {
         this->getBRepOffsetAPI_MakePipeShellPtr()->SetMaxDegree(degree);
+        recorder.add("maxDegree", {degree});
         Py_Return;
     }
     catch (Standard_Failure& e) {
@@ -486,6 +542,7 @@ PyObject* BRepOffsetAPI_MakePipeShellPy::setMaxSegments(PyObject* args)
 
     try {
         this->getBRepOffsetAPI_MakePipeShellPtr()->SetMaxSegments(nbseg);
+        recorder.add("maxSegments", {nbseg});
         Py_Return;
     }
     catch (Standard_Failure& e) {
@@ -503,6 +560,7 @@ PyObject* BRepOffsetAPI_MakePipeShellPy::setForceApproxC1(PyObject* args)
 
     try {
         this->getBRepOffsetAPI_MakePipeShellPtr()->SetForceApproxC1(Base::asBoolean(obj));
+        recorder.add("forceC1", {Base::asBoolean(obj)});
         Py_Return;
     }
     catch (Standard_Failure& e) {
@@ -521,7 +579,14 @@ PyObject* BRepOffsetAPI_MakePipeShellPy::simulate(PyObject* args)
 
     try {
         TopTools_ListOfShape list;
-        this->getBRepOffsetAPI_MakePipeShellPtr()->Simulate(nbsec, list);
+        if (const auto reply = recorder.ask("simulate", {nbsec})) {
+            for (const auto& section : reply->shapes) {
+                list.Append(section);
+            }
+        }
+        else {
+            this->getBRepOffsetAPI_MakePipeShellPtr()->Simulate(nbsec, list);
+        }
 
         Py::List shapes;
         TopTools_ListIteratorOfListOfShape it;

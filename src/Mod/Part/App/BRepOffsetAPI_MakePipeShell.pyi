@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
 
-from Base.Metadata import export
+from Base.Metadata import export, class_declarations, forward_declarations
 from Base.PyObjectBase import PyObjectBase
 from Base.Vector import Vector
 from TopoShape import TopoShape
@@ -12,6 +12,13 @@ from typing import overload
     Constructor=True,
     Delete=True,
 )
+@forward_declarations("""
+#include <Mod/Part/App/OcctCalls.h>
+""")
+@class_declarations("""
+public:
+    OcctRecorder recorder {"pipeShell"};
+""")
 class BRepOffsetAPI_MakePipeShell(PyObjectBase):
     """
     Low level API to create a PipeShell using OCC API

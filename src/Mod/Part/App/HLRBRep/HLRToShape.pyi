@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
 
-from Base.Metadata import export
+from Base.Metadata import export, class_declarations, forward_declarations
 from Part.TopoShapePy import TopoShape
 from Part.HLRBRep_Algo import HLRBRep_Algo
 from Base.PyObjectBase import PyObjectBase
@@ -14,6 +14,18 @@ from typing import Optional, overload
     Constructor=True,
     Delete=True,
 )
+@forward_declarations("""
+#include <HLRBRep_Algo.hxx>
+#include <Mod/Part/App/OcctCalls.h>
+""")
+@class_declarations("""
+public:
+    Handle(HLRBRep_Algo) algo;
+    std::shared_ptr<OcctRecorder> recorder;
+    // One of the standard outputs. No value means that the caller must compute here.
+    std::optional<TopoDS_Shape> output(int index, const TopoDS_Shape* shape = nullptr);
+    bool recording();
+""")
 class HLRToShape(PyObjectBase):
     """
     HLRToShape(algo: HLRBRep_Algo) -> HLRBRep_HLRToShape

@@ -75,6 +75,7 @@
 #include <Base/FileInfo.h>
 #include <Base/Parameter.h>
 
+#include <Mod/Part/App/OcctCalls.h>
 #include <Mod/Part/App/PartFeature.h>
 
 #include "DrawGeomHatch.h"
@@ -203,39 +204,33 @@ TopoDS_Shape DrawBrokenView::apply1Break(const App::DocumentObject& breakObj, co
     Base::Vector3d moveDir0 = breakPoints.second - breakPoints.first;
     moveDir0.Normalize();
     moveDir0 = DU::closestBasisOriented(moveDir0);
-    auto halfSpace0 = makeHalfSpace(breakPoints.first, moveDir0, breakPoints.second);
-
-    // FCBRepAlgoAPI_Cut gets upset about cutting non-solids?? "XXX is not a solid" from Boolean::execute().
-    // We are cutting Compounds and that is valid in BRepAlgoAPI_Cut, but maybe not in FCBRepAlgoAPI_Cut?
-    // See sample file here: https://github.com/FreeCAD/FreeCAD/issues/27414
-    BRepAlgoAPI_Cut mkCut0(inShape, halfSpace0);
-    if (!mkCut0.IsDone() || mkCut0.Shape().IsNull()) {
-        Base::Console().warning("Failed to make first cut for break {}.\n", breakObj.Label.getValue());
-        return {};
-    }
-
-    TopoDS_Shape cut0 = mkCut0.Shape();
+    auto plane0 = makePlane(breakPoints.first, moveDir0);
 
     // make a halfspace that is positioned at the second breakpoint and extends
     // in the direction of the first point
     Base::Vector3d moveDir1 = breakPoints.first - breakPoints.second;
     moveDir1.Normalize();
     moveDir1 = DU::closestBasisOriented(moveDir1);
-    auto halfSpace1 = makeHalfSpace(breakPoints.second, moveDir1, breakPoints.first);
+    auto plane1 = makePlane(breakPoints.second, moveDir1);
 
-    // see mkCut0 above
-    BRepAlgoAPI_Cut mkCut1(inShape, halfSpace1);
-    if (!mkCut1.IsDone()|| mkCut1.Shape().IsNull()) {
+    const auto cuts = Part::cutByHalfSpaces(
+        inShape,
+        {plane0, plane1},
+        {Base::convertTo<gp_Pnt>(breakPoints.second), Base::convertTo<gp_Pnt>(breakPoints.first)});
+    if (cuts[0].IsNull()) {
+        Base::Console().warning("Failed to make first cut for break {}.\n", breakObj.Label.getValue());
+        return {};
+    }
+    if (cuts[1].IsNull()) {
         Base::Console().warning("Failed to make second cut for break {}.\n", breakObj.Label.getValue());
         return {};
     }
-    TopoDS_Shape cut1 = mkCut1.Shape();
 
     BRep_Builder builder;
     TopoDS_Compound result;
     builder.MakeCompound(result);
-    builder.Add(result, cut0);
-    builder.Add(result, cut1);
+    builder.Add(result, cuts[0]);
+    builder.Add(result, cuts[1]);
 
     return result;
 }
@@ -334,17 +329,13 @@ TopoDS_Shape  DrawBrokenView::compressVertical(const TopoDS_Shape& shapeToCompre
 
 //! returns a half space.  The half space is defined by a plane created by (planePoint,
 //! plane normal) and a point inside the half space (pointInSpace).
-TopoDS_Shape DrawBrokenView::makeHalfSpace(const Base::Vector3d& planePoint,
-                                           const Base::Vector3d& planeNormal,
-                                           const Base::Vector3d& pointInSpace) const
+TopoDS_Shape DrawBrokenView::makePlane(const Base::Vector3d& planePoint,
+                                       const Base::Vector3d& planeNormal) const
 {
     auto origin = Base::convertTo<gp_Pnt>(planePoint);
     auto axis   = Base::convertTo<gp_Dir>(planeNormal);
     gp_Pln plane(origin, axis);
-    BRepBuilderAPI_MakeFace mkFace(plane);
-    BRepPrimAPI_MakeHalfSpace mkHalf(mkFace.Face(), Base::convertTo<gp_Pnt>(pointInSpace));
-
-    return mkHalf.Solid();
+    return BRepBuilderAPI_MakeFace(plane).Face();
 }
 
 

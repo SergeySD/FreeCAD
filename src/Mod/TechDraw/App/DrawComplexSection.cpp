@@ -120,6 +120,8 @@
 #include <Base/Parameter.h>
 #include <Base/Tools.h>
 
+#include <Mod/Part/App/OcctCalls.h>
+#include <Mod/Part/App/OcctIsolation.h>
 #include <Mod/Part/App/PartFeature.h>
 
 #include <App/FeaturePythonPyImp.h>
@@ -210,7 +212,7 @@ TopoDS_Shape DrawComplexSection::makeCuttingTool(double dMax)
     // save the tool face for shading/hatching of cut surface
     auto extrudeDir = Base::convertTo<gp_Dir>(getReferenceAxis());
     gp_Vec extrudeVec = 2 * dMax * extrudeDir;
-    m_toolFaceShape = BRepPrimAPI_MakePrism(profileWire, extrudeVec).Shape();
+    m_toolFaceShape = Part::extrudeTool(profileWire, extrudeVec);
     m_toolFaceShape = ShapeUtils::moveShape(m_toolFaceShape, Base::convertTo<Base::Vector3d>(extrudeDir) * -dMax);
     if (debugSection()) {
         BRepTools::Write(m_toolFaceShape, "DCSmakeCuttingTool_m_toolFaceShape.brep");   //debug
@@ -1246,8 +1248,7 @@ TopoDS_Shape DrawComplexSection::cutAndRotatePiece(const TopoDS_Shape& rawShape,
     auto rotateAxis = Base::convertTo<gp_Vec>(getReferenceAxis());
     gp_Vec extrudeVec = segmentNormal * m_shapeSize;
 
-    BRepPrimAPI_MakePrism mkPrism(segmentFace, extrudeVec);
-    TopoDS_Shape segmentTool = mkPrism.Shape();
+    TopoDS_Shape segmentTool = Part::extrudeTool(segmentFace, extrudeVec);
     TopoDS_Shape intersect = shapeShapeIntersect(segmentTool, rawShape);
     if (intersect.IsNull()) {
         return {};
@@ -1507,21 +1508,13 @@ bool DrawComplexSection::faceContainsEndpoints(const TopoDS_Edge& edgeToMatch, c
 TopoDS_Shape DrawComplexSection::profileToSolid(const TopoDS_Wire& closedProfileWire,
                                                 double dMax) const
 {
-    BRepBuilderAPI_MakeFace mkFace(closedProfileWire);
-    if (!mkFace.IsDone()) {
+    auto extrudeVector = getReferenceAxis() * dMax * 2;
+    auto profileSolid =
+        Part::extrudeTool(closedProfileWire, Base::convertTo<gp_Vec>(extrudeVector), /*fill=*/true);
+    if (profileSolid.IsNull()) {
         throw Base::RuntimeError("Complex section could not create face from closed profile");
     }
-    const TopoDS_Face& face = mkFace.Face();
-    if (face.IsNull()) {
-        return {};
-    }
-
-    auto extrudeVector = getReferenceAxis() * dMax * 2;
-
-    BRepPrimAPI_MakePrism mkPrism(face, Base::convertTo<gp_Vec>(extrudeVector));
-    auto profileSolid = mkPrism.Shape();
-
-     return profileSolid;
+    return profileSolid;
 }
 
 
@@ -1638,21 +1631,24 @@ bool DrawComplexSection::pointOnFace(Base::Vector3d point, const TopoDS_Face& fa
 //! make a cutting tool from a closed shape.  up to the caller to make sure the face is sensible.
 TopoDS_Shape DrawComplexSection::makeCuttingToolFromClosedProfile(const TopoDS_Wire& profileWire, double dMax)
 {
-    TopoDS_Face toolFace;
+    TopoDS_Shape face;
     try {
-        BRepBuilderAPI_MakeFace mkFace(profileWire);
-        toolFace = mkFace.Face();
-        if (toolFace.IsNull()) {
-            return {};
-        }
+        face = Part::planarFace({profileWire});
     }
-    catch (...) {
+    catch (const Part::OcctWorkerFailure&) {
+        throw;
+    }
+    catch (const Standard_Failure&) {
+        // The profile has no face.
+    }
+    if (face.IsNull()) {
         Base::Console().error("{} could not make tool from closed profile\n", Label.getValue());
         return {};
     }
+    TopoDS_Face toolFace = TopoDS::Face(face);
     gp_Dir gpNormal = getFaceNormal(toolFace);
     auto extrudeDir = 2 * dMax * gpNormal;
-    TopoDS_Shape prism = BRepPrimAPI_MakePrism(toolFace, extrudeDir).Shape();
+    TopoDS_Shape prism = Part::extrudeTool(toolFace, extrudeDir);
     prism = ShapeUtils::moveShape(prism, Base::convertTo<Base::Vector3d>(gpNormal) * -dMax);
     return prism;
 }

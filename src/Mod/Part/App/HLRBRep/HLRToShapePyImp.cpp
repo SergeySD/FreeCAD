@@ -34,6 +34,40 @@
 
 using namespace Part;
 
+namespace
+{
+// The model is too large for the worker. The local object has the inputs, but no result.
+void computeHere(HLRBRep_Algo& algo, const OcctRecorder& recorder)
+{
+    while (algo.NbShapes() > 0) {
+        algo.Remove(1);
+    }
+    Occt::applyHiddenLines(algo, recorder.calls);
+}
+}  // namespace
+
+bool HLRToShapePy::recording()
+{
+    return recorder && recorder->active();
+}
+
+std::optional<TopoDS_Shape> HLRToShapePy::output(int index, const TopoDS_Shape* shape)
+{
+    if (!recording()) {
+        return {};
+    }
+    if (shape) {
+        if (const auto reply = recorder->ask("outputOf", {*shape})) {
+            return reply->shapes.at(index);
+        }
+    }
+    else if (recorder->result || recorder->compute("outputs")) {
+        return recorder->result->shapes.at(index);
+    }
+    computeHere(*algo, *recorder);
+    return {};
+}
+
 PyObject* HLRToShapePy::PyMake(struct _typeobject*, PyObject*, PyObject*)
 {
     // create a new instance of HLRBRep_AlgoPy
@@ -50,6 +84,8 @@ int HLRToShapePy::PyInit(PyObject* args, PyObject* /*kwds*/)
 
     HLRBRep_AlgoPy* py = static_cast<HLRBRep_AlgoPy*>(algo);
     setTwinPointer(new HLRBRep_HLRToShape(py->handle()));
+    this->algo = py->handle();
+    recorder = py->recorder;
 
     return 0;
 }
@@ -69,11 +105,13 @@ PyObject* HLRToShapePy::vCompound(PyObject* args)
 
     if (shape) {
         TopoDS_Shape input = static_cast<TopoShapePy*>(shape)->getTopoShapePtr()->getShape();
-        TopoDS_Shape result = getHLRBRep_HLRToShapePtr()->VCompound(input);
+        const auto remote = output(0, &input);
+        TopoDS_Shape result = remote ? *remote : getHLRBRep_HLRToShapePtr()->VCompound(input);
         return new TopoShapePy(new TopoShape(result));
     }
     else {
-        TopoDS_Shape result = getHLRBRep_HLRToShapePtr()->VCompound();
+        const auto remote = output(0);
+        TopoDS_Shape result = remote ? *remote : getHLRBRep_HLRToShapePtr()->VCompound();
         return new TopoShapePy(new TopoShape(result));
     }
 }
@@ -87,11 +125,13 @@ PyObject* HLRToShapePy::Rg1LineVCompound(PyObject* args)
 
     if (shape) {
         TopoDS_Shape input = static_cast<TopoShapePy*>(shape)->getTopoShapePtr()->getShape();
-        TopoDS_Shape result = getHLRBRep_HLRToShapePtr()->Rg1LineVCompound(input);
+        const auto remote = output(1, &input);
+        TopoDS_Shape result = remote ? *remote : getHLRBRep_HLRToShapePtr()->Rg1LineVCompound(input);
         return new TopoShapePy(new TopoShape(result));
     }
     else {
-        TopoDS_Shape result = getHLRBRep_HLRToShapePtr()->Rg1LineVCompound();
+        const auto remote = output(1);
+        TopoDS_Shape result = remote ? *remote : getHLRBRep_HLRToShapePtr()->Rg1LineVCompound();
         return new TopoShapePy(new TopoShape(result));
     }
 }
@@ -105,11 +145,13 @@ PyObject* HLRToShapePy::RgNLineVCompound(PyObject* args)
 
     if (shape) {
         TopoDS_Shape input = static_cast<TopoShapePy*>(shape)->getTopoShapePtr()->getShape();
-        TopoDS_Shape result = getHLRBRep_HLRToShapePtr()->RgNLineVCompound(input);
+        const auto remote = output(2, &input);
+        TopoDS_Shape result = remote ? *remote : getHLRBRep_HLRToShapePtr()->RgNLineVCompound(input);
         return new TopoShapePy(new TopoShape(result));
     }
     else {
-        TopoDS_Shape result = getHLRBRep_HLRToShapePtr()->RgNLineVCompound();
+        const auto remote = output(2);
+        TopoDS_Shape result = remote ? *remote : getHLRBRep_HLRToShapePtr()->RgNLineVCompound();
         return new TopoShapePy(new TopoShape(result));
     }
 }
@@ -123,11 +165,13 @@ PyObject* HLRToShapePy::outLineVCompound(PyObject* args)
 
     if (shape) {
         TopoDS_Shape input = static_cast<TopoShapePy*>(shape)->getTopoShapePtr()->getShape();
-        TopoDS_Shape result = getHLRBRep_HLRToShapePtr()->OutLineVCompound(input);
+        const auto remote = output(3, &input);
+        TopoDS_Shape result = remote ? *remote : getHLRBRep_HLRToShapePtr()->OutLineVCompound(input);
         return new TopoShapePy(new TopoShape(result));
     }
     else {
-        TopoDS_Shape result = getHLRBRep_HLRToShapePtr()->OutLineVCompound();
+        const auto remote = output(3);
+        TopoDS_Shape result = remote ? *remote : getHLRBRep_HLRToShapePtr()->OutLineVCompound();
         return new TopoShapePy(new TopoShape(result));
     }
 }
@@ -138,7 +182,8 @@ PyObject* HLRToShapePy::outLineVCompound3d(PyObject* args)
         return nullptr;
     }
 
-    TopoDS_Shape result = getHLRBRep_HLRToShapePtr()->OutLineVCompound3d();
+    const auto remote = output(4);
+    TopoDS_Shape result = remote ? *remote : getHLRBRep_HLRToShapePtr()->OutLineVCompound3d();
     return new TopoShapePy(new TopoShape(result));
 }
 
@@ -151,11 +196,13 @@ PyObject* HLRToShapePy::isoLineVCompound(PyObject* args)
 
     if (shape) {
         TopoDS_Shape input = static_cast<TopoShapePy*>(shape)->getTopoShapePtr()->getShape();
-        TopoDS_Shape result = getHLRBRep_HLRToShapePtr()->IsoLineVCompound(input);
+        const auto remote = output(5, &input);
+        TopoDS_Shape result = remote ? *remote : getHLRBRep_HLRToShapePtr()->IsoLineVCompound(input);
         return new TopoShapePy(new TopoShape(result));
     }
     else {
-        TopoDS_Shape result = getHLRBRep_HLRToShapePtr()->IsoLineVCompound();
+        const auto remote = output(5);
+        TopoDS_Shape result = remote ? *remote : getHLRBRep_HLRToShapePtr()->IsoLineVCompound();
         return new TopoShapePy(new TopoShape(result));
     }
 }
@@ -169,11 +216,13 @@ PyObject* HLRToShapePy::hCompound(PyObject* args)
 
     if (shape) {
         TopoDS_Shape input = static_cast<TopoShapePy*>(shape)->getTopoShapePtr()->getShape();
-        TopoDS_Shape result = getHLRBRep_HLRToShapePtr()->HCompound(input);
+        const auto remote = output(6, &input);
+        TopoDS_Shape result = remote ? *remote : getHLRBRep_HLRToShapePtr()->HCompound(input);
         return new TopoShapePy(new TopoShape(result));
     }
     else {
-        TopoDS_Shape result = getHLRBRep_HLRToShapePtr()->HCompound();
+        const auto remote = output(6);
+        TopoDS_Shape result = remote ? *remote : getHLRBRep_HLRToShapePtr()->HCompound();
         return new TopoShapePy(new TopoShape(result));
     }
 }
@@ -187,11 +236,13 @@ PyObject* HLRToShapePy::Rg1LineHCompound(PyObject* args)
 
     if (shape) {
         TopoDS_Shape input = static_cast<TopoShapePy*>(shape)->getTopoShapePtr()->getShape();
-        TopoDS_Shape result = getHLRBRep_HLRToShapePtr()->Rg1LineHCompound(input);
+        const auto remote = output(7, &input);
+        TopoDS_Shape result = remote ? *remote : getHLRBRep_HLRToShapePtr()->Rg1LineHCompound(input);
         return new TopoShapePy(new TopoShape(result));
     }
     else {
-        TopoDS_Shape result = getHLRBRep_HLRToShapePtr()->Rg1LineHCompound();
+        const auto remote = output(7);
+        TopoDS_Shape result = remote ? *remote : getHLRBRep_HLRToShapePtr()->Rg1LineHCompound();
         return new TopoShapePy(new TopoShape(result));
     }
 }
@@ -205,11 +256,13 @@ PyObject* HLRToShapePy::RgNLineHCompound(PyObject* args)
 
     if (shape) {
         TopoDS_Shape input = static_cast<TopoShapePy*>(shape)->getTopoShapePtr()->getShape();
-        TopoDS_Shape result = getHLRBRep_HLRToShapePtr()->RgNLineHCompound(input);
+        const auto remote = output(8, &input);
+        TopoDS_Shape result = remote ? *remote : getHLRBRep_HLRToShapePtr()->RgNLineHCompound(input);
         return new TopoShapePy(new TopoShape(result));
     }
     else {
-        TopoDS_Shape result = getHLRBRep_HLRToShapePtr()->RgNLineHCompound();
+        const auto remote = output(8);
+        TopoDS_Shape result = remote ? *remote : getHLRBRep_HLRToShapePtr()->RgNLineHCompound();
         return new TopoShapePy(new TopoShape(result));
     }
 }
@@ -223,11 +276,13 @@ PyObject* HLRToShapePy::outLineHCompound(PyObject* args)
 
     if (shape) {
         TopoDS_Shape input = static_cast<TopoShapePy*>(shape)->getTopoShapePtr()->getShape();
-        TopoDS_Shape result = getHLRBRep_HLRToShapePtr()->OutLineHCompound(input);
+        const auto remote = output(9, &input);
+        TopoDS_Shape result = remote ? *remote : getHLRBRep_HLRToShapePtr()->OutLineHCompound(input);
         return new TopoShapePy(new TopoShape(result));
     }
     else {
-        TopoDS_Shape result = getHLRBRep_HLRToShapePtr()->OutLineHCompound();
+        const auto remote = output(9);
+        TopoDS_Shape result = remote ? *remote : getHLRBRep_HLRToShapePtr()->OutLineHCompound();
         return new TopoShapePy(new TopoShape(result));
     }
 }
@@ -241,11 +296,13 @@ PyObject* HLRToShapePy::isoLineHCompound(PyObject* args)
 
     if (shape) {
         TopoDS_Shape input = static_cast<TopoShapePy*>(shape)->getTopoShapePtr()->getShape();
-        TopoDS_Shape result = getHLRBRep_HLRToShapePtr()->IsoLineHCompound(input);
+        const auto remote = output(10, &input);
+        TopoDS_Shape result = remote ? *remote : getHLRBRep_HLRToShapePtr()->IsoLineHCompound(input);
         return new TopoShapePy(new TopoShape(result));
     }
     else {
-        TopoDS_Shape result = getHLRBRep_HLRToShapePtr()->IsoLineHCompound();
+        const auto remote = output(10);
+        TopoDS_Shape result = remote ? *remote : getHLRBRep_HLRToShapePtr()->IsoLineHCompound();
         return new TopoShapePy(new TopoShape(result));
     }
 }
@@ -272,6 +329,17 @@ PyObject* HLRToShapePy::compoundOfEdges(PyObject* args, PyObject* kwds)
             &shape
         )) {
         return nullptr;
+    }
+
+    if (recording()) {
+        std::vector<Occt::Arg> values {type, Base::asBoolean(visible), Base::asBoolean(in3d)};
+        if (shape) {
+            values.emplace_back(static_cast<TopoShapePy*>(shape)->getTopoShapePtr()->getShape());
+        }
+        if (const auto reply = recorder->ask("edges", std::move(values))) {
+            return new TopoShapePy(new TopoShape(reply->shapes.at(0)));
+        }
+        computeHere(*algo, *recorder);
     }
 
     if (shape) {

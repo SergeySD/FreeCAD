@@ -921,7 +921,8 @@ gp_Trsf transform(const Json& value)
 bool isPlain(const Json& op)
 {
     return op == "hiddenLines" || op == "splitFlat" || op == "revolutionUntil" || op == "repair"
-        || op == "primitive" || op == "transform" || op == "generalTransform";
+        || op == "primitive" || op == "transform" || op == "generalTransform"
+        || op == "calls";
 }
 
 Json plainRefs(BinTools_ShapeSet& set, const Shapes& shapes)
@@ -976,6 +977,7 @@ Frame constructPlain(const Frame& input)
     Shapes results;
     std::vector<int> states;
     std::string message;
+    Json reply = {{"status", "OK"}, {"sourceCrc", sourceChecksum(input.geometry)}};
     OSD_Parallel::SetUseOcctThreads(Standard_True);
     try {
         if (op == "hiddenLines") {
@@ -1032,6 +1034,9 @@ Frame constructPlain(const Frame& input)
             results = {Part::Occt::transformed(shapes[0], trsf, data.at("copySource").get<bool>(),
                                                data.at("copy").get<bool>())};
         }
+        else if (op == "calls") {
+            results = runCalls(data, shapes, reply);
+        }
         else {
             require(shapes.size() >= 4);
             Part::RevolutionUntil params {
@@ -1044,10 +1049,9 @@ Frame constructPlain(const Frame& input)
     catch (const Standard_Failure& error) {
         return modelFailure(input.id, error);
     }
-    return encodePlain(input.id,
-                       {{"status", "OK"}, {"sourceCrc", sourceChecksum(input.geometry)},
-                        {"message", message}, {"states", states}},
-                       results);
+    reply["message"] = message;
+    reply["states"] = states;
+    return encodePlain(input.id, std::move(reply), results);
 }
 
 Frame constructSurface(const Frame& input)
@@ -1963,6 +1967,13 @@ Frame surfaceRequest(std::uint64_t id, const Part::SurfaceCall& call)
                        call.shapes);
 }
 
+Frame callsRequest(std::uint64_t id, const std::string& algorithm, const Part::Occt::Calls& calls)
+{
+    Shapes shapes;
+    auto data = encodeCalls(algorithm, calls, shapes);
+    return encodePlain(id, std::move(data), shapes);
+}
+
 Frame offsetRequest(std::uint64_t id, const TopoDS_Shape& source, const Offset& params)
 {
     Json data = {{"operation", "offset"}, {"offsetMm", params.distance},
@@ -2085,6 +2096,11 @@ try {
         BinTools_ShapeSet set;
         deserialize(reply.geometry, set);
         auto shapes = plainShapes(set, data.at("shapes"));
+        if (op == "calls") {
+            Result result;
+            result.calls = decodeCalls(data, std::move(shapes));
+            return result;
+        }
         require(shapes.size()
                 == (op == "hiddenLines"     ? 10
                         : op == "transform" ? input.metadata.at("transforms").size()

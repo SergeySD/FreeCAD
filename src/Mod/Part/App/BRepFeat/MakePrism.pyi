@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
 
-from Base.Metadata import export, constmethod
+from Base.Metadata import export, constmethod, class_declarations, forward_declarations
 from Base.PyObjectBase import PyObjectBase
 from Base.Vector import Vector
 from Part.GeometryCurve import GeometryCurve
@@ -17,6 +17,13 @@ from typing import List, overload
     Constructor=True,
     Delete=True,
 )
+@forward_declarations("""
+#include <Mod/Part/App/OcctCalls.h>
+""")
+@class_declarations("""
+public:
+    mutable OcctRecorder recorder {"featurePrism"};
+""")
 class MakePrism(PyObjectBase):
     """
     Describes functions to build prism features.

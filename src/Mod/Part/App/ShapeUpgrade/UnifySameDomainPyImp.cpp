@@ -84,6 +84,8 @@ int UnifySameDomainPy::PyInit(PyObject* args, PyObject* kwds)
         ));
 
         setTwinPointer(ptr.release());
+        recorder.clear();
+        recorder.add("init", {shp, Base::asBoolean(unifyEdges), Base::asBoolean(unifyFaces), Base::asBoolean(concatBSpl)});
         return 0;
     }
     catch (const Standard_Failure& e) {
@@ -126,6 +128,12 @@ PyObject* UnifySameDomainPy::initialize(PyObject* args, PyObject* kwds)
             Base::asBoolean(unifyFaces),
             Base::asBoolean(concatBSpl)
         );
+        // OCCT keeps the settings here, but forgets the model and the shapes to keep.
+        std::erase_if(recorder.calls, [](const Occt::Call& call) {
+            return call.name == "init" || call.name == "keep" || call.name == "keepAll" || call.name == "build";
+        });
+        recorder.add("init", {shp, Base::asBoolean(unifyEdges), Base::asBoolean(unifyFaces), Base::asBoolean(concatBSpl)});
+        recorder.result.reset();
 
         Py_Return;
     }
@@ -150,6 +158,7 @@ PyObject* UnifySameDomainPy::allowInternalEdges(PyObject* args)
 
     try {
         getShapeUpgrade_UnifySameDomainPtr()->AllowInternalEdges(Base::asBoolean(allow));
+        recorder.add("internalEdges", {Base::asBoolean(allow)});
         Py_Return;
     }
     catch (const Standard_Failure& e) {
@@ -168,6 +177,7 @@ PyObject* UnifySameDomainPy::keepShape(PyObject* args)
     try {
         TopoDS_Shape shp = static_cast<TopoShapePy*>(shape)->getTopoShapePtr()->getShape();
         getShapeUpgrade_UnifySameDomainPtr()->KeepShape(shp);
+        recorder.add("keep", {shp});
         Py_Return;
     }
     catch (const Standard_Failure& e) {
@@ -192,6 +202,7 @@ PyObject* UnifySameDomainPy::keepShapes(PyObject* args)
         }
 
         getShapeUpgrade_UnifySameDomainPtr()->KeepShapes(theShapes);
+        recorder.add("keepAll", {theShapes.begin(), theShapes.end()});
         Py_Return;
     }
     catch (const Standard_Failure& e) {
@@ -209,6 +220,7 @@ PyObject* UnifySameDomainPy::setSafeInputMode(PyObject* args)
 
     try {
         getShapeUpgrade_UnifySameDomainPtr()->SetSafeInputMode(Base::asBoolean(mode));
+        recorder.add("safeInput", {Base::asBoolean(mode)});
         Py_Return;
     }
     catch (const Standard_Failure& e) {
@@ -226,6 +238,7 @@ PyObject* UnifySameDomainPy::setLinearTolerance(PyObject* args)
 
     try {
         getShapeUpgrade_UnifySameDomainPtr()->SetLinearTolerance(linTol);
+        recorder.add("linear", {linTol});
         Py_Return;
     }
     catch (const Standard_Failure& e) {
@@ -243,6 +256,7 @@ PyObject* UnifySameDomainPy::setAngularTolerance(PyObject* args)
 
     try {
         getShapeUpgrade_UnifySameDomainPtr()->SetAngularTolerance(angTol);
+        recorder.add("angular", {angTol});
         Py_Return;
     }
     catch (const Standard_Failure& e) {
@@ -258,6 +272,11 @@ PyObject* UnifySameDomainPy::build(PyObject* args)
     }
 
     try {
+        if (recorder.compute("build")) {
+            // A second build continues from this one.
+            recorder.add("build");
+            Py_Return;
+        }
         getShapeUpgrade_UnifySameDomainPtr()->Build();
         Py_Return;
     }
@@ -274,7 +293,8 @@ PyObject* UnifySameDomainPy::shape(PyObject* args) const
     }
 
     try {
-        TopoDS_Shape shape = getShapeUpgrade_UnifySameDomainPtr()->Shape();
+        TopoDS_Shape shape = recorder.result ? recorder.result->shapes.at(0)
+                                             : getShapeUpgrade_UnifySameDomainPtr()->Shape();
         return new TopoShapePy(new TopoShape(shape));
     }
     catch (const Standard_Failure& e) {

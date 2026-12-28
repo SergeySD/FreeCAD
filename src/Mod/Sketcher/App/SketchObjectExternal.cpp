@@ -30,10 +30,11 @@
 #include <BRepAdaptor_Surface.hxx>
 #include <Mod/Part/App/FCBRepAlgoAPI_Section.h>
 #include <Mod/Part/App/OcctAlgo.h>
+#include <Mod/Part/App/OcctCalls.h>
+#include <Mod/Part/App/OcctIsolation.h>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakeVertex.hxx>
-#include <BRepOffsetAPI_NormalProjection.hxx>
 #include <BRepTools_WireExplorer.hxx>
 #include <BRep_Tool.hxx>
 #include <ElCLib.hxx>
@@ -778,6 +779,7 @@ int SketchObject::addExternal(App::DocumentObject* Obj, const char* SubName, boo
             );
             sketchPlane.SetPosition(sketchAx3);
         }
+        std::vector<int> found;
         for (const auto& subShape : shape.getSubShapes(shapeType)) {
             int idx = wholeShape.findShape(subShape);
             if (idx == 0) {
@@ -790,10 +792,16 @@ int SketchObject::addExternal(App::DocumentObject* Obj, const char* SubName, boo
                         continue;
                     }
                 }
+                catch (const Part::OcctWorkerFailure& e) {
+                    throw Part::OcctWorkerError(e.what());
+                }
                 catch (Standard_Failure&) {
                     continue;
                 }
             }
+            found.push_back(idx);
+        }
+        for (int idx : found) {
             element += std::to_string(idx);
             addExternal(Obj, element.c_str(), defining, intersection);
             element.resize(elementNameSize);
@@ -812,6 +820,7 @@ int SketchObject::addExternal(App::DocumentObject* Obj, const char* SubName, boo
 
     const std::vector<DocumentObject*> originalObjects = Objects;
     const std::vector<std::string> originalSubElements = SubElements;
+    const std::vector<long> originalTypes = Types;
 
     if (Objects.size() != SubElements.size()) {
         assert(0 /*counts of objects and subelements in external geometry links do not match*/);
@@ -858,6 +867,9 @@ int SketchObject::addExternal(App::DocumentObject* Obj, const char* SubName, boo
         Base::Console().error("{}\n", e.what());
         // revert to original values
         ExternalGeometry.setValues(originalObjects, originalSubElements);
+        if (dynamic_cast<const Part::OcctWorkerError*>(&e)) {
+            ExternalTypes.setValues(originalTypes);
+        }
         return -1;
     }
 
@@ -1326,6 +1338,8 @@ void SketchObject::validateExternalLinks()
 
     std::vector<DocumentObject*> Objects = ExternalGeometry.getValues();
     std::vector<std::string> SubElements = ExternalGeometry.getSubValues();
+    const std::unique_ptr<App::Property> originalLinks(ExternalGeometry.Copy());
+    const std::unique_ptr<App::Property> originalConstraints(Constraints.Copy());
 
     bool rebuild = false;
 
@@ -1385,7 +1399,16 @@ void SketchObject::validateExternalLinks()
 
     if (rebuild) {
         ExternalGeometry.setValues(Objects, SubElements);
-        rebuildExternalGeometry();
+        try {
+            rebuildExternalGeometry();
+        }
+        catch (const Part::OcctWorkerError& e) {
+            // Keep the broken links and their constraints, so that the next call can try again.
+            Base::Console().error(this->getFullLabel(), "{}\n", e.what());
+            ExternalGeometry.Paste(*originalLinks);
+            Constraints.Paste(*originalConstraints);
+            return;
+        }
         acceptGeometry();// This may need to be refactor to OnChanged for ExternalGeo
         solve(true);     // we have to update this sketch and everything depending on it.
     }
@@ -1641,7 +1664,8 @@ void processEdge(const TopoDS_Edge& edge,
                  const gp_Pln& sketchPlane,
                  const Base::Rotation& invRot,
                  gp_Ax3& sketchAx3,
-                 TopoDS_Shape& aProjFace)
+                 TopoDS_Shape& aProjFace,
+                 const TopoDS_Shape& projection = {})
 {
     using std::numbers::pi;
 
@@ -2105,11 +2129,7 @@ void processEdge(const TopoDS_Edge& edge,
                 } else {
                     // When planes not parallel or perpendicular, or edge is not planar
                     // normal projection is working just fine
-                    BRepOffsetAPI_NormalProjection mkProj(aProjFace);
-                    mkProj.Add(edge);
-                    mkProj.Build();
-
-                    projShape.setShape(mkProj.Projection());
+                    projShape.setShape(projection.IsNull() ? Part::normalProjection(aProjFace, edge) : projection);
                 }
                 if (!projShape.isNull() && projShape.hasSubShape(TopAbs_EDGE)) {
                     for (auto &e : projShape.getSubTopoShapes(TopAbs_EDGE)) {
@@ -2120,11 +2140,27 @@ void processEdge(const TopoDS_Edge& edge,
                     }
                 }
             }
+            catch (const Part::OcctWorkerFailure&) {
+                throw;
+            }
             catch (Standard_Failure& e) {
                 throw Base::CADKernelError(e.GetMessageString());
             }
         }
     }
+}
+
+// The last branch of processEdge() needs OCCT to project the edge.
+bool needsNormalProjection(const TopoDS_Edge& edge, const gp_Pln& sketchPlane)
+{
+    const auto type = BRepAdaptor_Curve(edge).GetType();
+    if (type == GeomAbs_Line || type == GeomAbs_Circle || type == GeomAbs_Ellipse) {
+        return false;
+    }
+    gp_Pln plane;
+    return !Part::TopoShape(edge).findPlane(plane)
+        || !(plane.Axis().IsNormal(sketchPlane.Axis(), Precision::Angular())
+             || plane.Axis().Direction().IsParallel(sketchPlane.Axis().Direction(), Precision::Confusion()));
 }
 
 std::vector<TopoDS_Shape> projectShape(const TopoDS_Shape& inShape, const gp_Ax3& viewAxis)
@@ -2143,6 +2179,9 @@ std::vector<TopoDS_Shape> projectShape(const TopoDS_Shape& inShape, const gp_Ax3
                 }
             }
         }
+    }
+    catch (const Part::OcctWorkerFailure&) {
+        throw;
     }
     catch (const Standard_Failure& e) {
         Base::Console().error("GO::projectShape - OCC error - {} - while projecting shape\n",
@@ -2174,12 +2213,22 @@ void processFace (const Rotation& invRot,
         gp_Dir dnormal = plane.Axis().Direction();
         gp_Dir snormal = sketchPlane.Axis().Direction();
 
-        // Extract all edges from the face
+        // One request for all edges that need OCCT
+        std::vector<std::pair<TopoDS_Edge, bool>> edges;
+        std::vector<TopoDS_Shape> oblique;
         TopExp_Explorer edgeExp;
         for (edgeExp.Init(face, TopAbs_EDGE); edgeExp.More(); edgeExp.Next()) {
-            TopoDS_Edge edge = TopoDS::Edge(edgeExp.Current());
-            // Process each edge
-            processEdge(edge, geos, gPlane, invPlm, mov, sketchPlane, invRot, sketchAx3, aProjFace);
+            const TopoDS_Edge& edge = TopoDS::Edge(edgeExp.Current());
+            edges.emplace_back(edge, needsNormalProjection(edge, sketchPlane));
+            if (edges.back().second) {
+                oblique.push_back(edge);
+            }
+        }
+        const auto projections = Part::normalProjections(aProjFace, oblique);
+        auto next = projections.begin();
+        for (const auto& [edge, projected] : edges) {
+            processEdge(edge, geos, gPlane, invPlm, mov, sketchPlane, invRot, sketchAx3, aProjFace,
+                        projected ? *next++ : TopoDS_Shape());
         }
 
         if (fabs(dnormal.Angle(snormal) - std::numbers::pi/2) < Precision::Confusion()) {
@@ -2578,6 +2627,9 @@ void SketchObject::rebuildExternalGeometry(std::optional<ExternalToAdd> extToAdd
                 }
             }
 
+        } catch (const Part::OcctWorkerFailure& e) {
+            // The model is not the cause, so keep the geometry and its links.
+            throw Part::OcctWorkerError(e.what());
         } catch (Base::Exception &e) {
             FC_ERR("Failed to project external geometry in "
                    << getFullName() << ": " << key << std::endl << e.what());

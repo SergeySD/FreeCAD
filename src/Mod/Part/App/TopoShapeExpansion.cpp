@@ -205,6 +205,12 @@ bool enabled(Operation operation)
             return mode == "face";
         case Operation::Surface:
             return mode == "surface";
+        case Operation::Import:
+            return mode == "import";
+        case Operation::Script:
+            return mode == "script";
+        case Operation::TechDraw:
+            return mode == "techdraw";
     }
     return false;
 }

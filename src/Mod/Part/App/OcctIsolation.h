@@ -3,6 +3,7 @@
 
 #include <functional>
 #include <BOPAlgo_Operation.hxx>
+#include <Standard_Failure.hxx>
 #include <TopTools_ListOfShape.hxx>
 #include <TopoDS_Shape.hxx>
 #include <Base/Exception.h>
@@ -26,6 +27,13 @@ class PartExport OcctWorkerAborted: public Base::AbortException
 {
 public:
     using AbortException::AbortException;
+};
+
+/// The same for callers that handle OCCT failures. A cancelled operation is one too.
+class PartExport OcctWorkerFailure: public Standard_Failure
+{
+public:
+    using Standard_Failure::Standard_Failure;
 };
 
 /// Build a Boolean operation without history in the OCCT worker. A null result is a modelling error.

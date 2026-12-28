@@ -3,7 +3,6 @@
 #include "OcctIsolation.h"
 
 #include <algorithm>
-#include <Standard_ConstructionError.hxx>
 
 #ifdef FC_USE_OCCT_WORKER
 # include <Mod/Part/Worker/PartBridge.h>
@@ -30,7 +29,10 @@ bool isolated(const char* caller, Call&& call)
         }
         // The callers handle OCCT failures, as from the same algorithm in this process.
         if (error.code == OcctWorker::Failure::Cancelled) {
-            throw Standard_ConstructionError("User aborted");
+            throw Part::OcctWorkerFailure("User aborted");
+        }
+        if (error.code != OcctWorker::Failure::Model) {
+            throw Part::OcctWorkerFailure(error.what());
         }
         throw Standard_Failure(error.what());
     }

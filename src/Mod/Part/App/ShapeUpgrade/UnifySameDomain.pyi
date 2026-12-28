@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
 
-from Base.Metadata import export, constmethod
+from Base.Metadata import export, constmethod, class_declarations, forward_declarations
 from Base.PyObjectBase import PyObjectBase
 from Part.TopoShape import TopoShape
 
@@ -12,6 +12,13 @@ from Part.TopoShape import TopoShape
     Constructor=True,
     Delete=True,
 )
+@forward_declarations("""
+#include <Mod/Part/App/OcctCalls.h>
+""")
+@class_declarations("""
+public:
+    OcctRecorder recorder {"unify"};
+""")
 class UnifySameDomain(PyObjectBase):
     """
     This tool tries to unify faces and edges of the shape which lie on the same geometry.

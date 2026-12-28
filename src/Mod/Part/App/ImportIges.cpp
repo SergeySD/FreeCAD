@@ -45,6 +45,7 @@
 #include <Base/Sequencer.h>
 
 #include "ImportIges.h"
+#include "OcctCalls.h"
 #include "PartFeature.h"
 
 FC_LOG_LEVEL_INIT("Part")
@@ -55,33 +56,12 @@ int Part::ImportIgesParts(App::Document* pcDoc, const char* FileName)
 {
     try {
         Base::FileInfo fi(FileName);
-        // read iges file
-        IGESControl_Controller::Init();
-
-        // load data exchange message files
-        Message_MsgFile::LoadFromEnv("CSF_XSMessage", "IGES");
-
-        // load shape healing message files
-        Message_MsgFile::LoadFromEnv("CSF_SHMessageStd", "SHAPEStd");
-
-        IGESControl_Reader aReader;
-        if (aReader.ReadFile((Standard_CString)FileName) != IFSelect_RetDone) {
+        const auto shapes = readFile(FileName, FileKind::Iges, /*oneShape=*/false);
+        if (!shapes) {
             throw Base::FileReadException(FileName);
         }
 
-        // Ignore construction elements
-        // http://www.opencascade.org/org/forum/thread_20603/?forum=3
-        aReader.SetReadVisible(Standard_True);
-
-        // check file conformity and output stats
-        aReader.PrintCheckLoad(Standard_True, IFSelect_GeneralInfo);
-
         std::string aName = fi.fileNamePure();
-
-        // make model
-        aReader.ClearShapes();
-        // Standard_Integer nbRootsForTransfer = aReader.NbRootsForTransfer();
-        aReader.TransferRoots();
 
         // put all other free-flying shapes into a single compound
         Standard_Boolean emptyComp = Standard_True;
@@ -89,9 +69,7 @@ int Part::ImportIgesParts(App::Document* pcDoc, const char* FileName)
         TopoDS_Compound comp;
         builder.MakeCompound(comp);
 
-        Standard_Integer nbShapes = aReader.NbShapes();
-        for (Standard_Integer i = 1; i <= nbShapes; i++) {
-            TopoDS_Shape aShape = aReader.Shape(i);
+        for (const auto& aShape : *shapes) {
             if (!aShape.IsNull()) {
                 if (aShape.ShapeType() == TopAbs_SOLID || aShape.ShapeType() == TopAbs_COMPOUND
                     || aShape.ShapeType() == TopAbs_SHELL) {

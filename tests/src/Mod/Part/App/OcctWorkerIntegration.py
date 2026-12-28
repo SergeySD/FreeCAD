@@ -2,6 +2,7 @@
 """Run each policy in a fresh FreeCADCmd, with all operations per process."""
 from concurrent.futures import ThreadPoolExecutor
 import contextlib
+import importlib.util
 import json
 import math
 import os
@@ -13,6 +14,16 @@ import subprocess
 import sys
 import tempfile
 import traceback
+
+
+def load_module(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+callers = load_module("OcctWorkerCallers", Path(__file__).resolve().with_name("OcctWorkerCallers.py"))
 
 
 def check_arc(actual, expected):
@@ -733,7 +744,7 @@ PART_ROUTES = {
 }
 TOOL_REFINED = ("DesignPadRefined", "DesignPocketRefined", "DesignGrooveRefined")
 SINGLE_MODES = ("boolean", "pipe", "fillet", "chamfer", "refine", "repair", "primitive", "transform",
-                "revolution", "extrusion", "face", "surface")
+                "revolution", "extrusion", "face", "surface", "import", "script", "techdraw")
 # These results have no element names of their own in OFF either.
 UNNAMED = ("OffsetCircle", "DesignHelix", "RefineSplit", "Sew", "Scale", "ScaleXYZ", "MirrorPlaced",
            "Projected", "ProjectedFaces", "ProjectedEdges", "Filling", "FillingSupported", "FillingFree",
@@ -1401,7 +1412,7 @@ def check_views(case, folder):
          CoarseView=True, HardHidden=True)
     view("Turn", "Part", Source=solids, Direction=(0, 0, 1), XDirection=(1, 0, 0), Rotation=30, Scale=2)
     doc.recompute()
-    section = view("Cut", "Section", Source=solids, BaseView=front, SectionNormal=(1, 0, 0),
+    view("Cut", "Section", Source=solids, BaseView=front, SectionNormal=(1, 0, 0),
                    Direction=(1, 0, 0), XDirection=(0, 1, 0), SectionOrigin=(5, 5, 5),
                    SectionDirection="Right")
     view("Fused", "Section", Source=solids, BaseView=front, SectionNormal=(1, 0, 0),
@@ -1443,8 +1454,6 @@ def check_views(case, folder):
         assert found[name][0], name
     for name in ("Lines", "Perspective", "Coarse"):
         assert found[name][1], name
-    found["faces"] = [[face.Area, *face.CenterOfMass] for face in
-                      section.getSectionFaces()] if hasattr(section, "getSectionFaces") else []
     found["project"] = [view_edges(shape.Edges) for shape in
                         project() if not shape.isNull()]
     found["svg"] = len(TechDraw.projectToSVG(doc.Rod.Shape, App.Vector(1, 2, 3)))
@@ -2034,6 +2043,13 @@ def check_policy(case):
     V = App.Vector
     log = Path(App.ConfigGet("LoggingFileName"))
     face = Part.Face(Part.makePolygon([V(), V(4, 0, 0), V(4, 3, 0), V()]))
+    face.exportBrep("face.brep")
+
+    def unified():
+        maker = Part.ShapeUpgrade.UnifySameDomain(face)
+        maker.build()
+        return maker.shape()
+
     for modes, call in ((("primitive",), lambda: Part.makeBox(1, 2, 3)),
                         (("primitive",), lambda: Part.makeHelix(1, 3, 2)),
                         (("extrusion",), lambda: face.extrude(V(0, 0, 1))),
@@ -2042,6 +2058,8 @@ def check_policy(case):
                         (("transform",), lambda: face.scaled(2)),
                         (("face",), lambda: Part.Face(face.OuterWire)),
                         (("surface",), lambda: Part.makeRuledSurface(face.Edges[0], face.Edges[1])),
+                        (("import",), lambda: Part.read("face.brep")),
+                        (("script",), unified),
                         # The cut returns a shell, which FreeCAD repairs.
                         (("boolean", "repair"), lambda: face.cut(face.translated(V(1, 0, 0))))):
         before = log.read_text(errors="replace").count(" reply received")
@@ -2256,10 +2274,23 @@ def exercise(case):
         check_faults(Path.cwd().parent)
         print("WORKER_TEST_OK", case)
         return
+    if case == "callerfaults":
+        callers.check_faults(Path.cwd().parent, globals())
+        print("WORKER_TEST_OK", case)
+        return
+    if case == "cancel":
+        files = {p.suffix[1:]: str(p) for p in (Path.cwd().parent / "files").iterdir()}
+        cancel = load_module("OcctWorkerCancel", os.environ["FCOW_CANCEL"])
+        check_route_cancellation(cancel)
+        callers.check_cancellation(cancel, files, globals())
+        print("WORKER_TEST_OK", case)
+        return
     if case in SINGLE_MODES:
         check_policy(case)
         # A step that the policy excludes must run in FreeCAD, not nowhere.
         check_routes(case, Path.cwd().parent)
+        if case in callers.MODES:
+            callers.check(case, Path.cwd().parent, globals())
         print("WORKER_TEST_OK", case)
         return
 
@@ -2290,6 +2321,7 @@ def exercise(case):
         check_area_crash()
         check_drawing_crash()
         check_views(case, None)
+        callers.check(case, Path.cwd().parent, globals())
         print("WORKER_TEST_OK", case)
         return
 
@@ -2356,6 +2388,7 @@ def exercise(case):
         check_route_missing(Path.cwd().parent)
         check_solids(case, Path.cwd().parent)
         check_views(case, Path.cwd().parent)
+        callers.check(case, Path.cwd().parent, globals())
     else:
         check_part(case, Path.cwd().parent)
         if case == "off":
@@ -2365,21 +2398,17 @@ def exercise(case):
         check_views(case, Path.cwd().parent)
         check_fillet(case, Path.cwd().parent)
         check_chamfer_links(case, Path.cwd().parent)
+        callers.check(case, Path.cwd().parent, globals())
     if case == "off":
         save_fault_baseline(Path.cwd().parent)
     if case in ("off", "all"):
         check_part_errors(case)
     if case == "all":
-        import importlib.util
-
-        spec = importlib.util.spec_from_file_location("OcctWorkerCancel", os.environ["FCOW_CANCEL"])
-        cancel = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(cancel)
+        cancel = load_module("OcctWorkerCancel", os.environ["FCOW_CANCEL"])
         for kind in ("Fillet", "Chamfer"):
             check_rejected_result(kind)
             check_cancellation(kind, cancel)
             check_part_cancellation(kind, cancel)
-        check_route_cancellation(cancel)
         check_recovery_suite()
     print("WORKER_TEST_OK", case)
 
@@ -2393,6 +2422,8 @@ def run_case(case, root, command, fixture, cancel):
         for item in (root / "off").iterdir():
             if item.is_file():
                 os.link(item, folder / item.name)
+            elif item.name == "files":
+                (folder / item.name).symlink_to(item, target_is_directory=True)
     # Keep the installed binary and helper intact. Only the copied
     # executable's home lacks bin/FreeCADOcctWorker.
     isolated = folder / "bin" / command.name
@@ -2409,7 +2440,7 @@ def run_case(case, root, command, fixture, cancel):
                FCOW_TEST_CASE=case, FCOW_CANCEL=str(cancel),
                FCOW_REAL_HELPER=str(command.with_name("FreeCADOcctWorker")),
                FCOW_FAULT_FIXTURE=str(fixture))
-    exe = isolated if case in ("off", "default", "missing", "crash", "faults") else command
+    exe = isolated if case in ("off", "default", "missing", "crash", "faults", "callerfaults") else command
     if case == "faults":
         env["FREECAD_OCCT_WORKER_PERSISTENT"] = "0"
     if case == "default":
@@ -2430,30 +2461,36 @@ def run_case(case, root, command, fixture, cancel):
     text = log.read_text(errors="replace")
     if case == "off":
         assert not launches.exists()
-    if case == "faults":
+    if case in ("faults", "callerfaults"):
         return
     if case in SINGLE_MODES:
         assert "OCCT worker:" in text, case
+        if case in callers.MODES:
+            found = set(re.findall(r"OCCT worker: (.+) completed", text))
+            assert found == set(callers.MODES[case]), (case, found)
         return
     if case == "crash":
         if "OCCT worker exited abnormally" not in text:
             raise RuntimeError("Missing worker crash diagnostic")
         return
-    if case == "all":
-        for op in ("fillet", "chamfer", "Part fillet", "Part chamfer",
-                   *{route for *_, route in PART_ROUTES.values()}):
+    if case in ("all", "cancel"):
+        for op in (("fillet", "chamfer", "Part fillet", "Part chamfer") if case == "all"
+                   else {route for *_, route in PART_ROUTES.values()}):
             if op == "joined refine":
                 continue  # It has no reply of its own.
             replies = text.count(f"OCCT worker: {op} reply received")
             published = text.count(f"OCCT worker: {op} completed")
             if replies <= published:
                 raise RuntimeError(f"Rejected {op} replies counted as successful")
+        if "OCCT computation cancelled" in text:
+            raise RuntimeError("Cancellation reported as a modelling error")
+    if case == "cancel":
+        return
+    if case == "all":
         wires = text.split("Many wires begin")[1].split("Many wires end")[0]
         if wires.count(" reply received") != 2:
             raise RuntimeError("A sketch must send one request for its wires and one for its faces")
-        if "OCCT computation cancelled" in text:
-            raise RuntimeError("Cancellation reported as a modelling error")
-    for op in ("fillet", "chamfer", "boolean", "offset", "Part fillet", "Part chamfer",
+    for op in ("fillet", "chamfer", "boolean", "offset", "Part fillet", "Part chamfer", *callers.ROUTES,
                *{route for *_, route in PART_ROUTES.values()}):
         if ("OCCT worker: " + op + " completed" in text) != (case in ("all", "default")):
             raise RuntimeError(f"Unexpected routing for {case} {op}")
@@ -2461,7 +2498,9 @@ def run_case(case, root, command, fixture, cancel):
 
 def run(command, fixture, cancel):
     with tempfile.TemporaryDirectory() as tmp:
-        cases = ["all", "missing", "crash", "faults", *SINGLE_MODES]
+        cases = ["all", "missing", "crash", "cancel", "faults", *SINGLE_MODES]
+        if os.environ.get("FREECAD_OCCT_WORKER_PERSISTENT") != "0":
+            cases.append("callerfaults")  # Hundreds of requests, too slow with one process for each.
         if sys.platform == "darwin":
             cases.insert(0, "default")
 

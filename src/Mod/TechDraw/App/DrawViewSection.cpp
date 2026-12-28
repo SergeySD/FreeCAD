@@ -82,6 +82,7 @@
 #include <Base/Parameter.h>
 #include <Base/Tools.h>
 
+#include <Mod/Part/App/OcctCalls.h>
 #include <Mod/Part/App/PartFeature.h>
 
 #include "BackgroundTask.h"
@@ -519,10 +520,6 @@ void DrawViewSection::makeSectionCut(const TopoDS_Shape& baseShape)
         BRepTools::Write(myShape, "DVSCopy.brep");// debug
     }
 
-    if (debugSection()) {
-        BRepTools::Write(m_cuttingTool, "DVSTool.brep");// debug
-    }
-
     // perform the cut. We cut each solid in myShape individually to avoid issues
     // where a compound BaseShape does not cut correctly.
     BRep_Builder builder;
@@ -532,6 +529,16 @@ void DrawViewSection::makeSectionCut(const TopoDS_Shape& baseShape)
     TopoDS_Compound empty;
     builder.MakeCompound(empty);
     m_cutPieces = empty;
+
+    if (!m_cuttingTool.IsNull() && m_cuttingTool.ShapeType() == TopAbs_FACE) {
+        // The section plane can have changed since then, so the face gives the direction.
+        const gp_Dir normal = BRepAdaptor_Surface(TopoDS::Face(m_cuttingTool)).Plane().Axis().Direction();
+        m_cuttingTool = Part::extrudeTool(m_cuttingTool, m_shapeSize * gp_Vec(normal));
+    }
+    if (debugSection()) {
+        BRepTools::Write(m_cuttingTool, "DVSTool.brep");// debug
+    }
+
     TopExp_Explorer expl(myShape, TopAbs_SOLID);
     for (; expl.More(); expl.Next()) {
         const TopoDS_Solid& s = TopoDS::Solid(expl.Current());
@@ -632,8 +639,8 @@ TopoDS_Shape DrawViewSection::makeCuttingTool(double shapeSize)
     if (debugSection()) {
         BRepTools::Write(mkFace.Face(), "DVSSectionFace.brep");// debug
     }
-    gp_Vec extrudeDir = shapeSize * gp_Vec(gpNormal);
-    return BRepPrimAPI_MakePrism(mkFace.Face(), extrudeDir, false, true).Shape();
+    // makeSectionCut() extrudes the face, so that a worker failure ends in the background task.
+    return mkFace.Face();
 }
 
 void DrawViewSection::onSectionCutFinished()
@@ -850,56 +857,19 @@ TopoDS_Compound DrawViewSection::mapToPage(const TopoDS_Shape& shapeToAlign)
     TopoDS_Compound result;
     builder.MakeCompound(result);
 
+    std::vector<TopoDS_Shape> faces;
     TopExp_Explorer expFace(shapeToAlign, TopAbs_FACE);
-    for (int iFace = 1; expFace.More(); expFace.Next(), iFace++) {
-        const TopoDS_Face& face = TopoDS::Face(expFace.Current());
+    for (; expFace.More(); expFace.Next()) {
+        faces.push_back(expFace.Current());
+    }
+
+    const auto projected
+        = Part::projectFaces(faces, HLRAlgo_Projector(getProjectionCS()), 2 * EWTOLERANCE);
+    for (std::size_t i = 0; i < faces.size(); ++i) {
         if (debugSection()) {
-            std::stringstream ss;
-            ss << "DVSFace" << iFace << ".brep";
-            BRepTools::Write(face, ss.str().c_str());// debug
+            BRepTools::Write(faces[i], ("DVSFace" + std::to_string(i + 1) + ".brep").c_str());// debug
         }
-
-
-        std::vector<TopoDS_Wire> faceWires;
-        TopExp_Explorer expWires(face, TopAbs_WIRE);
-        for (; expWires.More(); expWires.Next()) {
-            const TopoDS_Wire& wire = TopoDS::Wire(expWires.Current());
-            TopoDS_Shape projectedShape = GeometryObject::projectSimpleShape(wire, getProjectionCS());
-            if (debugSection()) {
-                std::stringstream ss;
-                ss << "DVSProjectedWire" << iFace << ".brep";
-                BRepTools::Write(projectedShape, ss.str().c_str());// debug
-            }
-            std::vector<TopoDS_Edge> wireEdges;
-            // projectedShape is just a bunch of edges. we have to rebuild the wire.
-            TopExp_Explorer expEdges(projectedShape, TopAbs_EDGE);
-            for (; expEdges.More(); expEdges.Next()) {
-                const TopoDS_Edge& edge = TopoDS::Edge(expEdges.Current());
-                wireEdges.push_back(edge);
-            }
-
-            TopoDS_Wire cleanWire = EdgeWalker::makeCleanWire(wireEdges, 2 * EWTOLERANCE);
-            faceWires.push_back(cleanWire);
-        }
-
-        // validate section face wires
-        std::vector<TopoDS_Wire> goodWires;
-        constexpr double minWireArea = 0.000001;// arbitrary very small face size
-        for (auto& wire : faceWires) {
-            if (wire.IsNull()) {
-                continue;
-            }
-            if (!BRep_Tool::IsClosed(wire)) {
-                continue;// can not make a face from open wire
-            }
-            double area = ShapeAnalysis::ContourArea(wire);
-            if (area <= minWireArea) {
-                continue;// can not make a face from wire with no area
-            }
-            goodWires.push_back(wire);
-        }
-
-        if (goodWires.empty()) {
+        if (projected[i].IsNull()) {
             // this may or may not be significant.  In the offset or noparallel
             // strategies, a profile segment that is parallel to the SectionNormal
             // will not generate a face.
@@ -907,66 +877,19 @@ TopoDS_Compound DrawViewSection::mapToPage(const TopoDS_Shape& shapeToAlign)
                                 getNameInDocument());
             continue;
         }
-
-        TopoDS_Shape holeyShape = makeFaceFromWires(goodWires);
-        if (holeyShape.IsNull()) {
+        if (!TopExp_Explorer(projected[i], TopAbs_FACE).More()) {
+            Base::Console().warning("DVS::mapToPage - {} - failed to make section face.\n",
+                                    getNameInDocument());
             continue;
         }
 
-        builder.Add(result, TopoDS::Face(holeyShape));
+        builder.Add(result, TopoDS::Face(projected[i]));
         if (debugSection()) {
-            std::stringstream ss;
-            ss << "DVSFaceFromWires" << iFace << ".brep";
-            BRepTools::Write(holeyShape, ss.str().c_str());// debug
+            BRepTools::Write(projected[i], ("DVSFaceFromWires" + std::to_string(i + 1) + ".brep").c_str());// debug
         }
     }
 
     return result;
-}
-
-// makes a [perforated] face from an outer wire and wires describing the holes.
-// Open wires and wires with zero area are assumed to already have been removed.
-TopoDS_Shape DrawViewSection::makeFaceFromWires(std::vector<TopoDS_Wire>& inWires)
-{
-    // make sure the largest wire is the first
-    EdgeWalker eWalker;
-    std::vector<TopoDS_Wire> goodWires = eWalker.sortWiresBySize(inWires);
-
-    // make a face from the good wires
-    // first good wire should be the outer boundary of the face
-    TopoDS_Face faceToFix;
-    TopoDS_Shape orientedShape = goodWires.at(0).Oriented(TopAbs_FORWARD);
-    TopoDS_Wire orientedWire = TopoDS::Wire(orientedShape);
-    orientedWire.Orientation(TopAbs_FORWARD);
-    TopoDS_Face blankFace = BRepBuilderAPI_MakeFace(orientedWire);
-    size_t wireCount = goodWires.size();
-    if (wireCount < 2) {
-        faceToFix = blankFace;
-    }
-    else {
-        // add the holes
-        BRepBuilderAPI_MakeFace mkFace(blankFace);
-        for (size_t iWire = 1; iWire < wireCount; iWire++) {
-            // make holes in the face with the rest of the wires
-            orientedShape = goodWires.at(iWire).Oriented(TopAbs_REVERSED);
-            orientedWire = TopoDS::Wire(orientedShape);
-            mkFace.Add(orientedWire);
-        }
-
-        if (!mkFace.IsDone()) {
-            Base::Console().warning("DVS::makeFaceFromWires - {} - failed to make section face.\n",
-                                    getNameInDocument());
-            return {};
-        }
-        faceToFix = mkFace.Face();
-    }
-
-    // setting the wire orientation above should generate a valid face, but
-    // sometimes does not, so we fix the shape to resolve any issues
-    Handle(ShapeFix_Shape) sfs = new ShapeFix_Shape;
-    sfs->Init(faceToFix);
-    sfs->Perform();
-    return sfs->Shape();
 }
 
 // turn OCC section faces into TD geometry

@@ -76,6 +76,54 @@ class WorkerGuiRecovery(unittest.TestCase):
         self.assertTrue(section.isValid())
 
 
+    def test_hatch_failure(self):
+        """A failed hatch face must not stop the paint code of the view."""
+        import FreeCAD as App
+        import FreeCADGui as Gui
+        import TechDraw  # noqa: F401
+
+        log = Path(os.environ["FCOW_TEST_LOG"])
+
+        def wait_for(text, count=1):
+            deadline = time.monotonic() + 15
+            while log.read_text(errors="replace").count(text) < count:
+                self.assertLess(time.monotonic(), deadline, "Timed out waiting for " + text)
+                Gui.updateGui()
+                time.sleep(0.02)
+
+        helper = Path(os.environ["FCOW_TEST_BIN"], "FreeCADOcctWorker")
+        helper.symlink_to(os.environ["FCOW_REAL_HELPER"])
+        self.addCleanup(helper.unlink, missing_ok=True)
+        doc = App.newDocument("Hatch")
+        self.addCleanup(App.closeDocument, doc.Name)
+        page = doc.addObject("TechDraw::DrawPage", "Page")
+        page.Template = doc.addObject("TechDraw::DrawSVGTemplate", "Template")
+        box = doc.addObject("Part::Box", "Box")
+        view = doc.addObject("TechDraw::DrawViewPart", "Top")
+        page.addView(view)
+        view.Source = [box]
+        view.Direction = (0, 0, 1)
+        doc.recompute()
+        page.ViewObject.show()
+        page.ViewObject.doubleClicked()
+        hatch = doc.addObject("TechDraw::DrawGeomHatch", "Hatch")
+        hatch.Source = (view, ["Face0"])
+        doc.recompute()
+        completed = "OCCT worker: planarFace completed"
+        wait_for(completed)
+        helper.unlink()
+        hatch.ScalePattern = 2
+        doc.recompute()
+        wait_for("DGH::extractFace - Cannot start OCCT worker")
+        self.assertEqual(len(view.getVisibleEdges()), 4)
+        helper.symlink_to(os.environ["FCOW_REAL_HELPER"])
+        count = log.read_text(errors="replace").count(completed)
+        hatch.ScalePattern = 3
+        doc.recompute()
+        wait_for(completed, count + 1)
+        self.assertTrue(hatch.isValid() and view.isValid())
+
+
 def run(exe):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -96,7 +144,7 @@ def run(exe):
         proc = subprocess.run([binary, "-P", module.parent, "--log-file", log, "-t", module.stem],
                               cwd=tmp, env=env, text=True, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, timeout=100)
-        if proc.returncode or "OK" not in proc.stdout.splitlines() or "Ran 2 tests" not in proc.stdout:
+        if proc.returncode or "OK" not in proc.stdout.splitlines() or "Ran 3 tests" not in proc.stdout:
             raise RuntimeError(proc.stdout[-3000:] + log.read_text(errors="replace")[-1800:])
 
 

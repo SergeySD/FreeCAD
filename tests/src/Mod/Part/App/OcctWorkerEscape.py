@@ -72,14 +72,11 @@ class TestWorkerEscape(unittest.TestCase):
             body.Visibility = False
             yield feature
 
-    def exercise(self, kind, confirm):
-        import FreeCAD as App
+    def press_escape(self, confirm, call):
+        """Send Escape from the first progress update in the call and answer the question."""
         import FreeCADGui as Gui
         from PySide import QtCore, QtGui
 
-        doc = App.newDocument("WorkerEscape")
-        self.addCleanup(App.closeDocument, doc.Name)
-        features = list(self.make_batch(doc, kind))
         app = QtGui.QApplication.instance()
         prompts = []
         unexpected = []
@@ -110,6 +107,30 @@ class TestWorkerEscape(unittest.TestCase):
                 else:
                     dialog.reject()
 
+        # Dispatch the key from the first progress update that pumps Qt events.
+        key = QtCore.QTimer()
+        key.setSingleShot(True)
+        key.timeout.connect(escape)
+        responder = QtCore.QTimer()
+        responder.timeout.connect(answer)
+        responder.start(20)
+        key.start(0)
+        try:
+            call()
+        finally:
+            key.stop()
+            responder.stop()
+
+        self.assertFalse(unexpected, unexpected)
+        self.assertEqual(len(prompts), 1, prompts)
+
+    def exercise(self, kind, confirm):
+        import FreeCAD as App
+
+        doc = App.newDocument("WorkerEscape")
+        self.addCleanup(App.closeDocument, doc.Name)
+        features = list(self.make_batch(doc, kind))
+
         # Warm workers can finish a whole batch before the first 100 ms
         # progress update. Make one feature span that interval in this test.
         class SlowFirstFeature:
@@ -123,23 +144,7 @@ class TestWorkerEscape(unittest.TestCase):
         observer = SlowFirstFeature()
         App.addDocumentObserver(observer)
         self.addCleanup(App.removeDocumentObserver, observer)
-
-        # Dispatch the key from the first progress update that pumps Qt events.
-        key = QtCore.QTimer()
-        key.setSingleShot(True)
-        key.timeout.connect(escape)
-        responder = QtCore.QTimer()
-        responder.timeout.connect(answer)
-        responder.start(20)
-        key.start(0)
-        try:
-            doc.recompute()
-        finally:
-            key.stop()
-            responder.stop()
-
-        self.assertFalse(unexpected, unexpected)
-        self.assertEqual(len(prompts), 1, prompts)
+        self.press_escape(confirm, doc.recompute)
         for obj in features:
             self.assertTrue(obj.isValid(), obj.getStatusString())
         completed = [obj for obj in features if not obj.Shape.isNull()]
@@ -155,6 +160,35 @@ class TestWorkerEscape(unittest.TestCase):
             self.assertNotIn("Touched", obj.State)
             self.assertFalse(obj.Shape.isNull())
             self.assertTrue(obj.Shape.isValid())
+
+    def exercise_script(self, confirm):
+        """One call of a Python algorithm class that takes some seconds."""
+        import FreeCAD as App
+        import Part
+
+        ring = Part.makeTorus(5, 2)  # One request, because the copies only move it.
+        rings = [ring.translated(App.Vector(7 * i, 7 * j, i + j)) for i in range(24) for j in range(24)]
+        algo = Part.HLRBRep.Algo()
+        algo.add(Part.Compound(rings))
+        algo.setProjector(App.Vector(0, 0, 0), App.Vector(1, 2, 3))
+        algo.update()
+        algo.hide()
+        lines = Part.HLRBRep.HLRToShape(algo)
+
+        def compute():
+            if confirm:
+                with self.assertRaises(App.Base.FreeCADAbort):
+                    lines.outLineVCompound()
+            else:
+                self.assertTrue(lines.outLineVCompound().Edges)
+
+        self.press_escape(confirm, compute)
+
+    def test_confirm_script(self):
+        self.exercise_script(True)
+
+    def test_decline_script(self):
+        self.exercise_script(False)
 
     def test_confirm_offset(self):
         self.exercise("Offset", True)
@@ -209,7 +243,7 @@ def run(exe):
         proc = subprocess.run([exe, "-P", module.parent, "--log-file", log, "-t", module.stem],
                               cwd=tmp, env=env, text=True, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, timeout=75)
-        if proc.returncode or "OK" not in proc.stdout.splitlines() or "Ran 14 tests" not in proc.stdout:
+        if proc.returncode or "OK" not in proc.stdout.splitlines() or "Ran 16 tests" not in proc.stdout:
             raise RuntimeError(proc.stdout[-3500:])
         text = log.read_text(errors="replace")
         # No work lost or duplicated across the interrupted and resumed passes.

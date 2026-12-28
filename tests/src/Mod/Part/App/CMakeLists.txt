@@ -22,6 +22,7 @@ add_executable(Part_tests_run
         Geometry.cpp
         LinkArrayPolar.cpp
         ModelRefine.cpp
+        OcctCalls.cpp
         OcctFaultHandler.cpp
         OcctSolids.cpp
         PartFeature.cpp
@@ -88,6 +89,9 @@ if(TARGET FreeCADOcctWorker)
     target_include_directories(OcctWorkerRuleFixture SYSTEM PRIVATE ${Boost_INCLUDE_DIRS})
     target_compile_definitions(OcctWorkerRuleFixture PRIVATE PartExport=)
     target_link_libraries(OcctWorkerRuleFixture PRIVATE OcctWorkerProtocol)
+    add_executable(OcctWorkerCallFixture OcctWorkerCallFixture.cpp)
+    target_include_directories(OcctWorkerCallFixture PRIVATE ${CMAKE_SOURCE_DIR}/src/Mod/Part/Worker)
+    target_link_libraries(OcctWorkerCallFixture PRIVATE OcctWorkerProtocol)
     add_executable(OcctWorkerWatchdogFixture OcctWorkerWatchdogFixture.cpp
         ${CMAKE_SOURCE_DIR}/src/Mod/Part/Worker/Main.cpp)
     target_include_directories(OcctWorkerWatchdogFixture PRIVATE ${CMAKE_SOURCE_DIR}/src/Mod/Part/Worker)
@@ -100,7 +104,7 @@ if(TARGET FreeCADOcctWorker)
         FIXTURE_PATH="$<TARGET_FILE:OcctWorkerFaultFixture>"
         BREP_PATH="${CMAKE_BINARY_DIR}/tests/brepfiles/oversized-fillet-25134.brep")
     add_dependencies(OcctWorker_tests_run FreeCADOcctWorker OcctWorkerFaultFixture OcctWorkerRuleFixture
-        OcctWorkerWatchdogFixture)
+        OcctWorkerCallFixture OcctWorkerWatchdogFixture)
     add_test(NAME OcctWorker COMMAND OcctWorker_tests_run)
     add_executable(OcctWorkerShutdown OcctWorkerShutdown.cpp)
     target_include_directories(OcctWorkerShutdown PRIVATE ${CMAKE_SOURCE_DIR}/src/Mod/Part/Worker)

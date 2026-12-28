@@ -157,6 +157,7 @@
 #include "FaceMakerBullseye.h"
 #include "Interface.h"
 #include "CurveAlgo.h"
+#include "OcctCalls.h"
 #include "WireJoiner.h"
 #include "modelRefine.h"
 #include "OcctSolids.h"
@@ -734,21 +735,11 @@ for (ex.Init(this->_Shape, TopAbs_FACE); ex.More(); ex.Next())
 void TopoShape::importIges(const char* FileName)
 {
     try {
-        // read iges file
-        IGESControl_Controller::Init();
-        IGESControl_Reader aReader;
-        // Ignore construction elements
-        // http://www.opencascade.org/org/forum/thread_20603/?forum=3
-        aReader.SetReadVisible(Standard_True);
-        if (aReader.ReadFile(encodeFilename(FileName).c_str()) != IFSelect_RetDone) {
+        const auto shapes = readFile(encodeFilename(FileName), FileKind::Iges, /*oneShape=*/true);
+        if (!shapes) {
             throw Base::FileReadException(FileName);
         }
-
-        // make brep
-        aReader.ClearShapes();
-        aReader.TransferRoots();
-        // one shape that contains all subshapes
-        this->_Shape = aReader.OneShape();
+        this->_Shape = shapes->front();
     }
     catch (Standard_Failure& e) {
         throw Base::CADKernelError(e.GetMessageString());
@@ -758,15 +749,11 @@ void TopoShape::importIges(const char* FileName)
 void TopoShape::importStep(const char* FileName)
 {
     try {
-        STEPControl_Reader aReader;
-        if (aReader.ReadFile(encodeFilename(FileName).c_str()) != IFSelect_RetDone) {
+        const auto shapes = readFile(encodeFilename(FileName), FileKind::Step, /*oneShape=*/true);
+        if (!shapes) {
             throw Base::FileReadException(FileName);
         }
-
-        // Root transfers
-        aReader.TransferRoots();
-        // one shape that contains all subshapes
-        this->_Shape = aReader.OneShape();
+        this->_Shape = shapes->front();
     }
     catch (Standard_Failure& e) {
         throw Base::CADKernelError(e.GetMessageString());
@@ -776,11 +763,11 @@ void TopoShape::importStep(const char* FileName)
 void TopoShape::importBrep(const char* FileName)
 {
     try {
-        // read brep-file
-        BRep_Builder aBuilder;
-        TopoDS_Shape aShape;
-        BRepTools::Read(aShape, static_cast<Standard_CString>(FileName), aBuilder);
-        this->_Shape = aShape;
+        const auto shapes = readFile(encodeFilename(FileName), FileKind::Brep, /*oneShape=*/true);
+        if (!shapes) {
+            throw Base::FileReadException(FileName);
+        }
+        this->_Shape = shapes->front();
     }
     catch (Standard_Failure& e) {
         throw Base::CADKernelError(e.GetMessageString());

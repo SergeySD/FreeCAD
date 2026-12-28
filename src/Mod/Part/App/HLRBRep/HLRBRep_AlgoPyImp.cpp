@@ -24,11 +24,13 @@
 
 #include <Mod/Part/PartGlobal.h>
 
+#include <algorithm>
 #include <limits>
 
 #include <gp_Ax2.hxx>
 #include <gp_Pnt.hxx>
 #include <HLRAlgo_Projector.hxx>
+#include <Standard_OutOfRange.hxx>
 
 #include <boost/math/special_functions/fpclassify.hpp>
 
@@ -44,6 +46,34 @@
 
 using namespace Part;
 
+namespace
+{
+// The computation starts with the first output. False means that the caller must also compute here.
+// OCCT checks the indices of the shapes only between an update and the next change of the shapes.
+bool record(OcctRecorder& recorder, const char* name, std::vector<Occt::Arg> args, int shapes = -1)
+{
+    const auto last = std::find_if(recorder.calls.rbegin(), recorder.calls.rend(), [](const auto& call) {
+        return call.name == "update" || call.name == "add" || call.name == "remove";
+    });
+    if (shapes >= 0 && last != recorder.calls.rend() && last->name == "update") {
+        const std::string text = name;
+        const bool zeroIsAll = text != "selectEdge" && text != "selectFace";
+        for (const auto& arg : args) {
+            const int index = std::get<int>(arg);
+            if (index < 1 && zeroIsAll) {
+                break;
+            }
+            if (index < 1 || index > shapes) {
+                throw Standard_OutOfRange((text + ": unknown shape").c_str());
+            }
+        }
+    }
+    recorder.add(name, std::move(args));
+    recorder.result.reset();
+    return recorder.active();
+}
+}  // namespace
+
 PyObject* HLRBRep_AlgoPy::PyMake(struct _typeobject*, PyObject*, PyObject*)
 {
     // create a new instance of HLRBRep_AlgoPy
@@ -57,6 +87,7 @@ int HLRBRep_AlgoPy::PyInit(PyObject* /*args*/, PyObject* /*kwds*/)
     HLRBRep_Algo* algo = new HLRBRep_Algo();
     hAlgo = algo;
     setTwinPointer(algo);
+    recorder = std::make_shared<OcctRecorder>("hiddenLines");
     return 0;
 }
 
@@ -76,6 +107,7 @@ PyObject* HLRBRep_AlgoPy::add(PyObject* args)
 
     TopoDS_Shape input = static_cast<TopoShapePy*>(shape)->getTopoShapePtr()->getShape();
     getHLRBRep_AlgoPtr()->Add(input, nbIso);
+    record(*recorder, "add", {input, nbIso});
     Py_Return;
 }
 
@@ -87,6 +119,7 @@ PyObject* HLRBRep_AlgoPy::remove(PyObject* args)
     }
 
     getHLRBRep_AlgoPtr()->Remove(index);
+    record(*recorder, "remove", {index});
     Py_Return;
 }
 
@@ -106,6 +139,9 @@ PyObject* HLRBRep_AlgoPy::outLinedShapeNullify(PyObject* args)
 {
     if (!PyArg_ParseTuple(args, "")) {
         return nullptr;
+    }
+    if (record(*recorder, "nullify", {})) {
+        Py_Return;
     }
 
     getHLRBRep_AlgoPtr()->OutLinedShapeNullify();
@@ -133,27 +169,25 @@ PyObject* HLRBRep_AlgoPy::setProjector(PyObject* args, PyObject* kwds)
             &xd,
             &focus
         )) {
-        gp_Ax2 ax2;
-        if (ps && zd && xd) {
-            Base::Vector3d p = Py::Vector(ps, false).toVector();
-            Base::Vector3d z = Py::Vector(zd, false).toVector();
-            Base::Vector3d x = Py::Vector(xd, false).toVector();
-            ax2.SetLocation(Base::convertTo<gp_Pnt>(p));
-            ax2.SetDirection(Base::convertTo<gp_Dir>(z));
-            ax2.SetXDirection(Base::convertTo<gp_Dir>(x));
+        std::vector<Occt::Arg> vectors;
+        if (ps && zd) {
+            for (PyObject* object : {ps, zd, xd}) {
+                if (object) {
+                    const auto v = Py::Vector(object, false).toVector();
+                    vectors.emplace_back(Occt::Triple {v.x, v.y, v.z});
+                }
+            }
         }
-        else if (ps && zd) {
-            Base::Vector3d p = Py::Vector(ps, false).toVector();
-            Base::Vector3d z = Py::Vector(zd, false).toVector();
-            ax2.SetLocation(Base::convertTo<gp_Pnt>(p));
-            ax2.SetDirection(Base::convertTo<gp_Dir>(z));
-        }
+        const gp_Ax2 ax2 = Occt::projectorAxes(vectors);
 
         if (boost::math::isnan(focus)) {
             getHLRBRep_AlgoPtr()->Projector(HLRAlgo_Projector(ax2));
+            record(*recorder, "projector", vectors);
         }
         else {
             getHLRBRep_AlgoPtr()->Projector(HLRAlgo_Projector(ax2, focus));
+            vectors.insert(vectors.begin(), focus);
+            record(*recorder, "perspective", vectors);
         }
         Py_Return;
     }
@@ -177,6 +211,9 @@ PyObject* HLRBRep_AlgoPy::showAll(PyObject* args)
     if (!PyArg_ParseTuple(args, "|i", &i)) {
         return nullptr;
     }
+    if (record(*recorder, "showAll", {i}, getHLRBRep_AlgoPtr()->NbShapes())) {
+        Py_Return;
+    }
 
     if (i < 1) {
         getHLRBRep_AlgoPtr()->ShowAll();
@@ -192,6 +229,9 @@ PyObject* HLRBRep_AlgoPy::hide(PyObject* args)
     int i = -1, j = -1;
     if (!PyArg_ParseTuple(args, "|ii", &i, &j)) {
         return nullptr;
+    }
+    if (record(*recorder, "hide", {i, j}, getHLRBRep_AlgoPtr()->NbShapes())) {
+        Py_Return;
     }
 
     if (i < 1) {
@@ -212,6 +252,9 @@ PyObject* HLRBRep_AlgoPy::hideAll(PyObject* args)
     if (!PyArg_ParseTuple(args, "|i", &i)) {
         return nullptr;
     }
+    if (record(*recorder, "hideAll", {i}, getHLRBRep_AlgoPtr()->NbShapes())) {
+        Py_Return;
+    }
 
     if (i < 1) {
         getHLRBRep_AlgoPtr()->HideAll();
@@ -227,6 +270,9 @@ PyObject* HLRBRep_AlgoPy::partialHide(PyObject* args)
     if (!PyArg_ParseTuple(args, "")) {
         return nullptr;
     }
+    if (record(*recorder, "partialHide", {})) {
+        Py_Return;
+    }
 
     getHLRBRep_AlgoPtr()->PartialHide();
     Py_Return;
@@ -237,6 +283,9 @@ PyObject* HLRBRep_AlgoPy::select(PyObject* args)
     int i = -1;
     if (!PyArg_ParseTuple(args, "|i", &i)) {
         return nullptr;
+    }
+    if (record(*recorder, "select", {i}, getHLRBRep_AlgoPtr()->NbShapes())) {
+        Py_Return;
     }
 
     if (i < 1) {
@@ -254,6 +303,9 @@ PyObject* HLRBRep_AlgoPy::selectEdge(PyObject* args)
     if (!PyArg_ParseTuple(args, "i", &index)) {
         return nullptr;
     }
+    if (record(*recorder, "selectEdge", {index}, getHLRBRep_AlgoPtr()->NbShapes())) {
+        Py_Return;
+    }
 
     getHLRBRep_AlgoPtr()->SelectEdge(index);
     Py_Return;
@@ -265,6 +317,9 @@ PyObject* HLRBRep_AlgoPy::selectFace(PyObject* args)
     if (!PyArg_ParseTuple(args, "i", &index)) {
         return nullptr;
     }
+    if (record(*recorder, "selectFace", {index}, getHLRBRep_AlgoPtr()->NbShapes())) {
+        Py_Return;
+    }
 
     getHLRBRep_AlgoPtr()->SelectFace(index);
     Py_Return;
@@ -275,6 +330,9 @@ PyObject* HLRBRep_AlgoPy::initEdgeStatus(PyObject* args)
     if (!PyArg_ParseTuple(args, "")) {
         return nullptr;
     }
+    if (record(*recorder, "initEdgeStatus", {})) {
+        Py_Return;
+    }
 
     getHLRBRep_AlgoPtr()->InitEdgeStatus();
     Py_Return;
@@ -284,6 +342,9 @@ PyObject* HLRBRep_AlgoPy::update(PyObject* args)
 {
     if (!PyArg_ParseTuple(args, "")) {
         return nullptr;
+    }
+    if (record(*recorder, "update", {})) {
+        Py_Return;
     }
 
     getHLRBRep_AlgoPtr()->Update();

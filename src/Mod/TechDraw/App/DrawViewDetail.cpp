@@ -24,6 +24,7 @@
 
 
 #include <Mod/Part/App/FCBRepAlgoAPI_Common.h>
+#include <Mod/Part/App/OcctCalls.h>
 #include <BRepBndLib.hxx>
 #include <BRepBuilderAPI_Copy.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
@@ -327,7 +328,7 @@ void DrawViewDetail::makeDetailShape(const TopoDS_Shape& shape3d, DrawViewPart* 
                                     getNameInDocument());
             return;
         }
-        tool = BRepPrimAPI_MakePrism(extrusionFace, extrudeDir, false, true).Shape();
+        tool = Part::extrudeTool(extrusionFace, extrudeDir);
         if (tool.IsNull()) {
             Base::Console().warning("DVD::makeDetailShape - {} - failed to create tool (prism)\n",
                                     getNameInDocument());
@@ -337,8 +338,7 @@ void DrawViewDetail::makeDetailShape(const TopoDS_Shape& shape3d, DrawViewPart* 
     else {
         //circular mat
         gp_Ax2 cs(gpnt, gdir);
-        BRepPrimAPI_MakeCylinder mkTool(cs, radius, extrudeLength);
-        tool = mkTool.Shape();
+        tool = Part::cylinderTool(cs, radius, extrudeLength);
         if (tool.IsNull()) {
             Base::Console().warning("DVD::detailExec - {} - failed to create tool (cylinder)\n",
                                     getNameInDocument());

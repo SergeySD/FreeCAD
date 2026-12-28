@@ -1,0 +1,181 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+#pragma once
+
+#include <array>
+#include <exception>
+#include <memory>
+#include <optional>
+#include <string>
+#include <utility>
+#include <variant>
+#include <vector>
+#include <HLRAlgo_Projector.hxx>
+#include <TopTools_IndexedMapOfShape.hxx>
+#include <TopoDS_Shape.hxx>
+#include <gp_Ax2.hxx>
+#include <gp_Pnt.hxx>
+#include <gp_Vec.hxx>
+#include <Mod/Part/PartGlobal.h>
+
+class BRepFeat_MakePrism;
+class BRepOffsetAPI_MakeFilling;
+class BRepOffsetAPI_MakePipeShell;
+class HLRBRep_Algo;
+
+/// More OCCT algorithms without element names: file readers, TechDraw tools, Python algorithm classes.
+namespace Part
+{
+enum class FileKind { Step, Iges, Brep };
+
+// These run in the OCCT worker if its policy allows it. A failure is a Standard_Failure, and an
+// OcctWorkerFailure if the worker itself failed.
+
+/// Read the shapes of a file, or all of them as one shape. No value means that OCCT cannot read the
+/// file. A worker failure is an OcctWorkerError, a cancelled read an AbortException.
+PartExport std::optional<std::vector<TopoDS_Shape>> readFile(
+    const std::string& path,
+    FileKind kind,
+    bool oneShape
+);
+/// Project the edges of each shape along the normals of a face.
+PartExport std::vector<TopoDS_Shape> normalProjections(
+    const TopoDS_Shape& target,
+    const std::vector<TopoDS_Shape>& shapes
+);
+inline TopoDS_Shape normalProjection(const TopoDS_Shape& target, const TopoDS_Shape& shape)
+{
+    return normalProjections(target, {shape}).front();
+}
+/// Cut the shape by each half space on its own. A half space is the side of a plane with the point.
+/// The result of a failed cut is null.
+PartExport std::vector<TopoDS_Shape> cutByHalfSpaces(
+    const TopoDS_Shape& shape,
+    const std::vector<TopoDS_Shape>& planes,
+    const std::vector<gp_Pnt>& points
+);
+/// Extrude a face or wire. With fill, a closed wire becomes a face first.
+PartExport TopoDS_Shape extrudeTool(const TopoDS_Shape& profile, const gp_Vec& vector, bool fill = false);
+PartExport TopoDS_Shape cylinderTool(const gp_Ax2& axes, double radius, double height);
+/// A face from its outer wire and its holes. The result is null if the wires do not fit.
+PartExport TopoDS_Shape planarFace(const std::vector<TopoDS_Shape>& wires, bool onXY = false);
+/// Project faces and build clean faces from the projected wires. A face without area
+/// gives null, and a face that OCCT cannot build gives an empty compound.
+PartExport std::vector<TopoDS_Shape> projectFaces(
+    const std::vector<TopoDS_Shape>& faces,
+    const HLRAlgo_Projector& projector,
+    double tolerance
+);
+
+/// The algorithms themselves. The worker compiles them too, so that both sides do the same.
+namespace Occt
+{
+using Triple = std::array<double, 3>;
+using Arg = std::variant<bool, int, double, Triple, std::string, TopoDS_Shape>;
+
+struct Call
+{
+    std::string name;
+    std::vector<Arg> args;
+
+    bool operator==(const Call&) const = default;
+};
+using Calls = std::vector<Call>;
+
+struct Reply
+{
+    std::vector<TopoDS_Shape> shapes;
+    std::vector<double> numbers;
+    std::vector<int> counts;
+    /// A Standard_Failure with its own type.
+    std::exception_ptr error = {};
+    /// The gravity and the text of the OCCT messages of a file reader.
+    std::vector<std::pair<int, std::string>> messages = {};
+};
+
+/// Run recorded calls on a new object of the named algorithm.
+Reply replay(const std::string& algorithm, const Calls& calls);
+/// The input shapes of a pipe shell for which its reply has generated shapes.
+TopTools_IndexedMapOfShape pipeSources(const Calls& calls);
+void applyHiddenLines(HLRBRep_Algo& algo, const Calls& calls);
+void applyFeaturePrism(BRepFeat_MakePrism& maker, const Calls& calls);
+/// A local object with all inputs, built after the first ones of them.
+std::unique_ptr<BRepOffsetAPI_MakePipeShell> rebuildPipe(const Calls& calls, std::size_t built);
+std::unique_ptr<BRepOffsetAPI_MakeFilling> rebuildFilling(const Calls& calls, std::size_t built);
+/// The projector axes from an origin, a Z direction and an X direction, or less of them.
+gp_Ax2 projectorAxes(const std::vector<Arg>& vectors);
+
+std::optional<std::vector<TopoDS_Shape>> readFile(const std::string& path, FileKind kind, bool oneShape);
+std::vector<TopoDS_Shape> normalProjections(
+    const TopoDS_Shape& target,
+    const std::vector<TopoDS_Shape>& shapes
+);
+std::vector<TopoDS_Shape> cutByHalfSpaces(
+    const TopoDS_Shape& shape,
+    const std::vector<TopoDS_Shape>& planes,
+    const std::vector<gp_Pnt>& points
+);
+TopoDS_Shape extrudeTool(const TopoDS_Shape& profile, const gp_Vec& vector, bool fill);
+TopoDS_Shape cylinderTool(const gp_Ax2& axes, double radius, double height);
+TopoDS_Shape planarFace(const std::vector<TopoDS_Shape>& wires, bool onXY);
+std::vector<TopoDS_Shape> projectFaces(
+    const std::vector<TopoDS_Shape>& faces,
+    const HLRAlgo_Projector& projector,
+    double tolerance
+);
+}  // namespace Occt
+
+/// Collects the inputs of a Python algorithm class. The Python object keeps its own OCCT object,
+/// which checks each input but does not compute while the recorder is active.
+class PartExport OcctRecorder
+{
+public:
+    /// The policy decides once per object if it uses the worker.
+    explicit OcctRecorder(const char* algorithm);
+
+    bool active() const
+    {
+        return enabled;
+    }
+    void add(const char* name, std::vector<Occt::Arg> args = {});
+    /// Replay the inputs in the worker, followed by this call. A model error is a Standard_Failure.
+    /// No value means that the caller must compute here. With inputs, only that many calls count.
+    std::optional<Occt::Reply> ask(
+        const char* name,
+        std::vector<Occt::Arg> args = {},
+        std::optional<std::size_t> inputs = {}
+    );
+
+    /// Ask and keep the reply as the result. False means that the caller must compute here.
+    /// An error keeps the last result.
+    bool compute(const char* name, std::vector<Occt::Arg> args = {}, std::optional<std::size_t> inputs = {})
+    {
+        result = ask(name, std::move(args), inputs);
+        built = inputs.value_or(calls.size());
+        return result.has_value();
+    }
+    /// Forget all inputs and the result, for a new model in the same object.
+    void clear()
+    {
+        calls.clear();
+        replies.clear();
+        result.reset();
+    }
+
+    std::optional<Occt::Reply> result;
+    /// The number of inputs in the result. Later ones wait for the next computation.
+    std::size_t built = 0;
+    Occt::Calls calls;
+
+private:
+    /// Each query computes the whole model, so keep the replies until an input changes.
+    struct Known
+    {
+        std::size_t inputs;
+        Occt::Call call;
+        Occt::Reply reply;
+    };
+    std::vector<Known> replies;
+    std::string algorithm;
+    bool enabled;
+};
+}  // namespace Part

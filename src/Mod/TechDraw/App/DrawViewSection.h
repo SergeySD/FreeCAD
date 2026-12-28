@@ -175,7 +175,6 @@ public:
 
     bool showSectionEdges();
 
-    TopoDS_Shape makeFaceFromWires(std::vector<TopoDS_Wire> &inWires);
 
     Base::Vector3d getCutCentroid() const;
     bool checkSectionCS() const;

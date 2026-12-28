@@ -74,6 +74,7 @@
 #include <Base/Tools.h>
 
 #include <Mod/Part/App/OcctAlgo.h>
+#include <Mod/Part/App/OcctCalls.h>
 
 #include "BackgroundTask.h"
 #include "Cosmetic.h"
@@ -1210,10 +1211,7 @@ BaseGeomPtr DrawViewPart::projectEdge(const TopoDS_Edge& e) const
 
     gp_Pln plane(viewAxis);
     TopoDS_Face paper = BRepBuilderAPI_MakeFace(plane);
-    BRepAlgo_NormalProjection projector(paper);
-    projector.Add(e);
-    projector.Build();
-    TopoDS_Shape s = projector.Projection();
+    TopoDS_Shape s = Part::normalProjection(paper, e);
     return BaseGeom::baseFactory(TopoDS::Edge(s));
 }
 

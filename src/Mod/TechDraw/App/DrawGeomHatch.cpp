@@ -30,6 +30,8 @@
 #include <Bnd_Box.hxx>
 #include <BRep_Builder.hxx>
 #include <Mod/Part/App/FCBRepAlgoAPI_Common.h>
+#include <Mod/Part/App/OcctIsolation.h>
+#include <Mod/Part/App/OcctCalls.h>
 #include <BRepBndLib.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
@@ -290,6 +292,9 @@ std::vector<LineSet> DrawGeomHatch::getTrimmedLines(DrawViewPart* source, std::v
                                                     Base::Vector3d hatchOffset)
 {
     TopoDS_Face face = extractFace(source, iface);
+    if (face.IsNull()) {
+        return {};
+    }
     return getTrimmedLines(
         source,
         lineSets,
@@ -344,12 +349,20 @@ std::vector<LineSet> DrawGeomHatch::getTrimmedLines(DrawViewPart* source,
         grid = mkTransTranslate.Shape();
 
         //Common(Compound, Face)
-        FCBRepAlgoAPI_Common mkCommon(face, grid);
-        if (!mkCommon.IsDone() ||
-            mkCommon.Shape().IsNull()) {
-            return result;
+        TopoDS_Shape common;
+        try {
+            FCBRepAlgoAPI_Common mkCommon(face, grid);
+            if (!mkCommon.IsDone() ||
+                mkCommon.Shape().IsNull()) {
+                return result;
+            }
+            common = mkCommon.Shape();
         }
-        TopoDS_Shape common = mkCommon.Shape();
+        catch (const Part::OcctWorkerFailure& e) {
+            // The caller paints the view, where an exception can end FreeCAD.
+            Base::Console().error("DGH::getTrimmedLines - {}\n", e.what());
+            return {};
+        }
 
         //save the boundingBox of hatch pattern
         Bnd_Box overlayBox;
@@ -506,6 +519,9 @@ std::vector<LineSet> DrawGeomHatch::getFaceOverlay(int iFace)
     }
 
     TopoDS_Face face = extractFace(source, iFace);
+    if (face.IsNull()) {
+        return {};
+    }
 
     Bnd_Box bBox;
     BRepBndLib::AddOptimal(face, bBox);
@@ -541,20 +557,17 @@ TopoDS_Face DrawGeomHatch::extractFace(DrawViewPart* source, int iface )
 {
     std::vector<TopoDS_Wire> faceWires = source->getWireForFace(iface);
 
-    //build face(s) from geometry
-    gp_Pnt gOrg(0.0, 0.0, 0.0);
-    gp_Dir gDir(0.0, 0.0, 1.0);
-    gp_Pln plane(gOrg, gDir);
-
-    BRepBuilderAPI_MakeFace mkFace(plane, faceWires.front(), true);
-    std::vector<TopoDS_Wire>::iterator itWire = ++faceWires.begin();            //starting with second wire
-    for (; itWire != faceWires.end(); itWire++) {
-        mkFace.Add(*itWire);
+    TopoDS_Shape face;
+    try {
+        face = Part::planarFace({faceWires.begin(), faceWires.end()}, /*onXY=*/true);
     }
-    if (!mkFace.IsDone()) {
+    catch (const Standard_Failure& e) {
+        // The caller paints the view, where an exception can end FreeCAD.
+        Base::Console().error("DGH::extractFace - {}\n", e.what());
+    }
+    if (face.IsNull()) {
          return TopoDS_Face();
     }
-    TopoDS_Face face = mkFace.Face();
 
     TopoDS_Shape temp;
     try {
