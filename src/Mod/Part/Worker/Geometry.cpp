@@ -282,7 +282,9 @@ void verifyEntity(const TopoDS_Shape& expected, const TopoDS_Shape& actual)
         require(ca.IsNull() == cb.IsNull());
         if (!ca.IsNull()) {
             require(ca->DynamicType() == cb->DynamicType());
-            require(first == otherFirst && last == otherLast);
+            // OCCT moves a range that is outside of its curve by a rounding error.
+            require(std::abs(first - otherFirst) <= Precision::PConfusion()
+                    && std::abs(last - otherLast) <= Precision::PConfusion());
             for (double t : {0.0, 0.25, 0.5, 0.75, 1.0}) {
                 const auto u = parameter(first, last, t);
                 samePoint(ca->Value(u), cb->Value(u));

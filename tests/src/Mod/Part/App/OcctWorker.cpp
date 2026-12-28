@@ -25,6 +25,10 @@
 #include <HLRAlgo_Projector.hxx>
 #include <TopoDS_Face.hxx>
 #include <gp_Pln.hxx>
+#include <GC_MakeArcOfCircle.hxx>
+#include <GeomConvert.hxx>
+#include <Geom_BSplineCurve.hxx>
+#include <Geom_TrimmedCurve.hxx>
 #include <BRepBuilderAPI_MakePolygon.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
 #include <gp_Circ.hxx>
@@ -634,6 +638,25 @@ TEST_F(Worker, surfaceReportsTypeOfModelFailure)
     auto input = surfaceRequest(37, {Part::SurfaceOp::Sections, {bent}, {}, {}});
     input.metadata["kind"] = int(Part::SurfaceOp::Count);
     EXPECT_EQ(client.exchange(input).metadata.at("status"), "INVALID_REQUEST");
+}
+
+TEST_F(Worker, surfaceAcceptsCorrectedEdgeRange)
+{
+    const Handle(Geom_TrimmedCurve) arc =
+        GC_MakeArcOfCircle(gp_Pnt(5, 0, 0), gp_Pnt(0, 5, 0), gp_Pnt(-5, 0, 0)).Value();
+    const Handle(Geom_BSplineCurve) spline = GeomConvert::CurveToBSplineCurve(arc);
+    const TopoDS_Edge bow = BRepBuilderAPI_MakeEdge(spline).Edge();
+    const double end = spline->LastParameter() + 5e-14;
+    BRep_Builder().Range(bow, spline->FirstParameter(), end);
+    const TopoDS_Edge line = BRepBuilderAPI_MakeEdge(
+        TopExp::LastVertex(bow), TopExp::FirstVertex(bow)).Edge();
+    const TopoDS_Shape wire = BRepBuilderAPI_MakeWire(bow, line).Wire();
+
+    const auto reply = client.surface({Part::SurfaceOp::FaceFromWires, {TopoDS_Shape(), wire}, {0}, {}});
+    double first, last;
+    BRep_Tool::Range(TopoDS::Edge(TopExp_Explorer(reply.shapes.at(1), TopAbs_EDGE).Current()), first, last);
+    EXPECT_NE(last, end);  // Without a correction by OCCT this test checks nothing.
+    EXPECT_NEAR(last, end, 1e-9);
 }
 
 TEST_F(Worker, draftDefeaturingAndPrism)
