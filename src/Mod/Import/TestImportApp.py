@@ -26,6 +26,7 @@ import tempfile
 import unittest
 import FreeCAD as App
 import Import
+import Part
 
 
 class StepExportColorTest(unittest.TestCase):
@@ -53,3 +54,36 @@ class StepExportColorTest(unittest.TestCase):
         for value in values:
             self.assertGreaterEqual(value, 0.0)
             self.assertLessEqual(value, 1.0)
+
+
+class LooseShapeImportTest(unittest.TestCase):
+    def setUp(self):
+        self.doc = App.newDocument()
+
+    def tearDown(self):
+        App.closeDocument(self.doc.Name)
+
+    def load(self, extension, shape, merge):
+        with tempfile.TemporaryDirectory() as folder:
+            name = os.path.join(folder, "Loose." + extension)
+            write = shape.exportIges if extension == "igs" else shape.exportStep
+            write(name)
+            Import.insert(name=name, docName=self.doc.Name, merge=merge, useLinkGroup=False)
+        shapes = [obj.Shape for obj in self.doc.Objects if obj.isDerivedFrom("Part::Feature")]
+        self.doc.clearDocument()
+        return shapes
+
+    def testIgesSolid(self):
+        """IGES gives the faces of a solid without a shell"""
+        place = App.Vector(5, 6, 7)
+        for merge in (False, True):
+            with self.subTest(merge=merge):
+                shapes = self.load("igs", Part.makeBox(1, 2, 3, place), merge)
+                self.assertEqual([len(shape.Faces) for shape in shapes], [6])
+                self.assertAlmostEqual(shapes[0].Area, 22)
+                self.assertLess((shapes[0].BoundBox.Center - App.Vector(5.5, 7, 8.5)).Length, 1e-3)
+
+    def testStepEdges(self):
+        edges = Part.Compound(Part.makeBox(1, 2, 3).Edges[:3])
+        shapes = self.load("step", edges, False)
+        self.assertEqual([len(shape.Edges) for shape in shapes], [3])
