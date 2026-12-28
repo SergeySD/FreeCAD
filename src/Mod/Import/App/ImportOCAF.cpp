@@ -285,7 +285,7 @@ void ImportOCAF::createShape(
 
     if (!aShape.IsNull() && aShape.ShapeType() == TopAbs_COMPOUND) {
         TopExp_Explorer xp;
-        int ctSolids = 0, ctShells = 0, ctVertices = 0, ctEdges = 0;
+        int ctSolids = 0, ctShells = 0, ctFaces = 0, ctVertices = 0, ctEdges = 0;
         std::vector<App::DocumentObject*> localValue;
         App::Part* pcPart = nullptr;
 
@@ -314,6 +314,13 @@ void ImportOCAF::createShape(
                 }
             }
 
+            for (xp.Init(aShape, TopAbs_FACE, TopAbs_SHELL); xp.More(); xp.Next(), ctFaces++) {
+                const TopoDS_Shape& sh = xp.Current();
+                if (!sh.IsNull()) {
+                    builder.Add(comp, sh);
+                }
+            }
+
             for (xp.Init(aShape, TopAbs_EDGE); xp.More(); xp.Next(), ctEdges++) {
                 const TopoDS_Shape& sh = xp.Current();
                 if (!sh.IsNull()) {
@@ -330,7 +337,7 @@ void ImportOCAF::createShape(
 
             // Ok we got a Compound which is computed
             // Just need to add it to a Part::Feature and push it to lValue
-            if (!comp.IsNull() && (ctSolids || ctShells || ctEdges || ctVertices)) {
+            if (!comp.IsNull() && (ctSolids || ctShells || ctFaces || ctEdges || ctVertices)) {
                 Part::Feature* part = doc->addObject<Part::Feature>();
                 // Let's allocate the relative placement of the Compound from the STEP file
                 tryPlacementFromLoc(part, loc);
@@ -353,6 +360,24 @@ void ImportOCAF::createShape(
             }
             for (xp.Init(aShape, TopAbs_SHELL, TopAbs_SOLID); xp.More(); xp.Next(), ctShells++) {
                 createShape(xp.Current(), loc, name, localValue);
+            }
+
+            // IGES files store a solid as faces without a shell. Keep them in one object.
+            if (ctSolids == 0 && ctShells == 0) {
+                if (TopoDS_Iterator(aShape).More()) {
+                    createShape(aShape, loc, name, lValue);
+                }
+                return;
+            }
+
+            BRep_Builder builder;
+            TopoDS_Compound faces;
+            builder.MakeCompound(faces);
+            for (xp.Init(aShape, TopAbs_FACE, TopAbs_SHELL); xp.More(); xp.Next(), ctFaces++) {
+                builder.Add(faces, xp.Current());
+            }
+            if (ctFaces > 0) {
+                createShape(faces, loc, name, localValue);
             }
         }
 
