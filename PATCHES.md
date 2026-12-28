@@ -674,7 +674,7 @@ and 30. The script rebases it onto `my/freecad` after all patches before it. The
 `refs/mine/occt-worker-geometry-base`. In a new clone, set this ref by hand to the parent of
 the first commit (`Part: run refine, sewing and solid construction in the OCCT worker`).
 
-- New policy modes: `import`, `script`, `techdraw`, `export`.
+- New policy modes: `import`, `script`, `techdraw`, `export`, `mesh`.
 - `ModelError` keeps the OCCT type of a model failure, or the nearest base type.
 - `FollowUp` joins refine, orientation and validity checks to the request that builds the shape.
 - `restoreElements` puts the source elements back into a result, so that shared edges stay shared.
@@ -689,7 +689,11 @@ the first commit (`Part: run refine, sewing and solid construction in the OCCT w
   check and the writers for STEP, IGES and STL. Export of a document also covers glTF.
 - `makeElementWires` sends one repair request for all wires, then repairs only the ones that need it.
 
-**Stays in FreeCAD.** Models above the limits, display meshes, BREP files, reads, and the Python
+- `meshShape()` replaces `BRepMesh_IncrementalMesh`. The helper returns only triangles and lines, and
+  `applyMesh()` attaches them to the shape of FreeCAD. A mesh that takes more than 30 s starts again
+  with a deadline of 10 min. Escape does not stop a mesh that takes less.
+
+**Stays in FreeCAD.** Models above the limits, Netgen and SMESH, BREP files, reads, and the Python
 classes of curves and surfaces.
 
 **Known limit.** The order of edges in `ProjectOnSurface` can change if a Boolean uses the same
@@ -699,7 +703,8 @@ source. A saved `Edge1` reference can then point to another edge.
 3837 and 4299 ms, PartDesignExample 175 and 201 ms (M3 Pro).
 Sweeps, repairs and export, without and with the helper: a sketch 0.6 and 1.0 ms, a sketch with
 300 circles 36 and 52 ms, a mesh of 28000 triangles to a shape 0.78 and 1.17 s, STEP export of
-500 solids 45 and 72 ms.
+500 solids 45 and 72 ms. Redraw of all visible objects: BIMExample 0.35 and 0.63 s, ArchDetail
+0.15 and 0.27 s.
 Import of a STEP file with 1501 objects: 15.64 s without the helper, 15.85 s with it. Mirror of a
 model of about 296 MiB: 0.07 s and 8.4 s.
 
