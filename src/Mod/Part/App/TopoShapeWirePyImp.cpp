@@ -52,6 +52,7 @@
 #include <Mod/Part/App/TopoShapeWirePy.h>
 #include <Mod/Part/App/TopoShapeWirePy.cpp>
 #include "OCCError.h"
+#include "OcctCalls.h"
 #include "SurfaceAlgo.h"
 #include "Tools.h"
 
@@ -217,24 +218,12 @@ PyObject* TopoShapeWirePy::fixWire(PyObject* args)
     }
 
     try {
-        ShapeFix_Wire aFix;
         const TopoDS_Wire& w = TopoDS::Wire(getTopoShapePtr()->getShape());
-
+        TopoDS_Face f;
         if (face) {
-            const TopoDS_Face& f = TopoDS::Face(
-                static_cast<TopoShapePy*>(face)->getTopoShapePtr()->getShape()
-            );
-            aFix.Init(w, f, tol);
+            f = TopoDS::Face(static_cast<TopoShapePy*>(face)->getTopoShapePtr()->getShape());
         }
-        else {
-            aFix.SetPrecision(tol);
-            aFix.Load(w);
-        }
-
-        aFix.FixReorder();
-        aFix.FixConnected();
-        aFix.FixClosed();
-        getTopoShapePtr()->setShape(aFix.Wire());
+        getTopoShapePtr()->setShape(connectWire(w, tol, f));
 
         Py_Return;
     }
@@ -258,10 +247,13 @@ PyObject* TopoShapeWirePy::makeOffset(PyObject* args) const
         return nullptr;
     }
 
-    BRepOffsetAPI_MakeOffset mkOffset(w);
-    mkOffset.Perform(dist);
-
-    return new TopoShapePy(new TopoShape(mkOffset.Shape()));
+    try {
+        return new TopoShapePy(new TopoShape(offsetWire(w, dist)));
+    }
+    catch (Standard_Failure& e) {
+        PyErr_SetString(PartExceptionOCCError, e.GetMessageString());
+        return nullptr;
+    }
 }
 
 PyObject* TopoShapeWirePy::makePipe(PyObject* args) const

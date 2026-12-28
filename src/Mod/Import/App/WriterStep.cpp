@@ -21,13 +21,8 @@
  *                                                                         *
  **************************************************************************/
 
-#include <Standard_Version.hxx>
-#include <APIHeaderSection_MakeHeader.hxx>
-#include <NCollection_Vector.hxx>
-#include <STEPCAFControl_Writer.hxx>
-
-
 #include "WriterStep.h"
+#include "Tools.h"
 #include <Base/Exception.h>
 #include <App/Application.h>
 #include <Mod/Part/App/encodeFilename.h>
@@ -44,20 +39,7 @@ void WriterStep::write(Handle(TDocStd_Document) hDoc) const  // NOLINT
     std::string utf8Name = file.filePath();
     std::string name8bit = Part::encodeFilename(utf8Name);
 
-    STEPCAFControl_Writer writer;
-#if OCC_VERSION_HEX >= 0x070900
-    // Temporary workaround for OCCT 7.9+, see: https://github.com/Open-Cascade-SAS/OCCT/issues/1327
-    // TODO: Remove or refine the guards or remove when the issue is fixed in OCCT 8.0.1
-    writer.SetShapeFixParameters(DESTEP_Parameters::GetDefaultShapeFixParameters());
-    ShapeProcess::OperationsFlags aFlags;
-    aFlags.set(ShapeProcess::Operation::SplitCommonVertex);
-    aFlags.set(ShapeProcess::Operation::DirectFaces);
-    writer.SetShapeProcessFlags(aFlags);
-#endif
     Part::Interface::writeStepAssembly(Part::Interface::Assembly::On);
-    writer.Transfer(hDoc, STEPControl_AsIs);
-
-    APIHeaderSection_MakeHeader makeHeader(writer.ChangeWriter().Model());
     Base::Reference<ParameterGrp> hGrp = App::GetApplication()
                                              .GetUserParameter()
                                              .GetGroup("BaseApp")
@@ -65,19 +47,14 @@ void WriterStep::write(Handle(TDocStd_Document) hDoc) const  // NOLINT
                                              ->GetGroup("Mod/Part")
                                              ->GetGroup("STEP");
 
-    // Don't set name because STEP doesn't support UTF-8
-    // https://forum.freecad.org/viewtopic.php?f=8&t=52967
-    makeHeader.SetAuthorValue(
-        1,
-        new TCollection_HAsciiString(hGrp->GetASCII("Author", "Author").c_str())
-    );
-    makeHeader.SetOrganizationValue(1, new TCollection_HAsciiString(hGrp->GetASCII("Company").c_str()));
-    makeHeader.SetOriginatingSystem(
-        new TCollection_HAsciiString(App::Application::getExecutableName().c_str())
-    );
-    makeHeader.SetDescriptionValue(1, new TCollection_HAsciiString("FreeCAD Model"));
-    IFSelect_ReturnStatus ret = writer.Write(name8bit.c_str());
-    if (ret == IFSelect_RetError || ret == IFSelect_RetFail || ret == IFSelect_RetStop) {
+    const Part::DocumentTarget target {
+        .path = name8bit,
+        .kind = Part::FileKind::Step,
+        .author = hGrp->GetASCII("Author", "Author"),
+        .organization = hGrp->GetASCII("Company"),
+        .system = App::Application::getExecutableName(),
+    };
+    if (!Tools::writeDocument(target, hDoc)) {
         throw Base::FileException("Cannot open file: ", file);
     }
 }

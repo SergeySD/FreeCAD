@@ -15,9 +15,14 @@ class GeomPlate_PointConstraint;
 /// exactly the same.
 namespace Part
 {
-/// Test the calls in the OCCT worker if its policy allows scripts. A failure of the worker is an
+/// Test the calls in the OCCT worker if its policy allows scripts, or repairs for the operations of
+/// the features. A failure of the worker is an
 /// OcctWorkerError. An error of the model is not, because the caller gets it from its own run.
-PartExport void probe(const char* algorithm, const std::function<Occt::Calls()>& calls);
+PartExport void probe(
+    const char* algorithm,
+    const std::function<Occt::Calls()>& calls,
+    bool script = true
+);
 /// Test an action of a ShapeFix tool with its present shape and modes. The settings are the ones that
 /// OCCT cannot read back from the tool. A handle here could delete the tool of a Python object.
 PartExport void probeFix(

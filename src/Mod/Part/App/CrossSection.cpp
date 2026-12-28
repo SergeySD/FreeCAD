@@ -45,6 +45,7 @@
 
 
 #include "CrossSection.h"
+#include "OcctCalls.h"
 #include "ShapeAnalysis_FreeBoundsFix.h"
 #include "TopoShapeOpCode.h"
 
@@ -241,13 +242,7 @@ void CrossSection::connectWires(
 TopoDS_Wire CrossSection::fixWire(const TopoDS_Wire& wire) const
 {
     // Fix any topological issues of the wire
-    ShapeFix_Wire aFix;
-    aFix.SetPrecision(Precision::Confusion());
-    aFix.Load(wire);
-    aFix.FixReorder();
-    aFix.FixConnected();
-    aFix.FixClosed();
-    return aFix.Wire();
+    return connectWire(wire, Precision::Confusion());
 }
 
 TopoCrossSection::TopoCrossSection(double a, double b, double c, const TopoShape& s, const char* op)

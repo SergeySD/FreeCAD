@@ -49,6 +49,7 @@
 #include <Mod/Part/App/EllipsePy.h>
 #include <Mod/Part/App/HyperbolaPy.h>
 #include <Mod/Part/App/LineSegmentPy.h>
+#include <Mod/Part/App/OcctCalls.h>
 #include <Mod/Part/App/ParabolaPy.h>
 
 #include "Constraint.h"
@@ -5674,13 +5675,7 @@ TopoShape Sketch::toShape() const
         } while (found);
 
         // Fix any topological issues of the wire
-        ShapeFix_Wire aFix;
-        aFix.SetPrecision(Precision::Confusion());
-        aFix.Load(new_wire);
-        aFix.FixReorder();
-        aFix.FixConnected();
-        aFix.FixClosed();
-        wires.push_back(aFix.Wire());
+        wires.push_back(Part::connectWire(new_wire, Precision::Confusion()));
     }
 
     if (wires.size() == 1 && vertex_list.empty()) {

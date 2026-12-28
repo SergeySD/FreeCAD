@@ -171,6 +171,7 @@
 #include "HyperbolaPy.h"
 #include "LinePy.h"
 #include "LineSegmentPy.h"
+#include "OcctCalls.h"
 #include "OffsetCurvePy.h"
 #include "OffsetSurfacePy.h"
 #include "ParabolaPy.h"
@@ -7324,11 +7325,7 @@ TopoDS_Wire edgesToWire(std::vector<TopoDS_Edge>& Edges)
         TopoDS_Wire wire = mkWire.Wire();
         BRepLib::BuildCurves3d(wire);
         // Ensure the wire is topologically closed and valid
-        ShapeFix_Wire sfw;
-        sfw.Load(wire);
-        sfw.FixClosed();
-        wire = sfw.Wire();
-        return wire;
+        return connectWire(wire, Precision::Confusion(), {}, false);
     }
     else {
         Base::Console().warning("edgesToWire: Failed to build a valid wire from edges.\n");

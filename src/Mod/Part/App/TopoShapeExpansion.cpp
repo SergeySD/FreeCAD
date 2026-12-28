@@ -208,6 +208,8 @@ bool enabled(Operation operation)
             return mode == "surface";
         case Operation::Import:
             return mode == "import";
+        case Operation::Export:
+            return mode == "export";
         case Operation::Script:
             return mode == "script";
         case Operation::TechDraw:
@@ -3446,7 +3448,19 @@ TopoShape& TopoShape::makeElementWires(
         if (elementMapPolicy == ElementMapPolicy::Propagate) {
             wires.back().mapSubElement(edges, op);
         }
-        wires.back().fix();
+    }
+    // One request tells which wires need the repair.
+    if (!wires.empty()) {
+        std::vector<TopoDS_Shape> found;
+        for (const auto& wire : wires) {
+            found.push_back(wire.getShape());
+        }
+        const auto fixable = repair(Repair::FindFixable, found).states;
+        for (std::size_t i = 0; i < wires.size(); ++i) {
+            if (fixable.at(i) != 0) {
+                wires[i].fix();
+            }
+        }
     }
     return makeElementCompound(
         wires,

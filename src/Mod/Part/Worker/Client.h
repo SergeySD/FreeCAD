@@ -78,7 +78,9 @@ struct Client
                            bool copy) const;
     Result sweep(const TopoDS_Shape& base, const Part::SweepSpec& params) const;
     Part::SurfaceReply surface(const Part::SurfaceCall& call) const;
-    Part::Occt::Reply calls(const std::string& algorithm, const Part::Occt::Calls& calls) const;
+    // Only document writers send a document. It then replaces the shapes.
+    Part::Occt::Reply calls(const std::string& algorithm, const Part::Occt::Calls& calls,
+                            std::string document = {}) const;
     Result offset(const TopoDS_Shape& source, const Offset& params) const;
     Result chamfer(const TopoDS_Shape& base, const Shapes& edges, const Sizes& sizes,
                    const Chamfer& params) const;

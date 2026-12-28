@@ -4,6 +4,7 @@
 OcctWorkerIntegration.py runs this in each of its cases and supplies its helper functions.
 """
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -20,6 +21,20 @@ def outline(shape):
             [[edge.Length, edge.Orientation, *([*v.Point] for v in edge.Vertexes)] for edge in shape.Edges],
             [[face.Area, *face.CenterOfMass] for face in shape.Faces],
             sum(solid.Volume for solid in shape.Solids)]
+
+
+def written(path):
+    """The content of an exported file without its name and date."""
+    if path.suffix in (".stl", ".gltf", ".bin"):
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    text = path.read_text(errors="replace")
+    if path.suffix == ".igs":
+        # The global section has the name and the date. The order of the names in a document is random.
+        lines = [line for line in text.splitlines() if line[72:73] == "P"]
+        return sorted(re.sub(r"(,\d+)*;.*", "", line) for line in lines)
+    text = re.sub(r"FILE_NAME\(.*?\);", "", text, flags=re.S)
+    # OCCT counts the products of a process.
+    return re.sub(r"STEP translator [\d. ]+", "", text).splitlines()
 
 
 def write_files(folder):
@@ -51,6 +66,10 @@ def write_inputs():
         crumb=Part.makeBox(1, 1, 1, V(30, 0, 0)),
         side=Part.makePlane(10, 10),
         shell=Part.makePolygon([V(0, 0, 0), V(5, 0, 0), V(10, 0, 0)]).extrude(V(0, 0, 10)),
+        # The hole has the orientation of the outer wire.
+        holed=Part.Face([Part.makePolygon([V(-s, -s, 0), V(s, -s, 0), V(s, s, 0), V(-s, s, 0), V(-s, -s, 0)])
+                         for s in (3, 1)]),
+        crossed=Part.Compound([Part.makeBox(5, 5, 5), Part.makeBox(5, 5, 5, V(3, 3, 3))]),
         triangle=Part.Face(Part.makePolygon([V(3, 3, 10), V(6, 3, 10), V(6, 6, 10), V(3, 3, 10)])),
     ).items()}
 
@@ -65,8 +84,8 @@ def algorithms(files):
     for name, text in json.loads(Path(files["json"]).read_text()).items():
         inputs[name] = Part.Shape()
         inputs[name].importBrepFromString(text)
-    box, rod, shell, triangle, crumb, side = (
-        inputs[name] for name in ("box", "rod", "shell", "triangle", "crumb", "side"))
+    box, rod, shell, triangle, crumb, side, crossed, holed = (
+        inputs[name] for name in ("box", "rod", "shell", "triangle", "crumb", "side", "crossed", "holed"))
     spine = Part.Wire([Part.makeLine((0, 0, 0), (0, 0, 10)),
                        Part.Arc(V(0, 0, 10), V(6 - 18**0.5, 0, 10 + 18**0.5), V(6, 0, 16)).toShape()])
     square = Part.makePolygon([V(-1, -1, 0), V(1, -1, 0), V(1, 1, 0), V(-1, 1, 0), V(-1, -1, 0)])
@@ -353,6 +372,113 @@ def algorithms(files):
         assert abs(found[0][4][0][0] - 5**0.5) < 1e-9, found
         return found
 
+    @algorithm
+    def pipe_along():
+        shape = spine
+        return outline(shape.makePipe(square))
+
+    @algorithm
+    def pipe_shell_along():
+        shape = spine
+        found = [outline(shape.makePipeShell([square], solid, frenet, transition))
+                 for solid, frenet, transition in ((True, False, 0), (False, True, 1), (True, True, 2))]
+        assert [item[2] for item in found] == [1, 0, 1]
+        return found
+
+    @algorithm
+    def project_onto():
+        shape = rod
+        image = shape.project([Part.makeLine(V(20, 4, 14), V(20, 6, 18)), square])
+        assert image.Edges
+        return outline(image)
+
+    @algorithm
+    def offset_faces():
+        shape = box.Solids[0]
+        found = [shape.offsetFaces([box.Faces[0], box.Faces[5]], 2.0), shape.offsetFaces({box.Faces[1]: -1.0})]
+        assert [round(item.Volume) for item in found] == [1440, 900]
+        return [outline(item) for item in found]
+
+    @algorithm
+    def offset_wire():
+        shape = square
+        return outline(shape.makeOffset(0.5))
+
+    @algorithm
+    def validate():
+        shape = holed.copy()
+        assert not shape.isValid()
+        shape.validate()
+        assert shape.isValid()
+        return outline(shape)
+
+    @algorithm
+    def mesh_faces():
+        shape = Part.Shape()
+        shape.makeShapeFromMesh(([V(), V(4, 0, 0), V(0, 4, 0), V(0, 0, 4)],
+                                 [(0, 2, 1), (0, 1, 3), (0, 3, 2), (1, 2, 3)]), 1e-3, False)
+        assert len(shape.Faces) == 4
+        return outline(shape)
+
+    @algorithm
+    def boolean_check():
+        shape = box
+        assert shape.check(True) is None
+        shape = crossed
+        try:
+            shape.check(True)
+        except ValueError as error:
+            assert "SelfIntersect" in str(error), error
+            return str(error)
+        raise AssertionError("no error")
+
+    def export(kind):
+        def write():
+            shape = Part.Compound([box, rod])
+            path = f"plain.{kind}"
+            if kind == "step":
+                shape.exportStep(path)
+            elif kind == "igs":
+                shape.exportIges(path)
+            else:
+                shape.exportStl(path)
+            return written(Path(path))
+        return write
+
+    def export_document(kind):
+        def write():
+            import Import
+
+            doc = App.newDocument("Export")
+            try:
+                part = doc.addObject("App::Part", "Assembly")
+                # The copies have no mesh from earlier calls.
+                for name, shape in (("Box", box.copy()), ("Rod", rod.copy())):
+                    item = doc.addObject("Part::Feature", name)
+                    item.Shape = shape
+                    part.addObject(item)
+                link = doc.addObject("App::Link", "Copy")
+                link.LinkedObject = part
+                link.Placement.Base.x = 50
+                if kind == "gltf":
+                    # The writer needs the meshes of the shapes.
+                    for item in (doc.Box, doc.Rod):
+                        item.Shape.tessellate(0.1)
+                Import.export([part, link], f"document.{kind}")
+            finally:
+                App.closeDocument(doc.Name)
+            found = [written(Path(f"document.{kind}"))]
+            if kind == "gltf":
+                assert Path("document.bin").stat().st_size > 1000
+                found.append(written(Path("document.bin")))
+            return found
+        return write
+
+    for kind in ("step", "igs", "stl"):
+        result["write " + kind] = export(kind)
+    for kind in ("step", "igs", "gltf"):
+        result["save document " + kind] = export_document(kind)
+
     # The worker only tests the next ones. FreeCAD repeats them, so that the shapes keep their identity.
     @algorithm
     def replace_shape():
@@ -361,6 +487,44 @@ def algorithms(files):
         assert [face.isSame(old) for face, old in zip(less.Faces, box.Faces[1:])] == [True] * 5
         shape = Part.Compound([box, rod])
         return [outline(less), outline(shape.replaceShape([(rod, crumb)]))]
+
+    @algorithm
+    def split_shape():
+        shape = box
+        cut = Part.makeLine(V(0, 5, 10), V(10, 5, 10))
+        top = max(shape.Faces, key=lambda face: face.CenterOfMass.z)
+        maker = Part
+        left = maker.makeSplitShape(shape, [(cut, top)])
+        assert left[0] and left[1]
+        # The order of the faces in the second group is random.
+        return [sorted((outline(item) for item in group), key=str) for group in left]
+
+    @algorithm
+    def shape_tools():
+        # Fresh shapes, because these tools change them in place.
+        shape = box.copy()
+        fix = Part.ShapeFix
+        found = [fix.sameParameter(shape, True, 1e-4), fix.encodeRegularity(shape),
+                 fix.fixVertexPosition(shape, 1e-3)]
+        shape.fixTolerance(1e-4)
+        found += [shape.getTolerance(1), shape.limitTolerance(1e-5, 1e-3), shape.getTolerance(1)]
+        return [*found, outline(shape)]
+
+    @algorithm
+    def tolerance():
+        shape = box.copy()
+        shape.fixTolerance(1e-4)
+        return shape.getTolerance(1)
+
+    @algorithm
+    def fix_wire():
+        shape = Part.Wire([Part.makeLine(V(), V(5, 0, 0)), Part.makeLine(V(5, 0, 0), V(5, 5, 0)),
+                           Part.makeLine(V(5, 5, 0), V())])
+        old = shape.Edges
+        shape.fixWire()
+        assert all(edge.isSame(other) for edge, other in zip(shape.Edges, old))
+        shape.fixWire(side.Faces[0], 1e-3)
+        return outline(shape)
 
     @algorithm
     def plate():
@@ -750,7 +914,13 @@ def check_faults(folder, tools):
                            ("filling", "filling"), ("error", "filling"), ("unify", "unify"),
                            ("featurePrism", "feature_prism"), ("curves", "feature_prism"),
                            ("centerCurve", "feature_prism"), ("hiddenLines", "hidden_lines"),
-                           ("outputOf", "hidden_lines"), ("edges", "hidden_lines")):
+                           ("outputOf", "hidden_lines"), ("edges", "hidden_lines"),
+                           ("pipeAlong", "pipe_along"), ("pipeShellAlong", "pipe_shell_along"),
+                           ("projectOnto", "project_onto"), ("offsetFaces", "offset_faces"),
+                           ("offsetWire", "offset_wire"), ("repairFace", "validate"),
+                           ("checkForBoolean", "boolean_check"), ("repair", "mesh_faces"),
+                           ("write", "write "), ("writeDocument", "save document"),
+                           ("splitShape", "split_shape"), ("connectWire", "fix_wire")):
         with fault("limit", request) as text:
             for name in (name for name in calls if name.startswith(group)):
                 found = calls[name]()
@@ -891,10 +1061,12 @@ def check_faults(folder, tools):
 # The operations of each policy mode of these callers.
 MODES = {
     "import": ("file reader",),
+    "export": ("file writer",),
     "script": ("pipeShell", "filling", "unify", "featurePrism", "hiddenLines", "chamfer2d", "fillet2d",
-               "filletAlgo2d", "anaFillet2d", "fix", "plate", "polyLines", "reshape"),
+               "filletAlgo2d", "anaFillet2d", "fix", "plate", "polyLines", "reshape", "shapeTool", "splitShape"),
     "techdraw": ("extrudeTool", "cylinderTool", "planarFace", "projectFaces", "cleanWires"),
 }
-ROUTES = ("file reader", "pipeShell", "filling", "unify", "featurePrism", "hiddenLines",
+ROUTES = ("file reader", "file writer", "pipeAlong", "pipeShellAlong", "projectOnto", "offsetFaces",
+          "offsetWire", "repairFace", "Boolean check", "pipeShell", "filling", "unify", "featurePrism", "hiddenLines",
           "normalProjection", "cutByHalfSpaces", "extrudeTool", "cylinderTool", "planarFace", "projectFaces",
           "cleanWires", *MODES["script"][5:])

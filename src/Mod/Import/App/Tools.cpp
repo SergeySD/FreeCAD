@@ -24,10 +24,6 @@
 
 
 #include <algorithm>
-#include <sstream>
-#include <BinXCAFDrivers_DocumentRetrievalDriver.hxx>
-#include <PCDM_ReadWriter.hxx>
-#include <Storage_Data.hxx>
 #include <XCAFApp_Application.hxx>
 #include <XCAFDoc_ShapeTool.hxx>
 
@@ -67,17 +63,17 @@ bool Tools::readDocument(
     if (bytes->empty()) {
         return false;
     }
-    std::istringstream in(std::move(*bytes));
-    // The driver expects the stream behind the header.
-    Handle(Storage_Data) header;
-    PCDM_ReadWriter::FileFormat(in, header);
-    const Handle(BinXCAFDrivers_DocumentRetrievalDriver) driver
-        = new BinXCAFDrivers_DocumentRetrievalDriver;
-    driver->Read(in, header, document, XCAFApp_Application::GetApplication(), {}, progress);
-    if (driver->GetStatus() != PCDM_RS_OK) {
+    if (!loadDocument(*bytes, document, progress)) {
         throw Part::OcctWorkerError("Rejected OCCT worker message");
     }
     return true;
+}
+
+bool Tools::writeDocument(const Part::DocumentTarget& target, const Handle(TDocStd_Document) & document)
+{
+    const bool meshes = target.kind != Part::FileKind::Iges;
+    const auto done = Part::writeDocument(target, [&] { return storeDocument(document, meshes); });
+    return done ? *done : writeFile(target, document);
 }
 
 Base::Color Tools::convertColor(const Quantity_ColorRGBA& rgba)

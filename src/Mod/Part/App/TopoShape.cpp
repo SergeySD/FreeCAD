@@ -844,17 +844,7 @@ void TopoShape::write(const char* FileName) const
 void TopoShape::exportIges(const char* filename) const
 {
     try {
-        // write iges file
-        IGESControl_Controller::Init();
-        IGESControl_Writer aWriter;
-        IGESData_GlobalSection header = aWriter.Model()->GlobalSection();
-        header.SetAuthorName(new TCollection_HAsciiString(Interface::writeIgesHeaderAuthor()));
-        header.SetCompanyName(new TCollection_HAsciiString(Interface::writeIgesHeaderCompany()));
-        header.SetSendName(new TCollection_HAsciiString(Interface::writeIgesHeaderProduct()));
-        aWriter.Model()->SetGlobalSection(header);
-        aWriter.AddShape(this->_Shape);
-        aWriter.ComputeModel();
-        if (aWriter.Write(encodeFilename(filename).c_str()) != IFSelect_RetDone) {
+        if (writeFile(this->_Shape, encodeFilename(filename), FileKind::Iges) != WriteStatus::Done) {
             throw Base::FileWriteException(filename);
         }
     }
@@ -870,34 +860,11 @@ void TopoShape::exportStep(const char* filename) const
         // Do not write out any assembly information when using the simplified STEP export
         Interface::writeStepAssembly(Interface::Assembly::Off);
 
-        // write step file
-        STEPControl_Writer aWriter;
-#if OCC_VERSION_HEX >= 0x070900
-        // Temporary workaround for OCCT 7.9+, see:
-        // https://github.com/Open-Cascade-SAS/OCCT/issues/1327
-        // TODO: Remove or refine the guards or remove when the issue is fixed in OCCT 8.0.1
-        aWriter.SetShapeFixParameters(DESTEP_Parameters::GetDefaultShapeFixParameters());
-        ShapeProcess::OperationsFlags aFlags;
-        aFlags.set(ShapeProcess::Operation::SplitCommonVertex);
-        aFlags.set(ShapeProcess::Operation::DirectFaces);
-        aWriter.SetShapeProcessFlags(aFlags);
-#endif
-        const Handle(XSControl_TransferWriter) & hTransferWriter = aWriter.WS()->TransferWriter();
-        Handle(Transfer_FinderProcess) hFinder = hTransferWriter->FinderProcess();
-
-        if (aWriter.Transfer(this->_Shape, STEPControl_AsIs) != IFSelect_RetDone) {
+        const auto status = writeFile(this->_Shape, encodeFilename(filename), FileKind::Step);
+        if (status == WriteStatus::NotTransferred) {
             throw Base::FileException("Error in transferring STEP", filename);
         }
-
-        APIHeaderSection_MakeHeader makeHeader(aWriter.Model());
-        // Don't set name because STEP doesn't support UTF-8
-        // https://forum.freecad.org/viewtopic.php?f=8&t=52967
-        makeHeader.SetAuthorValue(1, new TCollection_HAsciiString("FreeCAD"));
-        makeHeader.SetOrganizationValue(1, new TCollection_HAsciiString("FreeCAD"));
-        makeHeader.SetOriginatingSystem(new TCollection_HAsciiString("FreeCAD"));
-        makeHeader.SetDescriptionValue(1, new TCollection_HAsciiString("FreeCAD Model"));
-
-        if (aWriter.Write(encodeFilename(filename).c_str()) != IFSelect_RetDone) {
+        if (status != WriteStatus::Done) {
             throw Base::FileWriteException(filename);
         }
     }
@@ -981,16 +948,12 @@ void TopoShape::dump(std::ostream& out) const
 
 void TopoShape::exportStl(const char* filename, double deflection) const
 {
-    StlAPI_Writer writer;
-    BRepMesh_IncrementalMesh aMesh(
+    writeFile(
         this->_Shape,
-        deflection,
-        /*isRelative*/ Standard_False,
-        /*theAngDeflection*/
-        defaultAngularDeflection(deflection),
-        /*isInParallel*/ true
+        encodeFilename(filename),
+        FileKind::Stl,
+        {deflection, defaultAngularDeflection(deflection)}
     );
-    writer.Write(this->_Shape, encodeFilename(filename).c_str());
 }
 
 void TopoShape::exportFaceSet(
@@ -1636,39 +1599,18 @@ bool TopoShape::analyze(bool runBopCheck, std::ostream& str) const
         else if (runBopCheck) {
 
             TopoDS_Shape BOPCopy = BRepBuilderAPI_Copy(this->_Shape).Shape();
-            BOPAlgo_ArgumentAnalyzer BOPCheck;
-            BOPCheck.SetShape1(BOPCopy);
-            // all settings are false by default. so only turn on what we want.
-            BOPCheck.ArgumentTypeMode() = true;
-            BOPCheck.SelfInterMode() = true;
-            BOPCheck.SmallEdgeMode() = true;
-            BOPCheck.RebuildFaceMode() = true;
-            BOPCheck.ContinuityMode() = true;
-            BOPCheck.SetParallelMode(true);  // this doesn't help for speed right now(occt 6.9.1).
-            BOPCheck.SetRunParallel(true);   // performance boost, use all available cores
-            BOPCheck.TangentMode() = true;   // these 4 new tests add about 5% processing time.
-            BOPCheck.MergeVertexMode() = true;
-            BOPCheck.CurveOnSurfaceMode() = true;
-            BOPCheck.MergeEdgeMode() = true;
-            BOPCheck.Perform();
-            if (!BOPCheck.HasFaulty()) {
+            const auto faults = checkForBoolean(BOPCopy);
+            if (faults.empty()) {
                 return true;
             }
 
             str << "BOP check found the following errors:" << std::endl;
             static std::vector<std::string> shapeEnumToString = buildShapeEnumVector();
             static std::vector<std::string> bopEnumToString = buildBOPCheckResultVector();
-            const BOPAlgo_ListOfCheckResult& BOPResults = BOPCheck.GetCheckResult();
-            BOPAlgo_ListIteratorOfListOfCheckResult BOPResultsIt(BOPResults);
-            for (; BOPResultsIt.More(); BOPResultsIt.Next()) {
-                const BOPAlgo_CheckResult& current = BOPResultsIt.Value();
-
-                const TopTools_ListOfShape& faultyShapes1 = current.GetFaultyShapes1();
-                TopTools_ListIteratorOfListOfShape faultyShapes1It(faultyShapes1);
-                for (; faultyShapes1It.More(); faultyShapes1It.Next()) {
-                    const TopoDS_Shape& faultyShape = faultyShapes1It.Value();
+            for (const auto& fault : faults) {
+                for (const auto& faultyShape : fault.shapes) {
                     str << "Error in " << shapeEnumToString[faultyShape.ShapeType()] << ": ";
-                    str << bopEnumToString[current.GetCheckStatus()] << std::endl;
+                    str << bopEnumToString[fault.status] << std::endl;
                 }
             }
             return false;
@@ -2028,8 +1970,7 @@ TopoDS_Shape TopoShape::makePipe(const TopoDS_Shape& profile) const
     if (profile.IsNull()) {
         throw Standard_Failure("Cannot sweep empty profile");
     }
-    BRepOffsetAPI_MakePipe mkPipe(TopoDS::Wire(this->_Shape), profile);
-    return mkPipe.Shape();
+    return pipeAlong(this->_Shape, profile);
 }
 
 TopoDS_Shape TopoShape::makePipeShell(
@@ -2046,40 +1987,7 @@ TopoDS_Shape TopoShape::makePipeShell(
         throw Standard_Failure("Spine shape is not a wire");
     }
 
-    BRepOffsetAPI_MakePipeShell mkPipeShell(TopoDS::Wire(this->_Shape));
-    BRepBuilderAPI_TransitionMode transMode;
-    switch (transition) {
-        case 1:
-            transMode = BRepBuilderAPI_RightCorner;
-            break;
-        case 2:
-            transMode = BRepBuilderAPI_RoundCorner;
-            break;
-        default:
-            transMode = BRepBuilderAPI_Transformed;
-            break;
-    }
-    mkPipeShell.SetMode(isFrenet);
-    mkPipeShell.SetTransitionMode(transMode);
-    TopTools_ListIteratorOfListOfShape it;
-    for (it.Initialize(profiles); it.More(); it.Next()) {
-        mkPipeShell.Add(TopoDS_Shape(it.Value()));
-    }
-
-    if (!mkPipeShell.IsReady()) {
-        throw Standard_Failure("shape is not ready to build");
-    }
-
-#if OCC_VERSION_HEX >= 0x070600
-    mkPipeShell.Build(std::make_unique<Part::ProgressIndicator>()->Start());
-#else
-    mkPipeShell.Build();
-#endif
-    if (make_solid) {
-        mkPipeShell.MakeSolid();
-    }
-
-    return mkPipeShell.Shape();
+    return pipeShellAlong(this->_Shape, {profiles.begin(), profiles.end()}, make_solid, isFrenet, transition);
 }
 
 TopoDS_Shape TopoShape::makeTube(double radius, double tol, int cont, int maxdegree, int maxsegm) const
@@ -3005,7 +2913,7 @@ void TopoShape::sewShape(double tolerance)
 
 bool TopoShape::fix()
 {
-    if (this->_Shape.IsNull()) {
+    if (this->_Shape.IsNull() || repair(Repair::FindFixable, {this->_Shape}).states.front() == 0) {
         return false;
     }
 
@@ -3286,20 +3194,13 @@ void TopoShape::setFaces(
         }
     }
 
-    // If performSewing is true BRepBuilderAPI_Sewing creates a compound of
+    // If sew is true BRepBuilderAPI_Sewing creates a compound of
     // shells. Since the resulting shape isn't very usable in most use cases
     // it's fine to set it to false so the algorithm only performs some control
     // checks and creates a compound of faces.
     // However, the computing time can be reduced by 90%.
     // If a shell is needed then the sewShape() function should be called explicitly.
-    BRepBuilderAPI_Sewing aSewingTool;
-    Standard_Boolean performSewing = Standard_False;
-    aSewingTool.Init(tolerance, performSewing);
-    aSewingTool.Load(aComp);
-
-    aSewingTool.Perform();
-
-    _Shape = aSewingTool.SewedShape();
+    _Shape = sew({aComp}, {.tolerance = tolerance, .sew = false, .load = true});
 
     if (_Shape.IsNull()) {
         _Shape = aComp;

@@ -962,8 +962,9 @@ Frame encodePlain(std::uint64_t id, Json data, const Shapes& shapes)
     TopoDS_Compound empty;
     builder.MakeCompound(empty);
     BinTools_ShapeSet set;
-    // This algorithm works on the mesh. Must be set before the first shape.
-    set.SetWithTriangles(data.contains("algorithm") && data["algorithm"] == "polyLines");
+    // These algorithms work on the mesh. Must be set before the first shape.
+    const auto algorithm = data.value("algorithm", std::string());
+    set.SetWithTriangles(algorithm == "polyLines" || algorithm == "write");
     data["shapes"] = plainRefs(set, shapes);
     set.Add(empty);
     return {id, std::move(data), serialize(set)};
@@ -974,8 +975,15 @@ Frame constructPlain(const Frame& input)
     const auto& data = input.metadata;
     const auto& op = data.at("operation");
     BinTools_ShapeSet set;
-    deserialize(input.geometry, set);
-    const auto shapes = plainShapes(set, data.at("shapes"));
+    Shapes shapes;
+    std::string document;
+    if (data.contains("document")) {
+        document = input.geometry;
+    }
+    else {
+        deserialize(input.geometry, set);
+        shapes = plainShapes(set, data.at("shapes"));
+    }
     Shapes results;
     std::vector<int> states;
     std::string message;
@@ -1006,7 +1014,7 @@ Frame constructPlain(const Frame& input)
         else if (op == "repair") {
             require(!shapes.empty());
             auto found = Part::Occt::repair(
-                static_cast<Part::Repair>(index(data.at("kind"), int(Part::Repair::ToNurbs), 0)), shapes,
+                static_cast<Part::Repair>(index(data.at("kind"), int(Part::Repair::FindFixable), 0)), shapes,
                 data.at("values").get<std::vector<double>>());
             results = {found.shape};
             states = std::move(found.states);
@@ -1037,7 +1045,6 @@ Frame constructPlain(const Frame& input)
                                                data.at("copy").get<bool>())};
         }
         else if (op == "calls") {
-            std::string document;
             results = runCalls(data, shapes, reply, document);
             if (!document.empty()) {
                 checkGeometrySize(document.size());
@@ -1972,10 +1979,16 @@ Frame surfaceRequest(std::uint64_t id, const Part::SurfaceCall& call)
                        call.shapes);
 }
 
-Frame callsRequest(std::uint64_t id, const std::string& algorithm, const Part::Occt::Calls& calls)
+Frame callsRequest(std::uint64_t id, const std::string& algorithm, const Part::Occt::Calls& calls,
+                   std::string document)
 {
     Shapes shapes;
     auto data = encodeCalls(algorithm, calls, shapes);
+    if (!document.empty()) {
+        checkGeometrySize(document.size());
+        data["document"] = true;
+        return {id, std::move(data), std::move(document)};
+    }
     return encodePlain(id, std::move(data), shapes);
 }
 
@@ -2126,7 +2139,8 @@ try {
             for (const auto& state : data.at("states")) {
                 followed.states->push_back(index(state, TopAbs_UNKNOWN, 0));
             }
-            if (input.metadata.at("kind") == int(Part::Repair::Classify)) {
+            if (const auto& kind = input.metadata.at("kind");
+                kind == int(Part::Repair::Classify) || kind == int(Part::Repair::FindFixable)) {
                 require(followed.states->size() == input.metadata.at("shapes").size());
             }
             else if (input.metadata.at("kind") == int(Part::Repair::RemoveInternalWires)) {

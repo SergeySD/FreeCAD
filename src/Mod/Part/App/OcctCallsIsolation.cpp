@@ -2,10 +2,12 @@
 #include "OcctCalls.h"
 #include "OcctIsolation.h"
 #include "OcctProbes.h"
+#include "ProgressIndicator.h"
 
 #include <algorithm>
 #include <filesystem>
 #include <Standard_Failure.hxx>
+#include <TopExp.hxx>
 #include <Base/Console.h>
 #include <Base/Sequencer.h>
 
@@ -35,11 +37,12 @@ std::optional<Occt::Reply> send(
     const OcctWorker::Client& client,
     const std::string& algorithm,
     const Occt::Calls& calls,
-    const std::string& caller
+    const std::string& caller,
+    std::string document = {}
 )
 {
     try {
-        auto reply = client.calls(algorithm, calls);
+        auto reply = client.calls(algorithm, calls, std::move(document));
         Base::Console().log("OCCT worker: {} reply received\n", caller);
         client.checkCancellation();
         Base::Console().log("OCCT worker: {} completed\n", caller);
@@ -66,7 +69,8 @@ std::optional<std::vector<TopoDS_Shape>> tool(
     OcctWorker::Operation operation,
     const char* name,
     std::vector<Occt::Arg> args,
-    std::size_t results = 1
+    std::size_t results = 1,
+    const char* algorithm = "tool"
 )
 {
     if (!OcctWorker::enabled(operation)) {
@@ -74,7 +78,7 @@ std::optional<std::vector<TopoDS_Shape>> tool(
     }
     std::optional<Occt::Reply> reply;
     try {
-        reply = send(OcctWorker::applicationClient(), "tool", {{name, std::move(args)}}, name);
+        reply = send(OcctWorker::applicationClient(), algorithm, {{name, std::move(args)}}, name);
     }
     catch (const Base::AbortException&) {
         throw OcctWorkerFailure("User aborted");
@@ -118,23 +122,30 @@ struct LongRequest
     OcctWorker::Client client;
 };
 
-// The reader settings are global in OCCT. The preferences and scripts change them.
-Occt::Calls readerSettings()
+// The settings of the readers and writers are global in OCCT. The preferences and scripts change them.
+Occt::Calls fileSettings(bool writer = false)
 {
     Occt::Calls calls;
     for (const auto& [name, value] : Settings::Stats().Items()) {
         const char* text = Interface_Static::CVal(name.ToCString());
-        if (text && !name.StartsWith("write.")) {
+        if (text && (writer || !name.StartsWith("write."))) {
             calls.push_back({name.ToCString(), {std::string(text)}});
         }
     }
     return calls;
 }
 
-std::optional<Occt::Reply> sendRead(const std::string& algorithm, const Occt::Calls& calls)
+std::optional<Occt::Reply> sendFile(
+    const std::string& algorithm,
+    const Occt::Calls& calls,
+    const char* caller = "file reader",
+    std::string document = {}
+)
 {
-    const LongRequest request("Reading file...");
-    auto reply = send(request.client, algorithm, calls, "file reader");
+    const LongRequest request(
+        caller == std::string("file reader") ? "Reading file..." : "Writing file..."
+    );
+    auto reply = send(request.client, algorithm, calls, caller, std::move(document));
     if (reply) {
         for (const auto& [gravity, text] : reply->messages) {
             Message::DefaultMessenger()->Send(text.c_str(), static_cast<Message_Gravity>(gravity));
@@ -174,9 +185,9 @@ std::optional<std::vector<TopoDS_Shape>> Part::readFile(const std::string& path,
 {
 #ifdef FC_USE_OCCT_WORKER
     if (OcctWorker::enabled(OcctWorker::Operation::Import)) {
-        auto calls = kind == FileKind::Brep ? Occt::Calls() : readerSettings();
+        auto calls = kind == FileKind::Brep ? Occt::Calls() : fileSettings();
         calls.push_back({"read", {std::filesystem::absolute(path).string(), int(kind), oneShape}});
-        if (auto reply = sendRead("read", calls)) {
+        if (auto reply = sendFile("read", calls)) {
             if (reply->counts.size() != 1 || (reply->counts[0] && oneShape && reply->shapes.size() != 1)) {
                 throw OcctWorkerError("Rejected OCCT worker message");
             }
@@ -194,7 +205,7 @@ std::optional<std::string> Part::readDocument([[maybe_unused]] const DocumentFil
 {
 #ifdef FC_USE_OCCT_WORKER
     if (OcctWorker::enabled(OcctWorker::Operation::Import)) {
-        auto calls = readerSettings();
+        auto calls = fileSettings();
         calls.push_back(
             {"document",
              {std::filesystem::absolute(file.path).string(),
@@ -203,7 +214,7 @@ std::optional<std::string> Part::readDocument([[maybe_unused]] const DocumentFil
               file.visibleOnly,
               file.autoNaming}}
         );
-        if (auto reply = sendRead("document", calls)) {
+        if (auto reply = sendFile("document", calls)) {
             return std::move(reply->document);
         }
     }
@@ -324,15 +335,234 @@ std::vector<TopoDS_Shape> Part::cleanWires(
     return Occt::cleanWires(edges, precision, tolerance);
 }
 
-void Part::probe(
-    [[maybe_unused]] const char* algorithm,
-    [[maybe_unused]] const std::function<Occt::Calls()>& calls
+WriteStatus Part::writeFile(
+    const TopoDS_Shape& shape,
+    const std::string& path,
+    FileKind kind,
+    const Deflection& deflection
 )
 {
 #ifdef FC_USE_OCCT_WORKER
-    if (OcctWorker::enabled(OcctWorker::Operation::Script)) {
-        const LongRequest request("Computing shape...");
-        const auto reply = send(request.client, algorithm, calls(), algorithm);
+    if (OcctWorker::enabled(OcctWorker::Operation::Export)) {
+        auto calls = kind == FileKind::Stl ? Occt::Calls() : fileSettings(true);
+        calls.push_back(
+            {"write",
+             {shape,
+              std::filesystem::absolute(path).string(),
+              int(kind),
+              deflection.linear,
+              deflection.angular}}
+        );
+        if (const auto reply = sendFile("write", calls, "file writer")) {
+            if (reply->counts.size() != 1) {
+                throw OcctWorkerError("Rejected OCCT worker message");
+            }
+            return static_cast<WriteStatus>(reply->counts[0]);
+        }
+    }
+#endif
+    return Occt::writeFile(shape, path, kind, deflection);
+}
+
+std::optional<bool> Part::writeDocument(
+    [[maybe_unused]] const DocumentTarget& target,
+    [[maybe_unused]] const std::function<std::string()>& document
+)
+{
+#ifdef FC_USE_OCCT_WORKER
+    if (OcctWorker::enabled(OcctWorker::Operation::Export)) {
+        auto calls = fileSettings(true);
+        calls.push_back(
+            {"writeDocument",
+             {std::filesystem::absolute(target.path).string(),
+              int(target.kind),
+              target.author,
+              target.organization,
+              target.system,
+              target.binary}}
+        );
+        if (const auto reply = sendFile("writeDocument", calls, "file writer", document())) {
+            if (reply->counts.size() != 1) {
+                throw OcctWorkerError("Rejected OCCT worker message");
+            }
+            return reply->counts[0] != 0;
+        }
+    }
+#endif
+    return {};
+}
+
+std::vector<BooleanFault> Part::checkForBoolean(const TopoDS_Shape& copy, const BooleanCheck& options)
+{
+    std::optional<std::vector<int>> found;
+#ifdef FC_USE_OCCT_WORKER
+    if (OcctWorker::enabled(OcctWorker::Operation::Boolean)) {
+        const LongRequest request("Checking shape...");
+        const Occt::Calls calls {
+            {"checkForBoolean",
+             {copy,
+              options.argumentType,
+              options.selfIntersection,
+              options.smallEdge,
+              options.rebuildFace,
+              options.continuity,
+              options.tangent,
+              options.mergeVertex,
+              options.mergeEdge,
+              options.curveOnSurface,
+              options.parallel}}
+        };
+        if (auto reply = send(request.client, "shapeTool", calls, "Boolean check")) {
+            checkModel(*reply);
+            found = std::move(reply->counts);
+        }
+    }
+#endif
+    if (!found) {
+        found = Occt::checkForBoolean(copy, options);
+    }
+
+    TopTools_IndexedMapOfShape subShapes;
+    TopExp::MapShapes(copy, subShapes);
+    std::vector<BooleanFault> faults;
+    const auto& values = *found;
+    for (std::size_t i = 0; i < values.size();) {
+        if (i + 2 > values.size() || values[i + 1] < 0 || values[i + 1] > int(values.size() - i - 2)) {
+            throw OcctWorkerError("Rejected OCCT worker message");
+        }
+        const std::size_t count = values[i + 1];
+        auto& fault = faults.emplace_back(BooleanFault {values[i], {}});
+        for (i += 2; fault.shapes.size() < count; ++i) {
+            if (values[i] < 1 || values[i] > subShapes.Extent()) {
+                throw OcctWorkerError("Rejected OCCT worker message");
+            }
+            fault.shapes.push_back(subShapes(values[i]));
+        }
+    }
+    return faults;
+}
+
+TopoDS_Shape Part::pipeAlong(const TopoDS_Shape& spine, const TopoDS_Shape& profile)
+{
+#ifdef FC_USE_OCCT_WORKER
+    if (auto shapes = tool(OcctWorker::Operation::Pipe, "pipeAlong", {spine, profile}, 1, "shapeTool")) {
+        return shapes->front();
+    }
+#endif
+    return Occt::pipeAlong(spine, profile);
+}
+
+TopoDS_Shape Part::pipeShellAlong(
+    const TopoDS_Shape& spine,
+    const std::vector<TopoDS_Shape>& profiles,
+    bool solid,
+    bool frenet,
+    int transition
+)
+{
+#ifdef FC_USE_OCCT_WORKER
+    std::vector<Occt::Arg> args {solid, frenet, transition, spine};
+    args.insert(args.end(), profiles.begin(), profiles.end());
+    if (auto shapes
+        = tool(OcctWorker::Operation::Pipe, "pipeShellAlong", std::move(args), 1, "shapeTool")) {
+        return shapes->front();
+    }
+#endif
+    return Occt::pipeShellAlong(
+        spine,
+        profiles,
+        solid,
+        frenet,
+        transition,
+        std::make_unique<ProgressIndicator>()->Start()
+    );
+}
+
+TopoDS_Shape Part::projectOnto(const TopoDS_Shape& target, const std::vector<TopoDS_Shape>& shapes)
+{
+#ifdef FC_USE_OCCT_WORKER
+    std::vector<Occt::Arg> args {target};
+    args.insert(args.end(), shapes.begin(), shapes.end());
+    if (auto results
+        = tool(OcctWorker::Operation::Projection, "projectOnto", std::move(args), 1, "shapeTool")) {
+        return results->front();
+    }
+#endif
+    return Occt::projectOnto(target, shapes);
+}
+
+TopoDS_Shape Part::offsetFaces(
+    const TopoDS_Shape& solid,
+    const std::vector<std::pair<TopoDS_Shape, double>>& faces
+)
+{
+#ifdef FC_USE_OCCT_WORKER
+    std::vector<Occt::Arg> args {solid};
+    for (const auto& [face, offset] : faces) {
+        args.emplace_back(face);
+        args.emplace_back(offset);
+    }
+    if (auto shapes
+        = tool(OcctWorker::Operation::Offset, "offsetFaces", std::move(args), 1, "shapeTool")) {
+        return shapes->front();
+    }
+#endif
+    return Occt::offsetFaces(solid, faces);
+}
+
+TopoDS_Shape Part::offsetWire(const TopoDS_Wire& wire, double distance)
+{
+#ifdef FC_USE_OCCT_WORKER
+    if (auto shapes
+        = tool(OcctWorker::Operation::Offset, "offsetWire", {wire, distance}, 1, "shapeTool")) {
+        return shapes->front();
+    }
+#endif
+    return Occt::offsetWire(wire, distance);
+}
+
+TopoDS_Shape Part::repairFace(const TopoDS_Face& face)
+{
+#ifdef FC_USE_OCCT_WORKER
+    if (auto shapes = tool(OcctWorker::Operation::Repair, "repairFace", {face}, 1, "shapeTool")) {
+        return shapes->front();
+    }
+#endif
+    return Occt::repairFace(face);
+}
+
+TopoDS_Wire Part::connectWire(const TopoDS_Wire& wire, double precision, const TopoDS_Face& face, bool sort)
+{
+    probe(
+        "shapeTool",
+        [&] { return Occt::Calls {{"connectWire", {wire, precision, face, sort}}}; },
+        false
+    );
+    return Occt::connectWire(wire, precision, face, sort);
+}
+
+TopoDS_Wire Part::joinWire(const TopoDS_Wire& wire, double tolerance)
+{
+    probe("shapeTool", [&] { return Occt::Calls {{"joinWire", {wire, tolerance}}}; }, false);
+    return Occt::joinWire(wire, tolerance);
+}
+
+void Part::probe(
+    [[maybe_unused]] const char* algorithm,
+    [[maybe_unused]] const std::function<Occt::Calls()>& calls,
+    [[maybe_unused]] bool script
+)
+{
+#ifdef FC_USE_OCCT_WORKER
+    if (OcctWorker::enabled(script ? OcctWorker::Operation::Script : OcctWorker::Operation::Repair)) {
+        std::optional<Occt::Reply> reply;
+        if (script) {
+            const LongRequest request("Computing shape...");
+            reply = send(request.client, algorithm, calls(), algorithm);
+        }
+        else {
+            reply = send(OcctWorker::applicationClient(), algorithm, calls(), algorithm);
+        }
         try {
             if (reply) {
                 checkModel(*reply);

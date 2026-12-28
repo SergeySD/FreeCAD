@@ -3,9 +3,6 @@
 
 #include <functional>
 #include <memory>
-#include <sstream>
-#include <BinXCAFDrivers_DocumentStorageDriver.hxx>
-#include <Standard_Failure.hxx>
 #include <XCAFApp_Application.hxx>
 #include <XCAFDoc_ShapeTool.hxx>
 #include <Mod/Import/App/DocumentReader.h>
@@ -23,13 +20,22 @@ std::string writeDocument(const Part::DocumentFile& file, const std::function<vo
     if (!Import::readFile(file, document, {}, configure)) {
         return {};
     }
-    // The format needs a stream with positions, so check the size afterwards.
-    std::ostringstream out;
-    const Handle(BinXCAFDrivers_DocumentStorageDriver) driver = new BinXCAFDrivers_DocumentStorageDriver;
-    driver->Write(document, out);
-    if (!out || driver->IsError()) {
-        throw Standard_Failure("Cannot store the document of the file");
+    return Import::storeDocument(document);
+}
+
+bool exportDocument(
+    const std::string& bytes,
+    const Part::DocumentTarget& target,
+    const std::function<void()>& configure
+)
+{
+    const auto application = XCAFApp_Application::GetApplication();
+    Handle(TDocStd_Document) document;
+    application->NewDocument(TCollection_ExtendedString("MDTV-CAF"), document);
+    const std::shared_ptr<void> close(nullptr, [&](void*) { application->Close(document); });
+    if (!Import::loadDocument(bytes, document)) {
+        throw Error(Failure::Invalid, "Malformed document");
     }
-    return std::move(out).str();
+    return Import::writeFile(target, document, configure);
 }
 }  // namespace OcctWorker

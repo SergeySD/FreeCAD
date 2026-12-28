@@ -47,6 +47,7 @@
 #include <Base/VectorPy.h>
 
 #include "OCCError.h"
+#include "OcctCalls.h"
 #include "PartPyCXX.h"
 #include "Tools.h"
 
@@ -251,23 +252,7 @@ PyObject* TopoShapeSolidPy::offsetFaces(PyObject* args) const
     Standard_Real offset;
 
     const TopoDS_Shape& shape = getTopoShapePtr()->getShape();
-    BRepOffset_MakeOffset builder;
-    // Set here an offset value higher than the tolerance
-    builder.Initialize(
-        shape,
-        1.0,
-        Precision::Confusion(),
-        BRepOffset_Skin,
-        Standard_False,
-        Standard_False,
-        GeomAbs_Intersection
-    );
-    TopExp_Explorer xp(shape, TopAbs_FACE);
-    while (xp.More()) {
-        // go through all faces and set offset to zero
-        builder.SetOffsetOnFace(TopoDS::Face(xp.Current()), 0.0);
-        xp.Next();
-    }
+    std::vector<std::pair<TopoDS_Shape, double>> faces;
 
     bool paramOK = false;
     if (PyArg_ParseTuple(args, "Od", &obj, &offset)) {
@@ -278,7 +263,7 @@ PyObject* TopoShapeSolidPy::offsetFaces(PyObject* args) const
                 // set offset of the requested faces
                 const TopoDS_Shape& face
                     = static_cast<TopoShapePy*>((*it).ptr())->getTopoShapePtr()->getShape();
-                builder.SetOffsetOnFace(TopoDS::Face(face), offset);
+                faces.emplace_back(face, offset);
             }
         }
     }
@@ -293,7 +278,7 @@ PyObject* TopoShapeSolidPy::offsetFaces(PyObject* args) const
                 const TopoDS_Shape& face
                     = static_cast<TopoShapePy*>((*it).first.ptr())->getTopoShapePtr()->getShape();
                 Standard_Real value = (double)Py::Float((*it).second.ptr());
-                builder.SetOffsetOnFace(TopoDS::Face(face), value);
+                faces.emplace_back(face, value);
             }
         }
     }
@@ -304,10 +289,8 @@ PyObject* TopoShapeSolidPy::offsetFaces(PyObject* args) const
     }
 
     try {
-        builder.MakeOffsetShape();
-        const TopoDS_Shape& offsetshape = builder.Shape();
         TopoShape res;
-        res.setShape(offsetshape);
+        res.setShape(Part::offsetFaces(shape, faces));
         return Py::new_reference_to(shape2pyshape(res));
     }
     catch (Standard_Failure& e) {

@@ -88,6 +88,7 @@
 #include "FaceMaker.h"
 #include "Geometry2d.h"
 #include "OCCError.h"
+#include "OcctCalls.h"
 #include "PartPyCXX.h"
 #include "SurfaceMapper.h"
 #include "Tools.h"
@@ -688,38 +689,7 @@ PyObject* TopoShapeFacePy::validate(PyObject* args)
         const TopoDS_Face& face = TopoDS::Face(getTopoShapePtr()->getShape());
         BRepCheck_Analyzer aChecker(face);
         if (!aChecker.IsValid()) {
-            TopoDS_Wire outerwire = BRepTools::OuterWire(face);
-            TopTools_IndexedMapOfShape myMap;
-            myMap.Add(outerwire);
-
-            TopExp_Explorer xp(face, TopAbs_WIRE);
-            ShapeFix_Wire fix;
-            fix.SetFace(face);
-            fix.Load(outerwire);
-            fix.Perform();
-            BRepBuilderAPI_MakeFace mkFace(fix.WireAPIMake());
-            while (xp.More()) {
-                if (!myMap.Contains(xp.Current())) {
-                    fix.Load(TopoDS::Wire(xp.Current()));
-                    fix.Perform();
-                    mkFace.Add(fix.WireAPIMake());
-                }
-                xp.Next();
-            }
-
-            aChecker.Init(mkFace.Face());
-            if (!aChecker.IsValid()) {
-                ShapeFix_Shape fix(mkFace.Face());
-                fix.SetPrecision(Precision::Confusion());
-                fix.SetMaxTolerance(Precision::Confusion());
-                fix.Perform();
-                fix.FixWireTool()->Perform();
-                fix.FixFaceTool()->Perform();
-                getTopoShapePtr()->setShape(fix.Shape());
-            }
-            else {
-                getTopoShapePtr()->setShape(mkFace.Face());
-            }
+            getTopoShapePtr()->setShape(repairFace(face));
         }
 
         Py_Return;

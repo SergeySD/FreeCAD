@@ -45,6 +45,7 @@
 #include <ShapeFix_Wire.hxx>
 
 #include "ExtrusionHelper.h"
+#include "OcctCalls.h"
 #include "TopoShape.h"
 #include "BRepOffsetAPI_MakeOffsetFix.h"
 #include "OcctFaultHandler.h"
@@ -654,12 +655,7 @@ void ExtrusionHelper::makeElementDraft(
     }
 
     if (shape.shapeType() == TopAbs_WIRE) {
-        ShapeFix_Wire aFix;
-        aFix.Load(TopoDS::Wire(shape.getShape()));
-        aFix.FixReorder();
-        aFix.FixConnected();
-        aFix.FixClosed();
-        sourceWire.setShape(aFix.Wire());
+        sourceWire.setShape(connectWire(TopoDS::Wire(shape.getShape()), Precision::Confusion()));
         sourceWire.Tag = shape.Tag;
         sourceWire.mapSubElement(shape);
     }

@@ -65,6 +65,7 @@
 #include <Gui/Selection/Selection.h>
 #include <Gui/ViewProvider.h>
 #include <Gui/WaitCursor.h>
+#include <Mod/Part/App/OcctCalls.h>
 #include <Mod/Part/App/PartFeature.h>
 
 #include "TaskCheckGeometry.h"
@@ -811,42 +812,29 @@ int TaskCheckGeometryResults::goBOPSingleCheck(
     // BOPAlgo_ArgumentAnalyzer can check 2 objects with respect to a boolean op.
     // this is left for another time.
     TopoDS_Shape BOPCopy = BRepBuilderAPI_Copy(shapeIn).Shape();
-    BOPAlgo_ArgumentAnalyzer BOPCheck;
-
-#if OCC_VERSION_HEX < 0x070600
-    BOPCheck.SetProgressIndicator(theScope);
-#else
     Q_UNUSED(theScope)
-#endif  // 0x070600
-
-
-    BOPCheck.SetShape1(BOPCopy);
-    // all settings are false by default. so only turn on what we want.
-    BOPCheck.ArgumentTypeMode() = argumentTypeMode;
-    BOPCheck.SelfInterMode() = selfInterMode;
-    BOPCheck.SmallEdgeMode() = smallEdgeMode;
-    BOPCheck.RebuildFaceMode() = rebuildFaceMode;
-    BOPCheck.ContinuityMode() = continuityMode;
-
-    BOPCheck.SetParallelMode(!runSingleThreaded);  // this doesn't help for speed right now(occt 6.9.1).
-    BOPCheck.SetRunParallel(!runSingleThreaded);  // performance boost, use all available cores
-    BOPCheck.TangentMode() = tangentMode;         // these 4 new tests add about 5% processing time.
-    BOPCheck.MergeVertexMode() = mergeVertexMode;
-    BOPCheck.MergeEdgeMode() = mergeEdgeMode;
-    BOPCheck.CurveOnSurfaceMode() = curveOnSurfaceMode;
-
-#ifdef FC_DEBUG
-    Base::TimeElapsed start_time;
-#endif
-
-    BOPCheck.Perform();
-
-#ifdef FC_DEBUG
-    float bopAlgoTime = Base::TimeElapsed::diffTimeF(start_time, Base::TimeElapsed());
-    std::cout << std::endl << "BopAlgo check time is: " << bopAlgoTime << std::endl << std::endl;
-#endif
-
-    if (!BOPCheck.HasFaulty()) {
+    std::vector<Part::BooleanFault> faults;
+    QString failure;
+    try {
+        faults = Part::checkForBoolean(
+            BOPCopy,
+            {.argumentType = argumentTypeMode,
+             .selfIntersection = selfInterMode,
+             .smallEdge = smallEdgeMode,
+             .rebuildFace = rebuildFaceMode,
+             .continuity = continuityMode,
+             .tangent = tangentMode,
+             .mergeVertex = mergeVertexMode,
+             .mergeEdge = mergeEdgeMode,
+             .curveOnSurface = curveOnSurfaceMode,
+             .parallel = !runSingleThreaded}
+        );
+    }
+    catch (const Base::Exception& e) {
+        // The other selected shapes still need their check.
+        failure = QString::fromUtf8(e.what());
+    }
+    if (faults.empty() && failure.isEmpty()) {
         return 0;
     }
 
@@ -855,7 +843,7 @@ int TaskCheckGeometryResults::goBOPSingleCheck(
     entry->shape = BOPCopy;  // this will cause a problem, with existing entry. i.e. entry is true.
     entry->name = baseName;
     entry->type = shapeEnumToString(shapeIn.ShapeType());
-    entry->error = QObject::tr("Invalid");
+    entry->error = failure.isEmpty() ? QObject::tr("Invalid") : failure;
     reportViewStrings.append(
         entry->name + QLatin1String(" | ") + entry->type + QLatin1String(" | ") + entry->error
     );
@@ -864,21 +852,14 @@ int TaskCheckGeometryResults::goBOPSingleCheck(
     goSetupResultBoundingBox(entry);
     theRoot->children.push_back(entry);
 
-    const BOPAlgo_ListOfCheckResult& BOPResults = BOPCheck.GetCheckResult();
-    BOPAlgo_ListIteratorOfListOfCheckResult BOPResultsIt(BOPResults);
-    for (; BOPResultsIt.More(); BOPResultsIt.Next()) {
-        const BOPAlgo_CheckResult& current = BOPResultsIt.Value();
-        const TopTools_ListOfShape& faultyShapes1 = current.GetFaultyShapes1();
-        TopTools_ListIteratorOfListOfShape faultyShapes1It(faultyShapes1);
-
-        for (; faultyShapes1It.More(); faultyShapes1It.Next()) {
-            const TopoDS_Shape& faultyShape = faultyShapes1It.Value();
+    for (const auto& fault : faults) {
+        for (const auto& faultyShape : fault.shapes) {
             ResultEntry* faultyEntry = new ResultEntry();
             faultyEntry->parent = entry;
             faultyEntry->shape = faultyShape;
             faultyEntry->buildEntryName();
             faultyEntry->type = shapeEnumToString(faultyShape.ShapeType());
-            faultyEntry->error = getBOPCheckString(current.GetCheckStatus());
+            faultyEntry->error = getBOPCheckString(static_cast<BOPAlgo_CheckStatus>(fault.status));
             reportViewStrings.append(
                 QLatin1String("  ") + faultyEntry->name + QLatin1String(" | ") + faultyEntry->error
             );

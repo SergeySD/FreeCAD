@@ -2,6 +2,7 @@
 #include "OcctRepair.h"
 
 #include <BRepAlgo.hxx>
+#include <BRepBuilderAPI_Copy.hxx>
 #include <BRepBuilderAPI_MakeSolid.hxx>
 #include <BRepBuilderAPI_NurbsConvert.hxx>
 #include <BRepBuilderAPI_Sewing.hxx>
@@ -241,6 +242,19 @@ RepairResult repair(
         }
         case Repair::ToNurbs:
             return {BRepBuilderAPI_NurbsConvert(shapes.at(0)).Shape(), {}};
+        case Repair::FindFixable: {
+            std::vector<int> states;
+            for (const auto& shape : shapes) {
+                // The fix can change its input, even if it fails.
+                const TopoDS_Shape copy = BRepBuilderAPI_Copy(shape).Shape();
+                ShapeFix_Shape fix(copy);
+                fix.Perform();
+                states.push_back(
+                    !fix.Shape().IsSame(copy) && BRepCheck_Analyzer(fix.Shape()).IsValid()
+                );
+            }
+            return {{}, states};
+        }
     }
     throw Standard_Failure("Unknown repair operation");
 }

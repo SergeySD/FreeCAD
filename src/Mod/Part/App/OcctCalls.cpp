@@ -11,6 +11,7 @@
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepFeat_MakePrism.hxx>
+#include <BRepFeat_SplitShape.hxx>
 #include <BRepOffsetAPI_MakeFilling.hxx>
 #include <BRepOffsetAPI_MakePipeShell.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
@@ -59,6 +60,11 @@
 namespace Part::Occt
 {
 std::string (*documentReader)(const DocumentFile& file, const std::function<void()>& configure) = nullptr;
+bool (*documentWriter)(
+    const std::string& document,
+    const DocumentTarget& target,
+    const std::function<void()>& configure
+) = nullptr;
 
 namespace
 {
@@ -412,6 +418,50 @@ Reply replayDocument(const Calls& calls)
     return withMessages([&](Reply& reply) {
         reply.document = documentReader(file, [&] { configureReaders(calls); });
     });
+}
+
+// The counts are the status of the writer.
+Reply replayWrite(const Calls& calls)
+{
+    IGESControl_Controller::Init();
+    STEPControl_Controller::Init();
+    configureReaders(calls);
+    const auto& args = calls.back().args;
+    return withMessages([&](Reply& reply) {
+        const auto status = Occt::writeFile(
+            shape(args.at(0)),
+            std::get<std::string>(args.at(1)),
+            static_cast<FileKind>(integer(args.at(2))),
+            {number(args.at(3)), number(args.at(4))}
+        );
+        reply.counts = {int(status)};
+    });
+}
+
+Reply replayDocumentWrite(const Calls& calls, const std::string& document)
+{
+    if (!documentWriter) {
+        throw Standard_NotImplemented("No writer for documents");
+    }
+    const auto& args = calls.back().args;
+    const DocumentTarget target {
+        std::get<std::string>(args.at(0)),
+        static_cast<FileKind>(integer(args.at(1))),
+        std::get<std::string>(args.at(2)),
+        std::get<std::string>(args.at(3)),
+        std::get<std::string>(args.at(4)),
+        flag(args.at(5)),
+    };
+    return withMessages([&](Reply& reply) {
+        reply.counts = {documentWriter(document, target, [&] { configureReaders(calls); })};
+    });
+}
+
+Reply replaySplit(const Calls& calls)
+{
+    BRepFeat_SplitShape maker;
+    applySplit(maker, calls);
+    return {};
 }
 
 Reply replayTool(const Calls& calls)
@@ -815,6 +865,32 @@ void applyFeaturePrism(BRepFeat_MakePrism& maker, const Calls& calls)
     }
 }
 
+void applySplit(BRepFeat_SplitShape& maker, const Calls& calls)
+{
+    for (const auto& [name, args] : calls) {
+        const auto& first = shape(args.at(0));
+        if (name == "init") {
+            maker.Init(first);
+            maker.SetCheckInterior(flag(args.at(1)));
+            continue;
+        }
+        const auto& second = shape(args.at(1));
+        if (second.ShapeType() == TopAbs_EDGE) {
+            maker.Add(TopoDS::Edge(first), TopoDS::Edge(second));
+        }
+        else if (first.ShapeType() == TopAbs_EDGE) {
+            maker.Add(TopoDS::Edge(first), TopoDS::Face(second));
+        }
+        else if (first.ShapeType() == TopAbs_WIRE) {
+            maker.Add(TopoDS::Wire(first), TopoDS::Face(second));
+        }
+        else {
+            maker.Add(TopoDS::Compound(first), TopoDS::Face(second));
+        }
+    }
+    maker.Build();
+}
+
 void applyHiddenLines(HLRBRep_Algo& algo, const Calls& calls)
 {
     for (const auto& call : calls) {
@@ -888,12 +964,15 @@ TopTools_IndexedMapOfShape pipeSources(const Calls& calls)
     return sources;
 }
 
-Reply replay(const std::string& algorithm, const Calls& calls)
+Reply replay(const std::string& algorithm, const Calls& calls, const std::string& document)
 {
     static const std::map<std::string, Reply (*)(const Calls&)> algorithms {
         {"read", replayRead},
         {"document", replayDocument},
         {"tool", replayTool},
+        {"write", replayWrite},
+        {"shapeTool", replayShapeTool},
+        {"splitShape", replaySplit},
         {"pipeShell", replayPipeShell},
         {"filling", replayFilling},
         {"unify", replayUnify},
@@ -909,6 +988,9 @@ Reply replay(const std::string& algorithm, const Calls& calls)
         {"reshape", replayReshape},
     };
     try {
+        if (algorithm == "writeDocument") {
+            return replayDocumentWrite(calls, document);
+        }
         return algorithms.at(algorithm)(calls);
     }
     catch (const Standard_Failure&) {

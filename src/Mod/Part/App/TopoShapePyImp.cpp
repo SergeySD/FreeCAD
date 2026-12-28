@@ -95,6 +95,7 @@
 
 #include "OCCError.h"
 #include "OcctIsolation.h"
+#include "OcctProbes.h"
 #include "ShapeRepair.h"
 #include "PartPyCXX.h"
 #include "ShapeMapHasher.h"
@@ -1786,28 +1787,26 @@ PyObject* TopoShapePy::project(PyObject* args) const
 {
     PyObject* obj;
 
-    BRepAlgo_NormalProjection algo;
-    algo.Init(this->getTopoShapePtr()->getShape());
     if (!PyArg_ParseTuple(args, "O", &obj)) {
         return nullptr;
     }
 
     try {
+        std::vector<TopoDS_Shape> shapes;
         Py::Sequence list(obj);
         for (Py::Sequence::iterator it = list.begin(); it != list.end(); ++it) {
             if (PyObject_TypeCheck((*it).ptr(), &(Part::TopoShapePy::Type))) {
                 const TopoDS_Shape& shape
                     = static_cast<TopoShapePy*>((*it).ptr())->getTopoShapePtr()->getShape();
-                algo.Add(shape);
+                shapes.push_back(shape);
             }
         }
 
-        algo.Compute3d(Standard_True);
-        algo.SetLimit(Standard_True);
-        algo.SetParams(1.e-6, 1.e-6, GeomAbs_C1, 14, 10000);
-        // algo.SetDefaultParams();
-        algo.Build();
-        return new TopoShapePy(new TopoShape(algo.Projection()));
+        return new TopoShapePy(new TopoShape(projectOnto(this->getTopoShapePtr()->getShape(), shapes)));
+    }
+    catch (const OcctWorkerFailure& e) {
+        PyErr_SetString(PartExceptionOCCError, e.GetMessageString());
+        return nullptr;
     }
     catch (Standard_Failure&) {
         PyErr_SetString(PartExceptionOCCError, "Failed to project shape");
@@ -2312,6 +2311,7 @@ PyObject* TopoShapePy::fixTolerance(PyObject* args) const
             return nullptr;
         }
 
+        probeFix("ShapeFix_ShapeTolerance", "setTolerance", {shape, value, int(shapetype)});
         ShapeFix_ShapeTolerance fix;
         fix.SetTolerance(shape, value, shapetype);
         Py_Return;
@@ -2340,6 +2340,7 @@ PyObject* TopoShapePy::limitTolerance(PyObject* args) const
             return nullptr;
         }
 
+        probeFix("ShapeFix_ShapeTolerance", "limitTolerance", {shape, tmin, tmax, int(shapetype)});
         ShapeFix_ShapeTolerance fix;
         Standard_Boolean ok = fix.LimitTolerance(shape, tmin, tmax, shapetype);
         return PyBool_FromLong(ok ? 1 : 0);

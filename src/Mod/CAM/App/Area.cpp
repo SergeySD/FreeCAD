@@ -61,6 +61,7 @@ using namespace std;
 #include <HLRAlgo_Projector.hxx>
 #include <Precision.hxx>
 #include <ShapeAnalysis_FreeBounds.hxx>
+#include <Mod/Part/App/OcctCalls.h>
 #include <Mod/Part/App/ShapeAnalysis_FreeBoundsFix.h>
 #include <ShapeExtend_WireData.hxx>
 #include <ShapeFix_ShapeTolerance.hxx>
@@ -1300,7 +1301,7 @@ struct WireJoiner
     {
         // Note on tolerance: It seems OCC projector sometimes mess up the
         // tolerance of edges which are supposed to be connected. So use a
-        // lesser precision below, and call makeCleanWire to fix the tolerance
+        // lesser precision below, and call Part::joinWire() to fix the tolerance
 
         // Order by position in `edges` instead of pointer address, so the resulting wire
         // starts in a stable location
@@ -1457,7 +1458,7 @@ struct WireJoiner
                     }
                 }
                 // TechDraw even uses 0.1 as tolerance. Really? Why?
-                TopoDS_Wire wire = makeCleanWire(wireData, 0.01);
+                TopoDS_Wire wire = Part::joinWire(wireData->Wire(), 0.01);
                 if (!BRep_Tool::IsClosed(wire)) {
                     FC_WARN("failed to close some projection wire");
                     Area::showShape(wire, "failed");
@@ -1479,33 +1480,6 @@ struct WireJoiner
             }
         }
         return skips;
-    }
-
-    //! make a clean wire with sorted, oriented, connected, etc edges
-    // Copied from TechDraw::EdgeWalker
-    static TopoDS_Wire makeCleanWire(Handle(ShapeExtend_WireData) wireData, double tol)
-    {
-        TopoDS_Wire result;
-        BRepBuilderAPI_MakeWire mkWire;
-        ShapeFix_ShapeTolerance sTol;
-
-        Handle(ShapeFix_Wire) fixer = new ShapeFix_Wire;
-        fixer->Load(wireData);
-        fixer->Perform();
-        fixer->FixReorder();
-        fixer->SetMaxTolerance(tol);
-        fixer->ClosedWireMode() = Standard_True;
-        fixer->FixConnected(Precision::Confusion());
-        fixer->FixClosed(Precision::Confusion());
-
-        for (int i = 1; i <= wireData->NbEdges(); i++) {
-            TopoDS_Edge edge = fixer->WireData()->Edge(i);
-            sTol.SetTolerance(edge, tol, TopAbs_VERTEX);
-            mkWire.Add(edge);
-        }
-
-        result = mkWire.Wire();
-        return result;
     }
 };
 

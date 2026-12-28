@@ -16,6 +16,11 @@
 #include <GProp_GProps.hxx>
 #include <gp_Pln.hxx>
 #include <numbers>
+#include <utility>
+
+#ifdef FCOW_TEST_PROGRAM
+# include <Mod/Part/Worker/PartBridge.h>
+#endif
 
 // NOLINTBEGIN(readability-magic-numbers,cppcoreguidelines-avoid-magic-numbers)
 
@@ -49,6 +54,8 @@ protected:
     static void SetUpTestSuite()
     {
         tests::initApplication();
+        // Without the types of Part a face maker does not know its operation.
+        Base::Interpreter().runString("import Part");
     }
 
     void SetUp() override
@@ -414,7 +421,14 @@ TEST_F(FaceMakerBullseyeTest, oversizedCallRunsLocally)
     const auto face = Part::surface({SurfaceOp::SimpleFaces, {wire}, {1}, {}}, "face maker");
     // This operation ignores the numbers. They only exceed the size limit of a request.
     const SurfaceCall call {SurfaceOp::FixFaces, {face.results[0][0]}, {}, std::vector<double>(5000000)};
+#ifdef FCOW_TEST_PROGRAM
+    // The real limit of a request is too large for a test.
+    const auto before = std::exchange(OcctWorker::maxMetadata, 8 * 1024 * 1024);
+#endif
     const auto reply = Part::surface(call, "face repair");
+#ifdef FCOW_TEST_PROGRAM
+    OcctWorker::maxMetadata = before;
+#endif
     EXPECT_TRUE(reply.shapes[0].IsSame(call.shapes[0]));
     EXPECT_NEAR(faceArea(reply.results[0][0]), 100.0, 1e-6);
 }

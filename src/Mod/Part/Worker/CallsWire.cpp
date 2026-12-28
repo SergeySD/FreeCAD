@@ -117,7 +117,7 @@ try {
         }
     }
     require(!calls.empty());
-    auto result = Part::Occt::replay(data.at("algorithm").get<std::string>(), calls);
+    auto result = Part::Occt::replay(data.at("algorithm").get<std::string>(), calls, document);
     if (result.error) {
         try {
             std::rethrow_exception(result.error);

@@ -74,6 +74,11 @@ struct Tools
         const Handle(TDocStd_Document) & document,
         const Message_ProgressRange& progress
     );
+    /// The same for a writer. Return false if OCCT cannot write the file.
+    static bool writeDocument(
+        const Part::DocumentTarget& target,
+        const Handle(TDocStd_Document) & document
+    );
     static Base::Color convertColor(const Quantity_ColorRGBA& rgba);
     static Quantity_ColorRGBA convertColor(const Base::Color& col);
     static std::string labelName(TDF_Label label);

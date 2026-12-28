@@ -11,6 +11,8 @@
 namespace OcctWorker
 {
 std::string writeDocument(const Part::DocumentFile& file, const std::function<void()>& configure);
+bool exportDocument(const std::string& bytes, const Part::DocumentTarget& target,
+                    const std::function<void()>& configure);
 }
 
 namespace
@@ -69,6 +71,7 @@ int main(int argc, char** argv)
         return 1;
     }
     Part::Occt::documentReader = writeDocument;
+    Part::Occt::documentWriter = exportDocument;
     try {
         for (unsigned count = 1; ; ++count) {
             if (count > 1) {

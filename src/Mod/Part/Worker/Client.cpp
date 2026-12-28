@@ -390,10 +390,11 @@ Part::SurfaceReply Client::surface(const Part::SurfaceCall& call) const
     return compute(surfaceRequest(nextId.fetch_add(1), call)).surface;
 }
 
-Part::Occt::Reply Client::calls(const std::string& algorithm, const Part::Occt::Calls& calls) const
+Part::Occt::Reply Client::calls(const std::string& algorithm, const Part::Occt::Calls& calls,
+                                std::string document) const
 {
     checkCancellation();
-    return compute(callsRequest(nextId.fetch_add(1), algorithm, calls)).calls;
+    return compute(callsRequest(nextId.fetch_add(1), algorithm, calls, std::move(document))).calls;
 }
 
 Result Client::offset(const TopoDS_Shape& source, const Offset& params) const

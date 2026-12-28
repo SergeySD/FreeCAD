@@ -36,6 +36,7 @@ enum class Repair
     RemoveInternalWires,  // Minimum area
     RemoveSmallEdges,     // Tolerance
     ToNurbs,
+    FindFixable,  // A state per shape: 1 if TopoShape::fix() changes it to a valid shape
 };
 
 struct RepairResult

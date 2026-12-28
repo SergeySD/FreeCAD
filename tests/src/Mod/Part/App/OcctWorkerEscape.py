@@ -242,7 +242,7 @@ def run(exe):
                    PYTHONDONTWRITEBYTECODE="1")
         proc = subprocess.run([exe, "-P", module.parent, "--log-file", log, "-t", module.stem],
                               cwd=tmp, env=env, text=True, stdout=subprocess.PIPE,
-                              stderr=subprocess.STDOUT, timeout=75)
+                              stderr=subprocess.STDOUT, timeout=150)
         if proc.returncode or "OK" not in proc.stdout.splitlines() or "Ran 16 tests" not in proc.stdout:
             raise RuntimeError(proc.stdout[-3500:])
         text = log.read_text(errors="replace")

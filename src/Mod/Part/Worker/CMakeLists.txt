@@ -10,7 +10,7 @@ list(TRANSFORM surface_algo PREPEND ../App/)
 set(occt_calls ${CMAKE_CURRENT_SOURCE_DIR}/../App/OcctCalls)
 add_library(OcctWorkerProtocol STATIC Protocol.cpp Geometry.cpp ${offset_fix}.cpp ${occt_algo}.cpp ${occt_repair}
     ${occt_solids}.cpp ${surface_algo} CallsWire.cpp ${occt_calls}.cpp
-    ../App/OcctProbes.cpp)
+    ../App/OcctProbes.cpp ../App/OcctShapeTools.cpp)
 target_compile_definitions(OcctWorkerProtocol PRIVATE PartExport=)
 target_include_directories(OcctWorkerProtocol PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_BINARY_DIR}/src)
 target_include_directories(OcctWorkerProtocol SYSTEM PUBLIC ${OCC_INCLUDE_DIR} ${nlohmann_json_INCLUDE_DIRS})
@@ -28,7 +28,7 @@ set(worker_sources Protocol.cpp Protocol.h Geometry.cpp Geometry.h Client.cpp Cl
     ../App/OcctSolids.cpp ../App/OcctSolids.h
     ${surface_algo} ../App/CurveAlgo.h ../App/ShapeAnalysis_FreeBoundsFix.h
     ../App/SurfaceAlgo.h ../App/SurfaceAlgoImpl.h ../App/WireJoinerCore.h
-    CallsWire.cpp CallsWire.h ../App/OcctCalls.cpp ../App/OcctCalls.h ../App/OcctProbes.cpp ../App/OcctProbes.h WriteDocument.cpp
+    CallsWire.cpp CallsWire.h ../App/OcctCalls.cpp ../App/OcctCalls.h ../App/OcctProbes.cpp ../App/OcctProbes.h ../App/OcctShapeTools.cpp WriteDocument.cpp
     ../../Import/App/DocumentReader.cpp ../../Import/App/DocumentReader.h)
 set(worker_hashes "")
 foreach(source IN LISTS worker_sources)

@@ -75,6 +75,7 @@
 #include <Base/VectorPy.h>
 
 #include "BSplineSurfacePy.h"
+#include "OcctProbes.h"
 #include "edgecluster.h"
 #include "FaceMaker.h"
 #include "GeometryCurvePy.h"
@@ -373,8 +374,16 @@ private:
         }
 
         TopoDS_Shape sh = static_cast<TopoShapePy*>(shape)->getTopoShapePtr()->getShape();
-        bool ok = ShapeFix::SameParameter(sh, Base::asBoolean(enforce), prec);
-        return Py::Boolean(ok);
+        return Part::pyWrapCppExceptions(
+            [&]() -> Py::Object {
+                probe("shapeTool", [&] {
+                    return Occt::Calls {{"sameParameter", {sh, Base::asBoolean(enforce), prec}}};
+                });
+                return Py::Boolean(ShapeFix::SameParameter(sh, Base::asBoolean(enforce), prec));
+            },
+            Part::PartExceptionOCCError,
+            true
+        );
     }
     Py::Object encodeRegularity(const Py::Tuple& args)
     {
@@ -385,8 +394,15 @@ private:
         }
 
         TopoDS_Shape sh = static_cast<TopoShapePy*>(shape)->getTopoShapePtr()->getShape();
-        ShapeFix::EncodeRegularity(sh, tolang);
-        return Py::None();
+        return Part::pyWrapCppExceptions(
+            [&]() -> Py::Object {
+                probe("shapeTool", [&] { return Occt::Calls {{"encodeRegularity", {sh, tolang}}}; });
+                ShapeFix::EncodeRegularity(sh, tolang);
+                return Py::None();
+            },
+            Part::PartExceptionOCCError,
+            true
+        );
     }
     Py::Object removeSmallEdges(const Py::Tuple& args)
     {
@@ -415,9 +431,15 @@ private:
         }
 
         TopoDS_Shape sh = static_cast<TopoShapePy*>(shape)->getTopoShapePtr()->getShape();
-        Handle(ShapeBuild_ReShape) reshape = new ShapeBuild_ReShape();
-        bool ok = ShapeFix::FixVertexPosition(sh, tol, reshape);
-        return Py::Boolean(ok);
+        return Part::pyWrapCppExceptions(
+            [&]() -> Py::Object {
+                probe("shapeTool", [&] { return Occt::Calls {{"fixVertexPosition", {sh, tol}}}; });
+                Handle(ShapeBuild_ReShape) reshape = new ShapeBuild_ReShape();
+                return Py::Boolean(ShapeFix::FixVertexPosition(sh, tol, reshape));
+            },
+            Part::PartExceptionOCCError,
+            true
+        );
     }
     Py::Object leastEdgeSize(const Py::Tuple& args)
     {
@@ -2206,8 +2228,7 @@ private:
             std::vector<TopoShape> sources;
             sources.push_back(*static_cast<TopoShapePy*>(shape)->getTopoShapePtr());
             TopoDS_Shape initShape = static_cast<TopoShapePy*>(shape)->getTopoShapePtr()->getShape();
-            BRepFeat_SplitShape splitShape(initShape);
-            splitShape.SetCheckInterior(Base::asBoolean(checkInterior));
+            Occt::Calls calls {{"init", {initShape, Base::asBoolean(checkInterior)}}};
 
             Py::Sequence seq(list);
             for (Py::Sequence::iterator it = seq.begin(); it != seq.end(); ++it) {
@@ -2221,33 +2242,25 @@ private:
                     throw Py::RuntimeError("Cannot add null shape");
                 }
                 if (shape2.ShapeType() == TopAbs_FACE) {
-                    if (shape1.ShapeType() == TopAbs_EDGE) {
-                        splitShape.Add(TopoDS::Edge(shape1), TopoDS::Face(shape2));
-                    }
-                    else if (shape1.ShapeType() == TopAbs_WIRE) {
-                        splitShape.Add(TopoDS::Wire(shape1), TopoDS::Face(shape2));
-                    }
-                    else if (shape1.ShapeType() == TopAbs_COMPOUND) {
-                        splitShape.Add(TopoDS::Compound(shape1), TopoDS::Face(shape2));
-                    }
-                    else {
+                    if (shape1.ShapeType() != TopAbs_EDGE && shape1.ShapeType() != TopAbs_WIRE
+                        && shape1.ShapeType() != TopAbs_COMPOUND) {
                         throw Py::TypeError("First item in tuple must be Edge, Wire or Compound");
                     }
                 }
                 else if (shape2.ShapeType() == TopAbs_EDGE) {
-                    if (shape1.ShapeType() == TopAbs_EDGE) {
-                        splitShape.Add(TopoDS::Edge(shape1), TopoDS::Edge(shape2));
-                    }
-                    else {
+                    if (shape1.ShapeType() != TopAbs_EDGE) {
                         throw Py::TypeError("First item in tuple must be Edge");
                     }
                 }
                 else {
                     throw Py::TypeError("Second item in tuple must be Face or Edge");
                 }
+                calls.push_back({"add", {shape1, shape2}});
             }
 
-            splitShape.Build();
+            probe("splitShape", [&] { return calls; });
+            BRepFeat_SplitShape splitShape;
+            Occt::applySplit(splitShape, calls);
             const TopTools_ListOfShape& d = splitShape.DirectLeft();
             const TopTools_ListOfShape& l = splitShape.Left();
 

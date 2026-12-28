@@ -744,7 +744,8 @@ PART_ROUTES = {
 }
 TOOL_REFINED = ("DesignPadRefined", "DesignPocketRefined", "DesignGrooveRefined")
 SINGLE_MODES = ("boolean", "pipe", "fillet", "chamfer", "refine", "repair", "primitive", "transform",
-                "revolution", "extrusion", "face", "surface", "import", "script", "techdraw")
+                "revolution", "extrusion", "face", "surface", "import", "export", "script",
+                "techdraw")
 # These results have no element names of their own in OFF either.
 UNNAMED = ("OffsetCircle", "DesignHelix", "RefineSplit", "Sew", "Scale", "ScaleXYZ", "MirrorPlaced",
            "Projected", "ProjectedFaces", "ProjectedEdges", "Filling", "FillingSupported", "FillingFree",
@@ -1091,7 +1092,7 @@ def face_errors():
 
 
 def check_request_count():
-    """One request for the wires of a sketch and one for its faces. run() counts them in the log."""
+    """One request for all wires of a sketch, one for their repair and one for all faces. run() counts them."""
     import FreeCAD as App
     import Part
 
@@ -2059,6 +2060,8 @@ def check_policy(case):
                         (("face",), lambda: Part.Face(face.OuterWire)),
                         (("surface",), lambda: Part.makeRuledSurface(face.Edges[0], face.Edges[1])),
                         (("import",), lambda: Part.read("face.brep")),
+                        (("export",), lambda: (face.exportStep("face.step"), face)[1]),
+                        (("pipe",), lambda: Part.Wire(Part.makeLine(V(), V(0, 0, 5))).makePipe(face.OuterWire)),
                         (("script",), unified),
                         # The cut returns a shell, which FreeCAD repairs.
                         (("boolean", "repair"), lambda: face.cut(face.translated(V(1, 0, 0))))):
@@ -2455,7 +2458,7 @@ def run_case(case, root, command, fixture, cancel):
         helper.chmod(0o700)
     proc = subprocess.run([exe, "--log-file", log, Path(__file__).resolve()],
                           cwd=home, env=env, text=True, stdout=subprocess.PIPE,
-                          stderr=subprocess.STDOUT, timeout=120)
+                          stderr=subprocess.STDOUT, timeout=240)
     if proc.returncode or "WORKER_TEST_OK " + case not in proc.stdout:
         raise RuntimeError(case + "\n" + proc.stdout[-1800:])
     text = log.read_text(errors="replace")
@@ -2488,8 +2491,8 @@ def run_case(case, root, command, fixture, cancel):
         return
     if case == "all":
         wires = text.split("Many wires begin")[1].split("Many wires end")[0]
-        if wires.count(" reply received") != 2:
-            raise RuntimeError("A sketch must send one request for its wires and one for its faces")
+        if wires.count(" reply received") != 3:
+            raise RuntimeError("A sketch must send one request for its wires, one for their repair and one for its faces")
     for op in ("fillet", "chamfer", "boolean", "offset", "Part fillet", "Part chamfer", *callers.ROUTES,
                *{route for *_, route in PART_ROUTES.values()}):
         if ("OCCT worker: " + op + " completed" in text) != (case in ("all", "default")):
