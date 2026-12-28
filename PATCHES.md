@@ -4,7 +4,8 @@ This file records why each patch exists and how it was made, so a patch can be
 recreated by hand if a rebase becomes too hard. The patches are applied in the
 order of `patches.txt` on top of `origin/releases/FreeCAD-26-3`. Patches 18 and 22 depend on patch 3, patches 19 and 20 depend on patch 18, and
 patch 21 depends on patch 20, and patch 23 depends on patch 21. Patch 25 depends on patch 23,
-patch 26 on patch 25, patch 27 on `patch/dressup-outside-body`, and patch 28 on patch 23. The rebuild script snapshots the parent revisions
+patch 26 on patch 25, patch 27 on `patch/dressup-outside-body`, and patch 28 on patch 23. Patch 33 depends on
+the full stack before it (`stack` in `patch_parent`). The rebuild script snapshots the parent revisions
 before rebasing and replays only each branch's own commits.
 
 Status: patches 1-5, 7-13 and 15-17 are not merged upstream (2026-12-25). Patches 6 and
@@ -661,6 +662,35 @@ Tests for two fixes from the 26.3 release branch. Run FreeCAD with `-t TestMater
 to verify display mode selection under a temporary translator, and with
 `-t bimtests.TestArchFence` to check wire creation from a path consisting of a single edge.
 This patch depends only on the release branch.
+
+## 33. patch/occt-worker-geometry
+
+**Intent.** Each operation that creates or changes geometry runs in the helper. Reads stay in
+FreeCAD. Before this patch, a crash of OCCT in refine, sewing, primitives, transforms, faces,
+wires, surfaces, script classes or Part file import still closed FreeCAD.
+
+**Implementation.** The branch starts at the full stack, because it changes code of patches 19
+and 30. The script rebases it onto `my/freecad` after all patches before it. The start is in
+`refs/mine/occt-worker-geometry-base`. In a new clone, set this ref by hand to the parent of
+the first commit (`Part: run refine, sewing and solid construction in the OCCT worker`).
+
+- New policy modes: `import`, `script`, `techdraw`.
+- `ModelError` keeps the OCCT type of a model failure, or the nearest base type.
+- `FollowUp` joins refine, orientation and validity checks to the request that builds the shape.
+- `restoreElements` puts the source elements back into a result, so that shared edges stay shared.
+
+**Stays in FreeCAD.** STEP and IGES through File > Open and Import (`src/Mod/Import`), models above
+the size limit, `ShapeFix_*`, `ChFi2d`, `GeomPlate`, `HLRBRep.PolyAlgo`, `EdgeWalker`,
+`replaceShape` and `removeShape`.
+
+**Known limit.** The order of edges in `ProjectOnSurface` can change if a Boolean uses the same
+source. A saved `Edge1` reference can then point to another edge.
+
+**Cost.** Full recompute before and after this patch: BIMExample 2555 and 3087 ms, ArchDetail
+3837 and 4299 ms, PartDesignExample 175 and 201 ms (M3 Pro).
+
+**Tests.** The same as for patch 30, plus TestPartApp, TestPartDesignApp, TestPartDesignGui,
+TestSketcherApp, TestArch, TestArchGui and TestCAMGui. Tested only on macOS arm64.
 
 ## Sanitizer build
 
