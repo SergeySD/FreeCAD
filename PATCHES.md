@@ -679,15 +679,22 @@ the first commit (`Part: run refine, sewing and solid construction in the OCCT w
 - `FollowUp` joins refine, orientation and validity checks to the request that builds the shape.
 - `restoreElements` puts the source elements back into a result, so that shared edges stay shared.
 
-**Stays in FreeCAD.** STEP and IGES through File > Open and Import (`src/Mod/Import`), models above
-the size limit, `ShapeFix_*`, `ChFi2d`, `GeomPlate`, `HLRBRep.PolyAlgo`, `EdgeWalker`,
-`replaceShape` and `removeShape`.
+- File > Open and Import of STEP, IGES and glTF: the helper reads the file and returns the document.
+- The limits are 4 GiB of geometry and 512 MiB of metadata. Large requests get a longer deadline.
+- `probe()` is for tools that change shapes in place (`ShapeFix`, `GeomPlate`, `HLRBRep.PolyAlgo`,
+  `replaceShape`, `removeShape`). The helper runs the operation first as a crash test, then FreeCAD
+  repeats it. These calls cost about twice as much.
+
+**Stays in FreeCAD.** File export, models above the limits, and internal uses of `ShapeFix` that
+were not checked (for example `Area.cpp` of CAM).
 
 **Known limit.** The order of edges in `ProjectOnSurface` can change if a Boolean uses the same
 source. A saved `Edge1` reference can then point to another edge.
 
 **Cost.** Full recompute before and after this patch: BIMExample 2555 and 3087 ms, ArchDetail
 3837 and 4299 ms, PartDesignExample 175 and 201 ms (M3 Pro).
+Import of a STEP file with 1501 objects: 15.64 s without the helper, 15.85 s with it. Mirror of a
+model of about 296 MiB: 0.07 s and 8.4 s.
 
 **Tests.** The same as for patch 30, plus TestPartApp, TestPartDesignApp, TestPartDesignGui,
 TestSketcherApp, TestArch, TestArchGui and TestCAMGui. Tested only on macOS arm64.
