@@ -33,7 +33,8 @@
 namespace OcctWorker
 {
 enum class Operation { Fillet, Chamfer, Boolean, Offset, Extrusion, Loft, Pipe, Thickness,
-                       Projection, Draft, Defeaturing, UpTo, Refine, Repair, Primitive, Transform, Revolution };
+                       Projection, Draft, Defeaturing, UpTo, Refine, Repair, Primitive, Transform, Revolution,
+                       Face, Surface };
 
 // One policy for both Part and PartDesign, fixed when Part is loaded.
 PartExport bool enabled(Operation operation);
@@ -139,7 +140,7 @@ private:
 [[noreturn]] inline void raise(const Error& error)
 {
     if (error.code == Failure::Cancelled) {
-        throw Base::AbortException("User aborted");
+        throw Part::OcctWorkerAborted("User aborted");
     }
     if (error.code == Failure::Model) {
         throw Base::CADKernelError(error.what());

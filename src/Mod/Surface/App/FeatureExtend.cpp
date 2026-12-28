@@ -24,19 +24,8 @@
 
 #include <limits>
 
-#include <BRepAdaptor_Surface.hxx>
-#include <BRepBuilderAPI_MakeFace.hxx>
-#include <BRepLProp_SLProps.hxx>
-#include <GeomAPI_PointsToBSplineSurface.hxx>
-#include <Geom_BSplineSurface.hxx>
-#include <Precision.hxx>
-#include <Standard_Version.hxx>
-#include <TColgp_Array2OfPnt.hxx>
-#include <TopoDS.hxx>
-#include <TopoDS_Face.hxx>
-#include <gp_Pnt.hxx>
-
 #include <Base/Tools.h>
+#include <Mod/Part/App/SurfaceAlgo.h>
 
 #include "FeatureExtend.h"
 
@@ -111,48 +100,18 @@ App::DocumentObjectExecReturn* Extend::execute()
         return new App::DocumentObjectExecReturn("Sub-shape is not a face.");
     }
 
-    const TopoDS_Face& face = TopoDS::Face(shape);
-    BRepAdaptor_Surface adapt(face);
-    double u1 = adapt.FirstUParameter();
-    double u2 = adapt.LastUParameter();
-    double v1 = adapt.FirstVParameter();
-    double v2 = adapt.LastVParameter();
-
-    double ur = u2 - u1;
-    double vr = v2 - v1;
-    double eu1 = u1 - ur * ExtendUNeg.getValue();
-    double eu2 = u2 + ur * ExtendUPos.getValue();
-    double ev1 = v1 - vr * ExtendVNeg.getValue();
-    double ev2 = v2 + vr * ExtendVPos.getValue();
-    double eur = eu2 - eu1;
-    double evr = ev2 - ev1;
-
-    long numU = SampleU.getValue();
-    long numV = SampleV.getValue();
-    TColgp_Array2OfPnt approxPoints(1, numU, 1, numV);
-    for (long u = 0; u < numU; u++) {
-        double uu = eu1 + u * eur / (numU - 1);
-        for (long v = 0; v < numV; v++) {
-            double vv = ev1 + v * evr / (numV - 1);
-            BRepLProp_SLProps prop(adapt, uu, vv, 0, Precision::Confusion());
-            const gp_Pnt& pnt = prop.Value();
-            approxPoints(u + 1, v + 1) = pnt;
-        }
-    }
-
-    Approx_ParametrizationType ParType = Approx_ChordLength;
-    Standard_Integer DegMin = 3;
-    Standard_Integer DegMax = 5;
-    GeomAbs_Shape Continuity = GeomAbs_C2;
-    Standard_Real Tol3d = Tolerance.getValue();
-
-    GeomAPI_PointsToBSplineSurface approx;
-    approx.Init(approxPoints, ParType, DegMin, DegMax, Continuity, Tol3d);
-
-    Handle(Geom_BSplineSurface) surface(approx.Surface());
-    BRepBuilderAPI_MakeFace mkFace(surface, Precision::Confusion());
-
-    Shape.setValue(mkFace.Face());
+    const auto reply = Part::surface(
+        {Part::SurfaceOp::ExtendedFace,
+         {shape},
+         {static_cast<int>(SampleU.getValue()), static_cast<int>(SampleV.getValue())},
+         {ExtendUNeg.getValue(),
+          ExtendUPos.getValue(),
+          ExtendVNeg.getValue(),
+          ExtendVPos.getValue(),
+          Tolerance.getValue()}},
+        "extended face"
+    );
+    Shape.setValue(reply.results.front().front());
 
     return StdReturn;
 }

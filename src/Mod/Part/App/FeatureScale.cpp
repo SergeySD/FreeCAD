@@ -120,7 +120,7 @@ TopoShape Scale::uniformScale(const TopoShape& source, const double& factor)
     catch (const OcctWorkerError&) {
         throw;
     }
-    catch (const Base::AbortException&) {
+    catch (const OcctWorkerAborted&) {
         throw;
     }
     catch (...) {
@@ -162,7 +162,7 @@ TopoShape Scale::nonuniformScale(const TopoShape& source, const Scale::ScalePara
     catch (const OcctWorkerError&) {
         throw;
     }
-    catch (const Base::AbortException&) {
+    catch (const OcctWorkerAborted&) {
         throw;
     }
     catch (...) {

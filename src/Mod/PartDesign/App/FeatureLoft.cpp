@@ -32,6 +32,7 @@
 #include <Base/Exception.h>
 #include <Base/Reader.h>
 #include <Mod/Part/App/FaceMakerCheese.h>
+#include <Mod/Part/App/OcctIsolation.h>
 
 #include "Mod/Part/App/TopoShapeOpCode.h"
 
@@ -328,6 +329,12 @@ App::DocumentObjectExecReturn* Loft::execute()
                 try {
                     back = TopoShape(0).makeElementFace(backwires, nullptr, faceMaker[i]);
                     break;
+                }
+                catch (const Part::OcctWorkerError&) {
+                    throw;
+                }
+                catch (const Part::OcctWorkerAborted&) {
+                    throw;
                 }
                 catch (...) {
                     if (i == std::size(faceMaker) - 1) {

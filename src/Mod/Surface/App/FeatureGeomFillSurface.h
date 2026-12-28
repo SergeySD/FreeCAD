@@ -30,7 +30,6 @@
 #include <Mod/Surface/SurfaceGlobal.h>
 
 #include <GeomFill_FillingStyle.hxx>
-#include <Geom_BoundedSurface.hxx>
 #include <ShapeExtend_WireData.hxx>
 
 
@@ -87,10 +86,7 @@ public:
 protected:
     GeomFill_FillingStyle getFillingStyle();
     /// True means that all edges have Bezier curves
-    bool getWire(TopoDS_Wire& aWire);
-    void createFace(const Handle(Geom_BoundedSurface) & aSurface);
-    void createBezierSurface(TopoDS_Wire& aWire);
-    void createBSplineSurface(TopoDS_Wire& aWire);
+    bool getEdges(Handle(ShapeExtend_WireData) & aWD);
 
 private:
     static const char* FillTypeEnums[];

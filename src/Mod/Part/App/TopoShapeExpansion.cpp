@@ -98,6 +98,7 @@
 #include "TopoShapeOpCode.h"
 #include "TopoShapeCache.h"
 #include "TopoShapeMapper.h"
+#include "SurfaceMapper.h"
 #include "FaceMaker.h"
 #include "Geometry.h"
 #include "BRepOffsetAPI_MakeOffsetFix.h"
@@ -200,6 +201,10 @@ bool enabled(Operation operation)
             return mode == "transform";
         case Operation::Revolution:
             return mode == "revolution";
+        case Operation::Face:
+            return mode == "face";
+        case Operation::Surface:
+            return mode == "surface";
     }
     return false;
 }
@@ -2267,30 +2272,22 @@ TopoShape& TopoShape::makeElementEvolve(
             FC_THROWM(Base::CADKernelError, "Expect the profile to be a planar wire or a face or a line");
         }
     }
-    if (spineShape.ShapeType() == TopAbs_FACE) {
-        BRepOffsetAPI_MakeEvolved maker(
-            TopoDS::Face(spineShape),
-            TopoDS::Wire(profileShape),
-            joinType,
-            axeProf == CoordinateSystem::global ? Standard_True : Standard_False,
-            solid == MakeSolid::makeSolid ? Standard_True : Standard_False,
-            profOnSpine == Spine::on ? Standard_True : Standard_False,
-            tol
-        );
-        return makeElementShape(maker, {spine, profile}, op);
-    }
-    else {
-        BRepOffsetAPI_MakeEvolved maker(
-            TopoDS::Wire(spineShape),
-            TopoDS::Wire(profileShape),
-            joinType,
-            axeProf == CoordinateSystem::global ? Standard_True : Standard_False,
-            solid == MakeSolid::makeSolid ? Standard_True : Standard_False,
-            profOnSpine == Spine::on ? Standard_True : Standard_False,
-            tol
-        );
-        return makeElementShape(maker, {spine, profile}, op);
-    }
+    std::vector<TopoShape> sources {spine, profile};
+    const SurfaceCall call {
+        SurfaceOp::Evolved,
+        {spineShape, profileShape, spine.getShape(), profile.getShape()},
+        {joinType,
+         axeProf == CoordinateSystem::global,
+         solid == MakeSolid::makeSolid,
+         profOnSpine == Spine::on},
+        {tol}
+    };
+    const auto reply = surface(call, "evolved shape");
+    rebind(sources, reply, 2);
+    const auto& step = reply.steps.front();
+    makeShapeWithElementMap(step.shape, SurfaceMapper(step), sources, op);
+    restoreElements(*this, call, reply);
+    return *this;
 }
 
 TopoShape& TopoShape::makeElementRuledSurface(
@@ -2414,13 +2411,9 @@ TopoShape& TopoShape::makeElementRuledSurface(
         S2.setShape(S2.getShape().Reversed(), false);
     }
 
-    TopoDS_Shape ruledShape;
-    if (!isWire) {
-        ruledShape = BRepFill::Face(TopoDS::Edge(S1.getShape()), TopoDS::Edge(S2.getShape()));
-    }
-    else {
-        ruledShape = BRepFill::Shell(TopoDS::Wire(S1.getShape()), TopoDS::Wire(S2.getShape()));
-    }
+    const SurfaceCall call {SurfaceOp::RuledSurface, shapesOf(curves), {}, {}};
+    const auto reply = surface(call, "ruled surface");
+    const auto& ruledShape = reply.results.front().front();
 
     // Both BRepFill::Face() and Shell() modifies the original input edges
     // without any API to provide relationship to the output edges. So we have
@@ -2428,18 +2421,23 @@ TopoShape& TopoShape::makeElementRuledSurface(
 
     TopoShape res(ruledShape.Located(TopLoc_Location()));
     std::vector<TopoShape> edges;
-    for (const auto& c : curves) {
-        for (const auto& e : c.getSubTopoShapes(TopAbs_EDGE)) {
-            auto found = res.findSubShapesWithSharedVertex(e);
+    for (std::size_t c = 0; c < curves.size(); ++c) {
+        // Search with the copies of the reply, but keep the names of the sources.
+        const auto copies = TopoShape(reply.shapes[c]).getSubTopoShapes(TopAbs_EDGE);
+        const auto sources = curves[c].getSubTopoShapes(TopAbs_EDGE);
+        for (std::size_t e = 0; e < sources.size(); ++e) {
+            auto found = res.findSubShapesWithSharedVertex(copies[e]);
             if (found.size() > 0) {
-                found.front().resetElementMap(e.elementMap());
+                found.front().resetElementMap(sources[e].elementMap());
                 edges.push_back(found.front());
             }
         }
     }
     // Use empty mapper and let makeShapeWithElementMap name the created surface with lower
     // elements.
-    return makeShapeWithElementMap(res.getShape(), Mapper(), edges, op);
+    makeShapeWithElementMap(res.getShape(), Mapper(), edges, op);
+    restoreElements(*this, call, reply);
+    return *this;
 }
 
 TopoShape& TopoShape::makeElementCompound(
@@ -4013,23 +4011,6 @@ TopoShape& TopoShape::makeElementFilledFace(
     if (!op) {
         op = Part::OpCodes::FilledFace;
     }
-    BRepOffsetAPI_MakeFilling maker(
-        params.degree,
-        params.ptsoncurve,
-        params.numiter,
-        params.anisotropy,
-        params.tol2d,
-        params.tol3d,
-        params.tolG1,
-        params.tolG2,
-        params.maxdeg,
-        params.maxseg
-    );
-
-    if (!params.surface.isNull() && params.surface.getShape().ShapeType() == TopAbs_FACE) {
-        maker.LoadInitSurface(TopoDS::Face(params.surface.getShape()));
-    }
-
     std::vector<TopoShape> shapes;
     for (auto& s : _shapes) {
         expandCompound(s, shapes);
@@ -4150,13 +4131,31 @@ TopoShape& TopoShape::makeElementFilledFace(
     // The crash can be fixed by simply checking itl.More() before calling Remove().
     bound.fix(Precision::Confusion(), Precision::Confusion(), Precision::Confusion());
 
+    auto sources = _shapes;
+    SurfaceCall call {
+        SurfaceOp::FilledFace,
+        shapesOf(sources),
+        {static_cast<int>(sources.size()),
+         static_cast<int>(params.degree),
+         static_cast<int>(params.ptsoncurve),
+         static_cast<int>(params.numiter),
+         params.anisotropy,
+         static_cast<int>(params.maxdeg),
+         static_cast<int>(params.maxseg)},
+        {params.tol2d, params.tol3d, params.tolG1, params.tolG2}
+    };
+    const bool hasSurface = !params.surface.isNull()
+        && params.surface.getShape().ShapeType() == TopAbs_FACE;
+    call.shapes.push_back(hasSurface ? params.surface.getShape() : TopoDS_Shape());
+    const auto constrain = [&](const TopoDS_Shape& shape, bool isBound) {
+        call.shapes.push_back(shape);
+        call.shapes.push_back(shape.ShapeType() == TopAbs_EDGE ? getSupport(shape) : TopoDS_Face());
+        call.integers.push_back(getOrder(shape));
+        call.integers.push_back(isBound);
+    };
+
     for (const auto& e : bound.getOrderedEdges()) {
-        maker.Add(
-            TopoDS::Edge(e.getShape()),
-            getSupport(e.getShape()),
-            getOrder(e.getShape()),
-            /*IsBound*/ Standard_True
-        );
+        constrain(e.getShape(), true);
     }
 
     for (const auto& s : shapes) {
@@ -4166,39 +4165,27 @@ TopoShape& TopoShape::makeElementFilledFace(
         const auto& sh = s.getShape();
         if (sh.ShapeType() == TopAbs_WIRE) {
             for (const auto& e : s.getSubShapes(TopAbs_EDGE)) {
-                maker.Add(
-                    TopoDS::Edge(e),
-                    getSupport(e),
-                    getOrder(e),
-                    /*IsBound*/ Standard_False
-                );
+                constrain(e, false);
             }
         }
-        else if (sh.ShapeType() == TopAbs_EDGE) {
-            maker.Add(
-                TopoDS::Edge(sh),
-                getSupport(sh),
-                getOrder(sh),
-                /*IsBound*/ Standard_False
-            );
-        }
-        else if (sh.ShapeType() == TopAbs_FACE) {
-            maker.Add(TopoDS::Face(sh), getOrder(sh));
-        }
-        else if (sh.ShapeType() == TopAbs_VERTEX) {
-            maker.Add(BRep_Tool::Pnt(TopoDS::Vertex(sh)));
+        else if (sh.ShapeType() == TopAbs_EDGE || sh.ShapeType() == TopAbs_FACE
+                 || sh.ShapeType() == TopAbs_VERTEX) {
+            constrain(sh, false);
         }
     }
 
-#if OCC_VERSION_HEX >= 0x070600
-    maker.Build(std::make_unique<Part::ProgressIndicator>()->Start());
-#else
-    maker.Build();
-#endif
-    if (!maker.IsDone()) {
-        FC_THROWM(Base::CADKernelError, "Failed to created face by filling edges");
+    SurfaceReply reply;
+    try {
+        reply = surface(call, "filled face");
     }
-    return makeElementShape(maker, _shapes, op);
+    catch (const Standard_ProgramError& e) {
+        FC_THROWM(Base::CADKernelError, e.GetMessageString());
+    }
+    rebind(sources, reply);
+    const auto& step = reply.steps.front();
+    makeShapeWithElementMap(step.shape, SurfaceMapper(step), sources, op);
+    restoreElements(*this, call, reply);
+    return *this;
 }
 
 // TODO:  This method does not appear to ever be called in the codebase, and it is probably
@@ -5041,33 +5028,25 @@ TopoShape& TopoShape::makeElementPrismUntil(
     // Note: Datum planes are always unlimited
     if (checkLimits && uptoface.shapeType(true) == TopAbs_FACE && uptoface.hasSubShape(TopAbs_WIRE)) {
         TopoDS_Face face = TopoDS::Face(uptoface.getShape());
-        bool remove_limits = false;
         // Remove the limits of the upToFace so that the extrusion works even if profile is larger
         // than the upToFace
+        SurfaceCall call {
+            SurfaceOp::ProjectedLimits,
+            {face, profile.getShape()},
+            {},
+            {direction.X(), direction.Y(), direction.Z()}
+        };
         for (auto& sketchface : profile.getSubTopoShapes(TopAbs_FACE)) {
             // Get outermost wire of sketch face
-            TopoShape outerWire = sketchface.splitWires();
-            BRepProj_Projection proj(TopoDS::Wire(outerWire.getShape()), face, direction);
-            if (!proj.More() || !proj.Current().Closed()) {
-                remove_limits = true;
-                break;
-            }
+            call.shapes.push_back(sketchface.splitWires().getShape());
         }
-
-        // It must also be checked that all projected inner wires of the upToFace
-        // lie outside the sketch shape. If this is not the case then the sketch
-        // shape is not completely covered by the upToFace. See #0003141
-        if (!remove_limits) {
-            std::vector<TopoShape> wires;
-            uptoface.splitWires(&wires);
-            for (auto& w : wires) {
-                BRepProj_Projection proj(TopoDS::Wire(w.getShape()), profile.getShape(), -direction);
-                if (proj.More()) {
-                    remove_limits = true;
-                    break;
-                }
-            }
+        call.integers = {static_cast<int>(call.shapes.size()) - 2};
+        std::vector<TopoShape> wires;
+        uptoface.splitWires(&wires);
+        for (auto& w : wires) {
+            call.shapes.push_back(w.getShape());
         }
+        const bool remove_limits = !surface(call, "up to face limits").results.front().empty();
 
         if (remove_limits) {
             // Note: Using an unlimited face every time gives unnecessary failures for concave
@@ -5457,9 +5436,6 @@ TopoShape& TopoShape::makeElementFace(
         resetElementMap(ret.elementMap());
     }
     if (!isValid()) {
-        ShapeFix_ShapeTolerance aSFT;
-        aSFT.LimitTolerance(getShape(), Precision::Confusion(), Precision::Confusion(), TopAbs_SHAPE);
-
         // In some cases, the OCC reports the returned shape having invalid
         // tolerance. Not sure about the real cause.
         //
@@ -5471,9 +5447,10 @@ TopoShape& TopoShape::makeElementFace(
         // See code comments in findPlane() for the description of the bug and
         // work around.
 
-        ShapeFix_Shape fixer(getShape());
-        fixer.Perform();
-        setShape(fixer.Shape(), false);
+        const SurfaceCall call {SurfaceOp::FixFaces, {getShape()}, {}, {}};
+        const auto reply = surface(call, "face repair");
+        setShape(reply.results.front().front(), false);
+        restoreElements(*this, call, reply);
 
         if (!isValid()) {
             FC_WARN("makeElementFace: resulting face is invalid");
@@ -5596,73 +5573,8 @@ TopoShape& TopoShape::makeElementBSplineFace(
         edges.insert(edges.end(), e.begin(), e.end());
     }
 
-    if (edges.size() == 1 && edges[0].isClosed()) {
-        auto edge = edges[0].getSubShape(TopAbs_EDGE, 1);
-        auto e = TopoDS::Edge(edge);
-        auto v = TopExp::FirstVertex(e);
-        Standard_Real first, last;
-        Handle(Geom_Curve) curve = BRep_Tool::Curve(e, first, last);
-
-        BRepBuilderAPI_MakeEdge mk1, mk2, mk3, mk4;
-        Handle(Geom_BSplineCurve) bspline = Handle(Geom_BSplineCurve)::DownCast(curve);
-        if (bspline.IsNull()) {
-            ShapeConstruct_Curve scc;
-            bspline = scc.ConvertToBSpline(curve, first, last, Precision::Confusion());
-            if (bspline.IsNull()) {
-                FC_THROWM(Base::CADKernelError, "Failed to convert edge to bspline");
-            }
-            first = bspline->FirstParameter();
-            last = bspline->LastParameter();
-        }
-        auto step = (last - first) * 0.25;
-        auto m1 = first + step;
-        auto m2 = m1 + step;
-        auto m3 = m2 + step;
-        auto c1 = GeomConvert::SplitBSplineCurve(bspline, first, m1, Precision::Confusion());
-        auto c2 = GeomConvert::SplitBSplineCurve(bspline, m1, m2, Precision::Confusion());
-        auto c3 = GeomConvert::SplitBSplineCurve(bspline, m2, m3, Precision::Confusion());
-        auto c4 = GeomConvert::SplitBSplineCurve(bspline, m3, last, Precision::Confusion());
-        mk1.Init(c1);
-        mk2.Init(c2);
-        mk3.Init(c3);
-        mk4.Init(c4);
-
-        if (!mk1.IsDone() || !mk2.IsDone() || !mk3.IsDone() || !mk4.IsDone()) {
-            FC_THROWM(Base::CADKernelError, "Failed to split edge");
-        }
-
-        auto e1 = mk1.Edge();
-        auto e2 = mk2.Edge();
-        auto e3 = mk3.Edge();
-        auto e4 = mk4.Edge();
-
-        ShapeMapper mapper;
-        mapper.populate(MappingStatus::Modified, e, std::vector<Part::TopoShape> {e1, e2, e3, e4});
-        mapper.populate(
-            MappingStatus::Generated,
-            v,
-            std::vector<Part::TopoShape> {TopExp::FirstVertex(e1)}
-        );
-        mapper.populate(
-            MappingStatus::Generated,
-            v,
-            std::vector<Part::TopoShape> {TopExp::LastVertex(e4)}
-        );
-
-        BRep_Builder builder;
-        TopoDS_Compound comp;
-        builder.MakeCompound(comp);
-        builder.Add(comp, e1);
-        builder.Add(comp, e2);
-        builder.Add(comp, e3);
-        builder.Add(comp, e4);
-
-        TopoShape s;
-        s.makeShapeWithElementMap(comp, mapper, edges, Part::OpCodes::Split);
-        return makeElementBSplineFace(s, style, op);
-    }
-
-    if (edges.size() < 2 || edges.size() > 4) {
+    const bool split = edges.size() == 1 && edges[0].isClosed();
+    if (!split && (edges.size() < 2 || edges.size() > 4)) {
         FC_THROWM(Base::CADKernelError, "Require minimum two, maximum four edges");
     }
 
@@ -5678,121 +5590,53 @@ TopoShape& TopoShape::makeElementBSplineFace(
             fstyle = GeomFill_StretchStyle;
     }
 
-    Handle(Geom_Surface) aSurface;
-
-    Standard_Real u1, u2;
-    if (keepBezier) {
-        std::vector<Handle(Geom_BezierCurve)> curves;
-        curves.reserve(4);
-        for (const auto& e : edges) {
-            const TopoDS_Edge& edge = TopoDS::Edge(e.getShape());
-            TopLoc_Location heloc;  // this will be output
-            Handle(Geom_Curve) c_geom = BRep_Tool::Curve(edge, heloc, u1, u2);
-            Handle(Geom_BezierCurve) curve = Handle(Geom_BezierCurve)::DownCast(c_geom);
-            if (!curve) {
-                break;
-            }
-            curve->Transform(heloc.Transformation());  // apply original transformation to control points
-            curves.push_back(curve);
+    SurfaceReply reply;
+    try {
+        reply = surface({SurfaceOp::BSplineFace, shapesOf(edges), {fstyle, keepBezier}, {}}, "B-spline face");
+    }
+    catch (const Standard_ProgramError& e) {
+        std::string text = e.GetMessageString();
+        if (text.ends_with('\n')) {
+            text.pop_back();
         }
-        if (curves.size() == edges.size()) {
-            GeomFill_BezierCurves aSurfBuilder;  // Create Surface Builder
+        FC_THROWM(Base::CADKernelError, text);
+    }
+    rebind(edges, reply);
 
-            if (edges.size() == 2) {
-                aSurfBuilder.Init(curves[0], curves[1], fstyle);
-            }
-            else if (edges.size() == 3) {
-                aSurfBuilder.Init(curves[0], curves[1], curves[2], fstyle);
-            }
-            else if (edges.size() == 4) {
-                aSurfBuilder.Init(curves[0], curves[1], curves[2], curves[3], fstyle);
-            }
-            aSurface = aSurfBuilder.Surface();
+    if (split) {
+        const auto& e = TopoDS::Edge(edges[0].getShape());
+        const auto v = TopExp::FirstVertex(e);
+        const auto& parts = reply.results[1];
+        const std::vector<TopoShape> named(parts.begin(), parts.end());
+
+        ShapeMapper mapper;
+        mapper.populate(MappingStatus::Modified, e, named);
+        mapper.populate(
+            MappingStatus::Generated,
+            v,
+            std::vector<TopoShape> {TopExp::FirstVertex(TopoDS::Edge(parts.front()))}
+        );
+        mapper.populate(
+            MappingStatus::Generated,
+            v,
+            std::vector<TopoShape> {TopExp::LastVertex(TopoDS::Edge(parts.back()))}
+        );
+
+        BRep_Builder builder;
+        TopoDS_Compound comp;
+        builder.MakeCompound(comp);
+        for (const auto& part : parts) {
+            builder.Add(comp, part);
         }
+
+        TopoShape s;
+        s.makeShapeWithElementMap(comp, mapper, edges, Part::OpCodes::Split);
+        edges = s.getSubTopoShapes(TopAbs_EDGE);
+        // Existing element names do not have the code of the caller here.
+        op = nullptr;
     }
 
-    if (aSurface.IsNull()) {
-        std::vector<Handle(Geom_BSplineCurve)> curves;
-        curves.reserve(4);
-        for (const auto& e : edges) {
-            const TopoDS_Edge& edge = TopoDS::Edge(e.getShape());
-            TopLoc_Location heloc;  // this will be output
-            Handle(Geom_Curve)
-                c_geom = BRep_Tool::Curve(edge, heloc, u1, u2);  // The geometric curve
-            Handle(Geom_BSplineCurve)
-                bspline = Handle(Geom_BSplineCurve)::DownCast(c_geom);  // Try to get BSpline curve
-            if (!bspline.IsNull()) {
-                gp_Trsf transf = heloc.Transformation();
-                bspline->Transform(transf);  // apply original transformation to control points
-                // Store Underlying Geometry
-                curves.push_back(bspline);
-            }
-            else {
-                // try to convert it into a B-spline
-                BRepBuilderAPI_NurbsConvert mkNurbs(edge);
-                TopoDS_Edge nurbs = TopoDS::Edge(mkNurbs.Shape());
-                // avoid copying
-                TopLoc_Location heloc2;  // this will be output
-                Handle(Geom_Curve) c_geom2 = BRep_Tool::Curve(nurbs, heloc2, u1, u2);  // The
-                                                                                       // geometric
-                                                                                       // curve
-                Handle(Geom_BSplineCurve) bspline2 = Handle(Geom_BSplineCurve)::DownCast(
-                    c_geom2
-                );  // Try to get BSpline curve
-
-                if (!bspline2.IsNull()) {
-                    gp_Trsf transf = heloc2.Transformation();
-                    bspline2->Transform(transf);  // apply original transformation to control points
-                    // Store Underlying Geometry
-                    curves.push_back(bspline2);
-                }
-                else {
-                    // BRepBuilderAPI_NurbsConvert failed, try ShapeConstruct_Curve now
-                    ShapeConstruct_Curve scc;
-                    Handle(Geom_BSplineCurve)
-                        spline = scc.ConvertToBSpline(c_geom, u1, u2, Precision::Confusion());
-                    if (spline.IsNull()) {
-                        throw Standard_Failure(
-                            "A curve was not a B-spline and could not be converted into one."
-                        );
-                    }
-                    gp_Trsf transf = heloc2.Transformation();
-                    spline->Transform(transf);  // apply original transformation to control points
-                    curves.push_back(spline);
-                }
-            }
-        }
-
-        GeomFill_BSplineCurves aSurfBuilder;  // Create Surface Builder
-
-        if (edges.size() == 2) {
-            aSurfBuilder.Init(curves[0], curves[1], fstyle);
-        }
-        else if (edges.size() == 3) {
-            aSurfBuilder.Init(curves[0], curves[1], curves[2], fstyle);
-        }
-        else if (edges.size() == 4) {
-            aSurfBuilder.Init(curves[0], curves[1], curves[2], curves[3], fstyle);
-        }
-
-        aSurface = aSurfBuilder.Surface();
-    }
-
-    BRepBuilderAPI_MakeFace aFaceBuilder;
-    Standard_Real v1, v2;
-    // transfer surface bounds to face
-    aSurface->Bounds(u1, u2, v1, v2);
-
-    aFaceBuilder.Init(aSurface, u1, u2, v1, v2, Precision::Confusion());
-
-    TopoShape aFace(0, Hasher, aFaceBuilder.Face());
-
-    if (!aFaceBuilder.IsDone()) {
-        FC_THROWM(Base::CADKernelError, "Face unable to be constructed");
-    }
-    if (aFace.isNull()) {
-        FC_THROWM(Base::CADKernelError, "Resulting Face is null");
-    }
+    TopoShape aFace(0, Hasher, reply.results.front().front());
 
     // TODO:  Is this correct?  makeElementBSplineFace is new (there is no corresponding non element
     // version of this operation).  It appears to be reasonable for the BRepBuilderAPI_MakeFace to

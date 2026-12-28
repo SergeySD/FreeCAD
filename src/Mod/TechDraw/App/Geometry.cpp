@@ -80,6 +80,7 @@
 
 #include <Mod/Part/App/FaceMakerCheese.h>
 #include <Mod/Part/App/Geometry.h>
+#include <Mod/Part/App/OcctIsolation.h>
 #include <Mod/Part/App/TopoShape.h>
 
 #include "DrawViewPart.h"
@@ -1786,6 +1787,10 @@ TopoDS_Face GeometryUtils::makePerforatedFace(FacePtr bigCheese,  const std::vec
     }
     catch (const Standard_Failure&) {
         Base::Console().warning("Area - could not make holes in face\n");
+        return flippedFace;
+    }
+    catch (const Part::OcctWorkerError& e) {
+        Base::Console().error("Area - could not make holes in face: {}\n", e.what());
         return flippedFace;
     }
 

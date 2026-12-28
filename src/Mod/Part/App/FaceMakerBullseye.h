@@ -26,16 +26,12 @@
 
 #include "FaceMaker.h"
 
-#include <Geom_Surface.hxx>
 #include <gp_Pln.hxx>
-#include <Bnd_Box.hxx>
 
 #include <Mod/Part/PartGlobal.h>
 
 namespace Part
 {
-
-class WireJoiner;
 
 /**
  * @brief The FaceMakerBullseye class is a tool to make planar faces with holes,
@@ -51,9 +47,6 @@ class PartExport FaceMakerBullseye: public FaceMakerPublic
     TYPESYSTEM_HEADER_WITH_OVERRIDE();
 
 public:
-    FaceMakerBullseye()
-        : planeSupplied(false)
-    {}
     /**
      * @brief setPlane: sets the plane to use when making faces. This is
      * optional. If the plane was set, it is not tested that the wires are
@@ -68,81 +61,7 @@ public:
 protected:
     void Build_Essence() override;
 
-protected:
-    gp_Pln myPlane;  // externally supplied plane (if any)
-    bool planeSupplied {false};
-    bool reuseInnerWire {false};
-
-    struct WireInfo
-    {
-        TopoShape wire;
-        Bnd_Box bound;
-        double extent;
-        WireInfo(const TopoShape& s, const Bnd_Box& b)
-            : wire(s)
-            , bound(b)
-        {
-            extent = bound.SquareExtent();
-        }
-        bool operator<(const WireInfo& other) const;
-    };
-
-    /**
-     * @brief The FaceDriller class is similar to BRepBuilderAPI_MakeFace,
-     * except that it is tolerant to wire orientation (wires are oriented as
-     * needed automatically).
-     */
-    class PartExport FaceDriller
-    {
-    public:
-        FaceDriller(const gp_Pln& plane, TopoDS_Wire outerWire);
-        ~FaceDriller();
-
-        /// Hit test result
-        enum class HitTest
-        {
-            /// Not hitting
-            HitNone = 0,
-            /// Hit inside face
-            Hit = 1,
-            /// Hit inside the out wire bound
-            HitOuter = 2,
-        };
-
-        /**
-         * @brief hitTest: returns True if a shape is on the face
-         * @param shape
-         */
-        HitTest hitTest(const TopoShape& shape) const;
-
-        void addHole(TopoDS_Wire w);
-        void addHole(const WireInfo& info, std::vector<TopoShape>& sources);
-        void copyFaceBound(TopoDS_Face& f, TopoShape& tf, const TopoShape& source);
-
-        const TopoDS_Face& Face() const
-        {
-            return myFace;
-        }
-
-    public:
-        /**
-         * @brief wireDirection: determines direction of wire with respect to
-         * myPlane.
-         * @param w
-         * @return  1 = CCW (suits as outer wire), -1 = CW (suits as hole)
-         */
-        static int getWireDirection(const gp_Pln& plane, const TopoDS_Wire& w);
-
-    private:
-        gp_Pln myPlane;
-        TopoDS_Face myFace;
-        TopoDS_Face myFaceBound;
-        TopoShape myTopoFace;
-        TopoShape myTopoFaceBound;
-        std::vector<WireInfo> myHoles;
-        Handle(Geom_Surface) myHPlane;
-        std::unique_ptr<WireJoiner> myJoiner;
-    };
+    using FaceDriller = Occt::FaceDriller;
 };
 
 /**
@@ -160,10 +79,11 @@ class PartExport FaceMakerRing: public FaceMakerBullseye
     TYPESYSTEM_HEADER_WITH_OVERRIDE();
 
 public:
-    FaceMakerRing();
-
     virtual std::string getUserFriendlyName() const override;
     virtual std::string getBriefExplanation() const override;
+
+protected:
+    void Build_Essence() override;
 };
 
 }  // namespace Part

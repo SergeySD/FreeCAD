@@ -140,9 +140,15 @@ void TaskRevolutionParameters::setupDialog()
     ui->checkBoxReversed->setChecked(propReversed->getValue());
     ui->checkBoxProjectAxis->setChecked(revolved->ProjectAxis.getValue());
     gp_Pln profilePlane;
-    ui->checkBoxProjectAxis->setEnabled(
-        revolved->getTopoShapeVerifiedFace(true).findPlane(profilePlane)
-    );
+    try {
+        ui->checkBoxProjectAxis->setEnabled(
+            revolved->getTopoShapeVerifiedFace(true).findPlane(profilePlane)
+        );
+    }
+    catch (const Base::Exception& e) {  // the OCCT worker failed
+        e.reportException();
+        ui->checkBoxProjectAxis->setEnabled(false);
+    }
     ui->lineStartReference->setPlaceholderText(tr("No start reference selected"));
     ui->startOffsetEdit->setToolTip(tr("Angular offset from the profile or selected start reference"));
     ui->startMode->setCurrentIndex(revolved->StartType.getValue());

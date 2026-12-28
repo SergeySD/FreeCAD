@@ -44,6 +44,7 @@
 #include <Mod/Mesh/App/MeshFeature.h>
 #include <Mod/Part/App/FaceMakerCheese.h>
 #include <Mod/Part/App/Geometry.h>
+#include <Mod/Part/App/OcctIsolation.h>
 #include <Mod/Part/App/PartFeature.h>
 #include <Mod/Part/App/Tools.h>
 #include <Mod/Points/App/Structured.h>
@@ -566,6 +567,12 @@ void CmdMeshBoundary::activated(int)
 
         try {
             shape = Part::FaceMakerCheese::makeFace(wires);
+        }
+        catch (const Part::OcctWorkerError&) {
+            throw;
+        }
+        catch (const Part::OcctWorkerAborted&) {
+            throw;
         }
         catch (...) {
         }

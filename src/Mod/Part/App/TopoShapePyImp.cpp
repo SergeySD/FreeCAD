@@ -39,7 +39,6 @@
 #include <BRepFilletAPI_MakeFillet.hxx>
 #include <BRepGProp.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
-#include <BRepProj_Projection.hxx>
 #include <BRepTools.hxx>
 #include <Geom_Plane.hxx>
 #include <gp_Ax1.hxx>
@@ -99,6 +98,7 @@
 #include "ShapeRepair.h"
 #include "PartPyCXX.h"
 #include "ShapeMapHasher.h"
+#include "SurfaceAlgo.h"
 #include "TopoShapeMapper.h"
 
 
@@ -291,7 +291,7 @@ PyObject* TopoShapePy::replaceShape(PyObject* args) const
     catch (const OcctWorkerError&) {
         throw;
     }
-    catch (const Base::AbortException&) {
+    catch (const OcctWorkerAborted&) {
         throw;
     }
     catch (...) {
@@ -315,7 +315,7 @@ PyObject* TopoShapePy::removeShape(PyObject* args) const
     catch (const OcctWorkerError&) {
         throw;
     }
-    catch (const Base::AbortException&) {
+    catch (const OcctWorkerAborted&) {
         throw;
     }
     catch (...) {
@@ -1724,7 +1724,7 @@ PyObject* TopoShapePy::fix(PyObject* args)
     catch (const OcctWorkerError&) {
         throw;
     }
-    catch (const Base::AbortException&) {
+    catch (const OcctWorkerAborted&) {
         throw;
     }
     catch (...) {
@@ -1828,14 +1828,17 @@ PyObject* TopoShapePy::makeParallelProjection(PyObject* args) const
         const TopoDS_Shape& shape = this->getTopoShapePtr()->getShape();
         const TopoDS_Shape& wire = static_cast<TopoShapePy*>(pShape)->getTopoShapePtr()->getShape();
         Base::Vector3d vec = Py::Vector(pDir, false).toVector();
-        BRepProj_Projection proj(wire, shape, gp_Dir(vec.x, vec.y, vec.z));
-        TopoDS_Shape projected = proj.Shape();
-        return new TopoShapePy(new TopoShape(projected));
+        const auto reply = Part::surface(
+            {SurfaceOp::Projection, {wire, shape}, {0}, {vec.x, vec.y, vec.z}},
+            "wire projection"
+        );
+        return new TopoShapePy(new TopoShape(reply.results.front().front()));
     }
     catch (Standard_Failure& e) {
         PyErr_SetString(PartExceptionOCCError, e.GetMessageString());
         return nullptr;
     }
+    _PY_CATCH(return nullptr)
 }
 
 PyObject* TopoShapePy::makePerspectiveProjection(PyObject* args) const
@@ -1851,14 +1854,17 @@ PyObject* TopoShapePy::makePerspectiveProjection(PyObject* args) const
         const TopoDS_Shape& shape = this->getTopoShapePtr()->getShape();
         const TopoDS_Shape& wire = static_cast<TopoShapePy*>(pShape)->getTopoShapePtr()->getShape();
         Base::Vector3d vec = Py::Vector(pDir, false).toVector();
-        BRepProj_Projection proj(wire, shape, gp_Pnt(vec.x, vec.y, vec.z));
-        TopoDS_Shape projected = proj.Shape();
-        return new TopoShapePy(new TopoShape(projected));
+        const auto reply = Part::surface(
+            {SurfaceOp::Projection, {wire, shape}, {1}, {vec.x, vec.y, vec.z}},
+            "wire projection"
+        );
+        return new TopoShapePy(new TopoShape(reply.results.front().front()));
     }
     catch (Standard_Failure& e) {
         PyErr_SetString(PartExceptionOCCError, e.GetMessageString());
         return nullptr;
     }
+    _PY_CATCH(return nullptr)
 }
 
 /*!

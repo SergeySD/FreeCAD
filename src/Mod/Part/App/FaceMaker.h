@@ -25,8 +25,6 @@
 #pragma once
 
 #include <BRepBuilderAPI_MakeShape.hxx>
-#include <BRepAlgoAPI_BuilderAlgo.hxx>
-#include <BRepTools_History.hxx>
 #include <Standard_Version.hxx>
 #include <TopoDS_Compound.hxx>
 #include <TopoDS_Face.hxx>
@@ -34,10 +32,12 @@
 #include <QCoreApplication>
 
 #include <memory>
+#include <optional>
 #include <Base/BaseClass.h>
 #include <Mod/Part/PartGlobal.h>
 
 #include <App/StringHasher.h>
+#include "SurfaceAlgo.h"
 #include "TopoShape.h"
 
 namespace Part
@@ -119,9 +119,8 @@ protected:
     std::vector<TopoDS_Compound> myCompounds;  // compounds, for recursive processing
     std::vector<TopoDS_Shape> myShapesToReturn;
     std::vector<TopoDS_Shape> myInputFaces;
-    BRepAlgoAPI_BuilderAlgo mySplitter;
-    Handle(BRepTools_History) myPreSplitHistory;
-    TopoDS_Compound myPreSplitCompound;
+    std::optional<gp_Pln> myPlane;       // externally supplied plane (if any)
+    std::vector<SurfaceStep> mySteps;    // splits of the source shapes, for the element names
     TopoShape myTopoShape;
     int minElementNames = 1;
 
@@ -136,8 +135,22 @@ protected:
      */
     virtual void Build_Essence() = 0;
     void postBuild();
+    /// Run a built-in algorithm for makers without their nested compounds. The first is this maker.
+    void buildFaces(SurfaceOp op, const std::vector<FaceMaker*>& makers);
 
     static void throwNotImplemented();
+
+private:
+    void expandCompounds(std::vector<FaceMaker*>& makers);
+    void assemble();
+    /// Replace the elements of the nested results by those of the results of this maker.
+    void connectNested(const std::vector<FaceMaker*>& makers);
+    void addJoinedHoles(const SurfaceReply& reply, std::size_t next);
+
+    std::vector<std::unique_ptr<FaceMaker>> myNested;
+    std::vector<TopoShape> myJoinedEdges;
+    SurfaceCall myCall {};
+    SurfaceReply myReply;
 };
 
 /**

@@ -47,6 +47,7 @@
 
 #include <Mod/Part/App/TopoShape.h>
 #include <Mod/Part/App/FaceMakerCheese.h>
+#include <Mod/Part/App/OcctIsolation.h>
 
 #include "FeatureHelix.h"
 #include "App/Document.h"
@@ -305,6 +306,9 @@ App::DocumentObjectExecReturn* Helix::execute()
     TopoDS_Shape sketchshape;  // Fixme: Should this be TopoShape here and below?
     try {
         sketchshape = getVerifiedFace();
+    }
+    catch (const Part::OcctWorkerAborted&) {
+        throw;
     }
     catch (const Base::Exception& e) {
         return new App::DocumentObjectExecReturn(e.what());

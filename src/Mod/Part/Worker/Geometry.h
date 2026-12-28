@@ -13,6 +13,7 @@
 #include <Mod/Part/App/OcctAlgo.h>
 #include <Mod/Part/App/OcctRepair.h>
 #include <Mod/Part/App/OcctSolids.h>
+#include <Mod/Part/App/SurfaceAlgo.h>
 
 namespace OcctWorker
 {
@@ -63,6 +64,8 @@ struct Result
     // Warnings of OCCT for the user.
     std::string message;
     Followed followed;
+    // Only for surface operations.
+    Part::SurfaceReply surface = {};
 };
 
 enum class BooleanOp { Cut, Fuse, Common, Section };
@@ -177,6 +180,8 @@ Frame transformRequest(std::uint64_t id, const TopoDS_Shape& shape, const std::v
                        bool copy);
 Frame transformRequest(std::uint64_t id, const TopoDS_Shape& shape, const gp_GTrsf& trsf,
                        bool copySource, bool copy);
+// The reply returns copies of the input shapes, because its history and its results refer to them.
+Frame surfaceRequest(std::uint64_t id, const Part::SurfaceCall& call);
 
 // One pair per selected edge, in millimetres. The second value of a chamfer by angle is in radians.
 using Sizes = std::vector<std::pair<double, double>>;

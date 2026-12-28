@@ -24,6 +24,8 @@
 
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
+#include <TopExp.hxx>
+#include <TopTools_IndexedMapOfShape.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Builder.hxx>
 #include <TopoDS_Iterator.hxx>
@@ -32,8 +34,17 @@
 
 #include <memory>
 
+#include <Standard_DomainError.hxx>
+#include <Standard_ProgramError.hxx>
+
 #include "FaceMaker.h"
+#include "FaceMakerBuildFace.h"
+#include "FaceMakerBullseye.h"
+#include "FaceMakerCheese.h"
+#include "FaceMakerUnified.h"
 #include <App/MappedElement.h>
+#include "SurfaceAlgoImpl.h"
+#include "SurfaceMapper.h"
 #include "TopoShape.h"
 #include "TopoShapeOpCode.h"
 
@@ -125,6 +136,137 @@ const Part::TopoShape& Part::FaceMaker::getTopoShape() const
     return this->myTopoShape;
 }
 
+namespace
+{
+// Subclasses of other modules can have their own algorithm, so accept only the exact types.
+std::optional<Part::SurfaceOp> operationOf(const Base::Type& type)
+{
+    using Part::SurfaceOp;
+    if (type == Part::FaceMakerSimple::getClassTypeId()) {
+        return SurfaceOp::SimpleFaces;
+    }
+    if (type == Part::FaceMakerCheese::getClassTypeId()) {
+        return SurfaceOp::CheeseFaces;
+    }
+    if (type == Part::FaceMakerBullseye::getClassTypeId()) {
+        return SurfaceOp::BullseyeFaces;
+    }
+    if (type == Part::FaceMakerRing::getClassTypeId()) {
+        return SurfaceOp::RingFaces;
+    }
+    if (type == Part::FaceMakerBuildFace::getClassTypeId()) {
+        return SurfaceOp::BuildFaces;
+    }
+    if (type == Part::FaceMakerUnified::getClassTypeId()) {
+        return SurfaceOp::UnifiedFaces;
+    }
+    return {};
+}
+}  // namespace
+
+void Part::FaceMaker::expandCompounds(std::vector<FaceMaker*>& makers)
+{
+    this->myShapesToReturn = this->myInputFaces;
+    this->myNested.clear();
+    makers.push_back(this);
+    for (const TopoDS_Compound& cmp : this->myCompounds) {
+        auto& nested = this->myNested.emplace_back(ConstructFromType(this->getTypeId()));
+        nested->useCompound(cmp);
+        nested->expandCompounds(makers);
+    }
+}
+
+void Part::FaceMaker::buildFaces(SurfaceOp op, const std::vector<FaceMaker*>& makers)
+{
+    auto& call = this->myCall;
+    auto& reply = this->myReply;
+    call = {op, shapesOf(this->mySourceShapes), {}, {}};
+    for (const auto* maker : makers) {
+        const auto& faces = maker->myInputFaces;
+        const auto& wires = maker->myWires;
+        call.shapes.insert(call.shapes.end(), faces.begin(), faces.end());
+        call.shapes.insert(call.shapes.end(), wires.begin(), wires.end());
+        call.integers.push_back(static_cast<int>(faces.size() + wires.size()));
+    }
+    if (this->myPlane) {
+        Occt::writePlane(*this->myPlane, call.reals);
+    }
+
+    try {
+        reply = surface(call, "face maker");
+    }
+    // Errors of derived types come from OCCT and keep their type.
+    catch (const Standard_DomainError& e) {
+        if (typeid(e) != typeid(Standard_DomainError)) {
+            throw;
+        }
+        throw Base::ValueError(e.GetMessageString());
+    }
+    catch (const Standard_ProgramError& e) {
+        if (typeid(e) != typeid(Standard_ProgramError)) {
+            throw;
+        }
+        throw Base::RuntimeError(e.GetMessageString());
+    }
+
+    for (std::size_t i = 0; i < makers.size(); ++i) {
+        auto& shapes = makers[i]->myShapesToReturn;
+        shapes.erase(shapes.begin(), shapes.begin() + makers[i]->myInputFaces.size());
+        shapes.insert(shapes.begin(), reply.results[i].begin(), reply.results[i].end());
+    }
+    if (op == SurfaceOp::RingFaces) {
+        addJoinedHoles(reply, makers.size());
+    }
+    else {
+        this->mySteps = std::move(reply.steps);
+    }
+    rebind(this->mySourceShapes, reply);
+}
+
+// Name the edges of joined holes, so that the faces around them get names too.
+void Part::FaceMaker::addJoinedHoles(const SurfaceReply& reply, std::size_t next)
+{
+    if (reply.steps.empty()) {
+        return;
+    }
+    const auto first = this->mySourceShapes.size() + this->myInputFaces.size();
+    // The edges are in the copies of the reply, the names in the sources.
+    const std::vector<TopoShape> copies(
+        reply.shapes.begin() + first,
+        reply.shapes.begin() + first + this->myTopoWires.size()
+    );
+    std::vector<TopoShape> holeEdges;
+    for (const auto& step : reply.steps) {
+        const auto& edges = reply.results[next++];
+        const auto& finalEdges = reply.results[next++];
+        const auto& wire = reply.results[next++].front();
+        std::vector<TopoShape> sources;
+        for (std::size_t i = 0; i < edges.size(); ++i) {
+            if (finalEdges[i].IsNull()) {
+                continue;
+            }
+            for (std::size_t j = 0; j < copies.size(); ++j) {
+                if (const int index = copies[j].findShape(edges[i])) {
+                    sources.push_back(this->myTopoWires[j].getSubTopoShape(TopAbs_EDGE, index));
+                    sources.back().setShape(finalEdges[i], false);
+                    break;
+                }
+            }
+        }
+        TopoShape hole;
+        hole.makeShapeWithElementMap(step.shape, SurfaceMapper(step), sources, "");
+        for (const auto& edge : TopoShape(wire).getSubShapes(TopAbs_EDGE)) {
+            if (hole.findShape(edge) > 0) {
+                continue;
+            }
+            for (const auto& shared : hole.findSubShapesWithSharedVertex(edge)) {
+                holeEdges.push_back(shared);
+            }
+        }
+    }
+    this->myJoinedEdges = std::move(holeEdges);
+}
+
 #if OCC_VERSION_HEX >= 0x070600
 void Part::FaceMaker::Build(const Message_ProgressRange&)
 #else
@@ -132,20 +274,68 @@ void Part::FaceMaker::Build()
 #endif
 {
     this->NotDone();
-    this->myShapesToReturn = this->myInputFaces;
     this->myGenerated.Clear();
-    this->myPreSplitHistory.Nullify();
-    this->myPreSplitCompound = TopoDS_Compound();
+    this->mySteps.clear();
+    this->myJoinedEdges.clear();
+    this->myCall = {};
+    this->myReply = {};
+    const auto sources = this->mySourceShapes;
 
-    this->Build_Essence();  // adds stuff to myShapesToReturn
+    std::vector<FaceMaker*> makers;
+    expandCompounds(makers);
+    // Build the faces of all nested compounds at once, not one compound after the other.
+    if (const auto op = operationOf(this->getTypeId())) {
+        buildFaces(*op, makers);
+    }
+    else {
+        for (auto* maker : makers) {
+            maker->Build_Essence();  // adds stuff to myShapesToReturn
+        }
+        connectNested(makers);
+    }
+    this->mySourceShapes.insert(
+        this->mySourceShapes.end(),
+        this->myJoinedEdges.begin(),
+        this->myJoinedEdges.end()
+    );
+    assemble();
+    postBuild();
+    restoreElements(this->myTopoShape, this->myCall, this->myReply);
+    this->myShape = this->myTopoShape.getShape();
+    this->mySourceShapes = sources;
+}
 
-    for (const TopoDS_Compound& cmp : this->myCompounds) {
-        std::unique_ptr<FaceMaker> facemaker = Part::FaceMaker::ConstructFromType(this->getTypeId());
+// A maker of another module can inherit a built-in algorithm. Then each maker has its own copies.
+void Part::FaceMaker::connectNested(const std::vector<FaceMaker*>& makers)
+{
+    TopTools_IndexedMapOfShape from, to;
+    for (std::size_t i = 0; i < this->myReply.shapes.size(); ++i) {
+        TopExp::MapShapes(this->myCall.shapes[i], from);
+        TopExp::MapShapes(this->myReply.shapes[i], to);
+    }
+    for (auto* maker : makers) {
+        if (maker == this || maker->myReply.shapes.empty()) {
+            continue;
+        }
+        auto call = maker->myCall;
+        for (auto& shape : call.shapes) {
+            if (const int index = from.FindIndex(shape)) {
+                shape = to(index).Oriented(shape.Orientation());
+            }
+        }
+        for (auto& shape : maker->myShapesToReturn) {
+            TopoShape result(shape);
+            restoreElements(result, call, maker->myReply);
+            shape = result.getShape();
+        }
+    }
+}
 
-        facemaker->useCompound(cmp);
-
-        facemaker->Build();
-        const TopoDS_Shape& subfaces = facemaker->Shape();
+void Part::FaceMaker::assemble()
+{
+    for (const auto& nested : this->myNested) {
+        nested->assemble();
+        const TopoDS_Shape& subfaces = nested->myShape;
         if (subfaces.IsNull()) {
             continue;
         }
@@ -179,8 +369,6 @@ void Part::FaceMaker::Build()
         }
         this->myShape = cmp_res;
     }
-
-    postBuild();
 }
 
 struct ElementName
@@ -219,27 +407,18 @@ void Part::FaceMaker::postBuild()
     this->myTopoShape.Hasher = this->MyHasher;
     this->myTopoShape.mapSubElement(this->mySourceShapes);
 
-    // Some makers modify edges before the splitter runs (e.g. splitting
-    // self-intersecting B-splines).  If myPreSplitHistory is set, build an
-    // intermediate mapping so the splitter's output traces back through both
-    // stages to the original source geometry.
-    std::vector<TopoShape> preSplitSources;
-    if (!myPreSplitHistory.IsNull()) {
-        MapperHistory mapper(myPreSplitHistory);
-        TopoShape preSplitShape(myTopoShape.Tag);
-        preSplitShape.makeShapeWithElementMap(myPreSplitCompound, mapper, mySourceShapes);
-        preSplitSources.push_back(std::move(preSplitShape));
-    }
-    const auto& splitterSources = preSplitSources.empty() ? mySourceShapes : preSplitSources;
-
     // Some makers (FaceMakerBuildFace) modify the source shapes by splitting edges apart,
     // so we need to run makeShapeWithElementMap for proper history tracking. If we don't,
-    // the face mapper loop below will make unstable names.
-    if (mySplitter.IsDone()) {
-        MapperMaker mapper(mySplitter);
-        TopoShape splitInputShape(myTopoShape.Tag);
-        splitInputShape.makeShapeWithElementMap(mySplitter.Shape(), mapper, splitterSources);
-        myTopoShape.mapSubElement(splitInputShape);
+    // the face mapper loop below will make unstable names. A maker can split in more steps, and
+    // the names of the last step trace back through all of them to the source shapes.
+    std::vector<TopoShape> splitShapes = mySourceShapes;
+    for (const auto& step : mySteps) {
+        TopoShape splitShape(myTopoShape.Tag);
+        splitShape.makeShapeWithElementMap(step.shape, SurfaceMapper(step), splitShapes);
+        splitShapes = {splitShape};
+    }
+    if (!mySteps.empty()) {
+        myTopoShape.mapSubElement(splitShapes.front());
     }
     int index = 0;
     const char* op = this->MyOp;
@@ -347,7 +526,5 @@ std::string Part::FaceMakerSimple::getBriefExplanation() const
 
 void Part::FaceMakerSimple::Build_Essence()
 {
-    for (TopoDS_Wire& w : myWires) {
-        this->myShapesToReturn.push_back(BRepBuilderAPI_MakeFace(w).Shape());
-    }
+    buildFaces(SurfaceOp::SimpleFaces, {this});
 }

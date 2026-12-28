@@ -46,6 +46,7 @@
 #include <App/Link.h>
 
 #include <App/Document.h>
+#include "OcctIsolation.h"
 #include "PartFeatures.h"
 #include "TopoShapeOpCode.h"
 
@@ -164,6 +165,12 @@ App::DocumentObjectExecReturn* RuledSurface::execute()
     catch (Standard_Failure& e) {
 
         return new App::DocumentObjectExecReturn(e.GetMessageString());
+    }
+    catch (const Part::OcctWorkerError&) {
+        throw;
+    }
+    catch (const Part::OcctWorkerAborted&) {
+        throw;
     }
     catch (...) {
         return new App::DocumentObjectExecReturn("General error in RuledSurface::execute()");

@@ -375,6 +375,12 @@ Result Client::sweep(const TopoDS_Shape& base, const Part::SweepSpec& params) co
     return compute(sweepRequest(nextId.fetch_add(1), base, params));
 }
 
+Part::SurfaceReply Client::surface(const Part::SurfaceCall& call) const
+{
+    checkCancellation();
+    return compute(surfaceRequest(nextId.fetch_add(1), call)).surface;
+}
+
 Result Client::offset(const TopoDS_Shape& source, const Offset& params) const
 {
     checkCancellation();

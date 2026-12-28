@@ -38,15 +38,30 @@
 #include <TopoDS_Compound.hxx>
 #include <TopoDS_Iterator.hxx>
 #include <TopExp_Explorer.hxx>
+#include <Geom_UndefinedDerivative.hxx>
+#include <Geom_UndefinedValue.hxx>
 #include <gp_VectorWithNullMagnitude.hxx>
 #include <Standard_ConstructionError.hxx>
+#include <Standard_DimensionError.hxx>
+#include <Standard_DimensionMismatch.hxx>
+#include <Standard_DivideByZero.hxx>
+#include <Standard_DomainError.hxx>
 #include <Standard_Failure.hxx>
+#include <Standard_ImmutableObject.hxx>
+#include <Standard_MultiplyDefined.hxx>
+#include <Standard_NegativeValue.hxx>
 #include <Standard_NoSuchObject.hxx>
+#include <Standard_NotImplemented.hxx>
 #include <Standard_NullObject.hxx>
+#include <Standard_NullValue.hxx>
 #include <Standard_NumericError.hxx>
 #include <Standard_OutOfRange.hxx>
+#include <Standard_ProgramError.hxx>
 #include <Standard_TypeMismatch.hxx>
 #include <StdFail_NotDone.hxx>
+#include <TopoDS_FrozenShape.hxx>
+#include <TopoDS_LockedShape.hxx>
+#include <TopoDS_UnCompatibleShapes.hxx>
 #include <TopExp.hxx>
 #include <TopoDS.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
@@ -930,6 +945,15 @@ Shapes plainShapes(BinTools_ShapeSet& set, const Json& refs)
     return shapes;
 }
 
+Json nestedRefs(BinTools_ShapeSet& set, const std::vector<Shapes>& lists)
+{
+    Json refs = Json::array();
+    for (const auto& shapes : lists) {
+        refs.push_back(plainRefs(set, shapes));
+    }
+    return refs;
+}
+
 Frame encodePlain(std::uint64_t id, Json data, const Shapes& shapes)
 {
     // A reply can have no shape at all, but the format needs one.
@@ -1024,6 +1048,109 @@ Frame constructPlain(const Frame& input)
                        {{"status", "OK"}, {"sourceCrc", sourceChecksum(input.geometry)},
                         {"message", message}, {"states", states}},
                        results);
+}
+
+Frame constructSurface(const Frame& input)
+{
+    constexpr std::size_t maxText = 64 * 1024;
+    const auto& data = input.metadata;
+    BinTools_ShapeSet operands;
+    deserialize(input.geometry, operands);
+    const Part::SurfaceCall call {
+        static_cast<Part::SurfaceOp>(index(data.at("kind"), int(Part::SurfaceOp::Count) - 1, 0)),
+        plainShapes(operands, data.at("shapes")), data.at("integers").get<std::vector<int>>(),
+        data.at("reals").get<std::vector<double>>()};
+    Part::SurfaceReply reply;
+    Part::Occt::JoinObserver observer;
+    OSD_Parallel::SetUseOcctThreads(Standard_True);
+    try {
+        reply = Part::Occt::surface(call, observer);
+    }
+    catch (const Standard_Failure& error) {
+        auto frame = modelFailure(input.id, error);
+        frame.metadata["warnings"] = observer.warnings.substr(0, maxText);
+        frame.metadata["errors"] = observer.errors.substr(0, maxText);
+        return frame;
+    }
+
+    BRep_Builder builder;
+    TopoDS_Compound empty;
+    builder.MakeCompound(empty);
+    BinTools_ShapeSet set;
+    Json metadata {{"status", "OK"}, {"sourceCrc", sourceChecksum(input.geometry)},
+                   {"warnings", reply.warnings.substr(0, maxText)},
+                   {"errors", reply.errors.substr(0, maxText)}};
+    // The operands go first, so that they keep their numbers.
+    metadata["shapes"] = plainRefs(set, reply.shapes);
+    metadata["results"] = nestedRefs(set, reply.results);
+    auto& steps = metadata["steps"] = Json::array();
+    MetadataBudget budget;
+    for (const auto& step : reply.steps) {
+        Json rows = Json::array();
+        for (const auto& row : step.rows) {
+            budget.charge(25 + 9 * (row.modified.size() + row.generated.size()));
+            rows.push_back({reference(set, row.source), plainRefs(set, row.modified),
+                            plainRefs(set, row.generated), row.deleted});
+        }
+        steps.push_back({plainRefs(set, {step.shape}), std::move(rows)});
+    }
+    set.Add(empty);
+    return {input.id, std::move(metadata), serialize(set)};
+}
+
+Part::SurfaceReply decodeSurface(const Frame& reply, const Frame& input)
+{
+    const auto& data = reply.metadata;
+    BinTools_ShapeSet operands, set;
+    deserialize(input.geometry, operands);
+    deserialize(reply.geometry, set);
+    Part::SurfaceReply result;
+    result.warnings = data.at("warnings").get<std::string>();
+    result.errors = data.at("errors").get<std::string>();
+    result.shapes = plainShapes(set, data.at("shapes"));
+    const auto expected = plainShapes(operands, input.metadata.at("shapes"));
+    require(result.shapes.size() == expected.size());
+    TopTools_IndexedMapOfShape from, to;
+    for (std::size_t i = 0; i < expected.size(); ++i) {
+        const auto& a = expected[i];
+        const auto& b = result.shapes[i];
+        require(a.IsNull() == b.IsNull());
+        if (a.IsNull()) {
+            continue;
+        }
+        require(a.ShapeType() == b.ShapeType() && a.Orientation() == b.Orientation());
+        for (auto type : {TopAbs_VERTEX, TopAbs_EDGE, TopAbs_FACE}) {
+            TopExp::MapShapes(a, type, from);
+            TopExp::MapShapes(b, type, to);
+        }
+        require(from.Extent() == to.Extent());
+    }
+    for (int i = 1; i <= from.Extent(); ++i) {
+        if (to(i).ShapeType() == TopAbs_VERTEX && from(i).ShapeType() == TopAbs_VERTEX) {
+            // OCCT moves the vertices of a source within their tolerance to connect the edges.
+            const auto& vertex = TopoDS::Vertex(to(i));
+            const double slack = std::max(Precision::Confusion(), BRep_Tool::Tolerance(vertex));
+            require(BRep_Tool::Pnt(TopoDS::Vertex(from(i))).IsEqual(BRep_Tool::Pnt(vertex), slack));
+            continue;
+        }
+        verifyEntity(from(i), to(i));
+    }
+    for (const auto& refs : data.at("results")) {
+        result.results.push_back(plainShapes(set, refs));
+    }
+    for (const auto& item : data.at("steps")) {
+        require(item.is_array() && item.size() == 2);
+        auto shapes = plainShapes(set, item[0]);
+        require(shapes.size() == 1);
+        auto& step = result.steps.emplace_back();
+        step.shape = shapes.front();
+        for (const auto& row : item[1]) {
+            require(row.is_array() && row.size() == 4);
+            step.rows.push_back({resolve(set, row[0]), plainShapes(set, row[1]),
+                                 plainShapes(set, row[2]), row[3].get<bool>()});
+        }
+    }
+    return result;
 }
 
 Frame construct(const Frame& input, const TopoDS_Shape& base, const Table& sources)
@@ -1435,6 +1562,9 @@ Frame build(const Frame& input)
     if (isPlain(data.at("operation"))) {
         return constructPlain(input);
     }
+    if (data.at("operation") == "surface") {
+        return constructSurface(input);
+    }
     BinTools_ShapeSet set;
     deserialize(input.geometry, set);
     const auto base = resolve(set, data.at("base"));
@@ -1621,8 +1751,8 @@ Frame refineRequest(std::uint64_t id, const TopoDS_Shape& source)
 
 void addSteps(Frame& input, int steps)
 {
-    if (steps != 0 && input.metadata.at("operation") != "refine"
-        && !isPlain(input.metadata.at("operation"))) {
+    const auto& op = input.metadata.at("operation");
+    if (steps != 0 && op != "refine" && op != "surface" && !isPlain(op)) {
         input.metadata["then"] = steps;
     }
 }
@@ -1752,10 +1882,13 @@ struct ModelTypes
         throw Standard_Failure(error.what());
     }
 };
-using KnownModelTypes = ModelTypes<gp_VectorWithNullMagnitude, Standard_ConstructionError,
-                                   Standard_NoSuchObject, Standard_NullObject, Standard_OutOfRange,
-                                   Standard_RangeError, Standard_TypeMismatch, Standard_DomainError,
-                                   Standard_NumericError, StdFail_NotDone>;
+using KnownModelTypes = ModelTypes<
+    Geom_UndefinedDerivative, Geom_UndefinedValue, gp_VectorWithNullMagnitude, TopoDS_FrozenShape,
+    TopoDS_LockedShape, TopoDS_UnCompatibleShapes, Standard_ConstructionError, Standard_DimensionMismatch,
+    Standard_DimensionError, Standard_ImmutableObject, Standard_MultiplyDefined, Standard_NoSuchObject,
+    Standard_NullObject, Standard_NegativeValue, Standard_NullValue, Standard_OutOfRange,
+    Standard_RangeError, Standard_TypeMismatch, Standard_DomainError, Standard_DivideByZero,
+    Standard_NumericError, Standard_NotImplemented, Standard_ProgramError, StdFail_NotDone>;
 }
 
 Frame modelFailure(std::uint64_t id, const Standard_Failure& error)
@@ -1819,6 +1952,17 @@ Frame sweepRequest(std::uint64_t id, const TopoDS_Shape& base, const Part::Sweep
                          {"copy", params.copy}});
 }
 
+Frame surfaceRequest(std::uint64_t id, const Part::SurfaceCall& call)
+{
+    MetadataBudget budget;
+    // The longest texts of an integer and of a double, with a comma
+    budget.charge(12 * call.integers.size() + 25 * call.reals.size());
+    return encodePlain(id,
+                       {{"operation", "surface"}, {"kind", int(call.op)},
+                        {"integers", call.integers}, {"reals", call.reals}},
+                       call.shapes);
+}
+
 Frame offsetRequest(std::uint64_t id, const TopoDS_Shape& source, const Offset& params)
 {
     Json data = {{"operation", "offset"}, {"offsetMm", params.distance},
@@ -1880,8 +2024,11 @@ try {
             require(message.is_string() && message.get_ref<const std::string&>().size() <= 1024);
             const auto& op = input.metadata.at("operation");
             if (op == "sweep" || op == "primitive" || op == "transform" || op == "generalTransform"
-                || op == "repair" || op == "rebuild") {
-                throw ModelError(data.value("exception", std::string()), message);
+                || op == "repair" || op == "rebuild" || op == "surface") {
+                ModelError error(data.value("exception", std::string()), message);
+                error.warnings = data.value("warnings", std::string());
+                error.errors = data.value("errors", std::string());
+                throw error;
             }
             if (op == "chamfer") {
                 throw Error(Failure::Model, "Chamfer construction failed");
@@ -1928,6 +2075,11 @@ try {
     if (data.contains("message")) {
         message = data.at("message").get<std::string>();
         require(message.size() <= 1024);
+    }
+    if (input.metadata.at("operation") == "surface") {
+        Result result;
+        result.surface = decodeSurface(reply, input);
+        return result;
     }
     if (const auto& op = input.metadata.at("operation"); isPlain(op)) {
         BinTools_ShapeSet set;

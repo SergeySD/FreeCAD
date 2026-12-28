@@ -464,7 +464,7 @@ App::DocumentObjectExecReturn* FeatureExtrude::buildExtrusion(ExtrudeOptions opt
             }
         }
     }
-    catch (const Base::AbortException&) {
+    catch (const Part::OcctWorkerAborted&) {
         throw;
     }
     catch (const Base::Exception& e) {

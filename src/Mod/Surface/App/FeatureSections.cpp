@@ -22,17 +22,7 @@
  *                                                                         *
  ***************************************************************************/
 
-#include <BRepAdaptor_Curve.hxx>
-#include <BRepBuilderAPI_MakeFace.hxx>
-#include <GeomFill_NSections.hxx>
-#include <Geom_BSplineSurface.hxx>
-#include <Geom_TrimmedCurve.hxx>
-#include <Precision.hxx>
-#include <Standard_Version.hxx>
-#include <TColGeom_SequenceOfCurve.hxx>
-#include <TopLoc_Location.hxx>
-#include <TopoDS.hxx>
-
+#include <Mod/Part/App/SurfaceAlgo.h>
 
 #include "FeatureSections.h"
 
@@ -49,7 +39,7 @@ Sections::Sections()
 
 App::DocumentObjectExecReturn* Sections::execute()
 {
-    TColGeom_SequenceOfCurve curveSeq;
+    std::vector<TopoDS_Shape> edges;
     auto edge_obj = NSections.getValues();
     auto edge_sub = NSections.getSubValues();
     if (edge_obj.size() == edge_sub.size()) {
@@ -62,36 +52,22 @@ App::DocumentObjectExecReturn* Sections::execute()
                 const Part::TopoShape& shape = static_cast<Part::Feature*>(obj)->Shape.getShape();
                 TopoDS_Shape edge = shape.getSubShape(sub.c_str());
                 if (!edge.IsNull() && edge.ShapeType() == TopAbs_EDGE) {
-                    BRepAdaptor_Curve curve_adapt(TopoDS::Edge(edge));
-                    const TopLoc_Location& loc = edge.Location();
-                    Handle(Geom_TrimmedCurve) hCurve = new Geom_TrimmedCurve(
-                        curve_adapt.Curve().Curve(),
-                        curve_adapt.FirstParameter(),
-                        curve_adapt.LastParameter()
-                    );
-                    if (!loc.IsIdentity()) {
-                        hCurve->Transform(loc.Transformation());
-                    }
-                    curveSeq.Append(hCurve);
+                    edges.push_back(edge);
                 }
             }
         }
     }
 
-    if (curveSeq.Length() < 2) {
+    if (edges.size() < 2) {
         return new App::DocumentObjectExecReturn("At least two sections are required.");
     }
 
-    GeomFill_NSections fillOp(curveSeq);
-    fillOp.ComputeSurface();
-
-    Handle(Geom_BSplineSurface) aSurf = fillOp.BSplineSurface();
-    if (aSurf.IsNull()) {
+    const auto reply = Part::surface({Part::SurfaceOp::Sections, edges, {}, {}}, "sections");
+    const auto& face = reply.results.front().front();
+    if (face.IsNull()) {
         return new App::DocumentObjectExecReturn("Failed to create surface from sections.");
     }
 
-    BRepBuilderAPI_MakeFace mkFace(aSurf, Precision::Confusion());
-
-    Shape.setValue(mkFace.Face());
+    Shape.setValue(face);
     return StdReturn;
 }

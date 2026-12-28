@@ -25,29 +25,17 @@
 
 
 #include <BRepBuilderAPI_Copy.hxx>
-#include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRep_Tool.hxx>
-#include <GeomConvert.hxx>
-#include <GeomFill.hxx>
-#include <GeomFill_BSplineCurves.hxx>
-#include <GeomFill_BezierCurves.hxx>
-#include <Geom_BSplineCurve.hxx>
-#include <Geom_BSplineSurface.hxx>
 #include <Geom_BezierCurve.hxx>
-#include <Geom_BezierSurface.hxx>
-#include <Geom_TrimmedCurve.hxx>
-#include <ShapeConstruct_Curve.hxx>
 #include <ShapeExtend_WireData.hxx>
-#include <ShapeFix_Wire.hxx>
 #include <Standard_ConstructionError.hxx>
 #include <StdFail_NotDone.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Edge.hxx>
-#include <TopoDS_Face.hxx>
 #include <TopoDS_Wire.hxx>
-#include <gp_Trsf.hxx>
 
+#include <Mod/Part/App/SurfaceAlgo.h>
 
 #include "FeatureGeomFillSurface.h"
 
@@ -165,15 +153,18 @@ void GeomFillSurface::onChanged(const App::Property* prop)
 App::DocumentObjectExecReturn* GeomFillSurface::execute()
 {
     try {
-        TopoDS_Wire aWire;
+        Handle(ShapeExtend_WireData) edges = new ShapeExtend_WireData;
+        const bool bezier = getEdges(edges);
 
-        // Gets the healed wire
-        if (getWire(aWire)) {
-            createBezierSurface(aWire);
+        Part::SurfaceCall call {Part::SurfaceOp::GeomFill, {}, {getFillingStyle(), bezier}, {}};
+        for (int i = 1; i <= edges->NbEdges(); i++) {
+            call.shapes.push_back(edges->Edge(i));
         }
-        else {
-            createBSplineSurface(aWire);
+        const boost::dynamic_bitset<>& booleans = ReversedList.getValues();
+        for (std::size_t i = 0; i < booleans.size(); i++) {
+            call.integers.push_back(booleans[i]);
         }
+        Shape.setValue(Part::surface(call, "boundary surface").results.front().front());
 
         return App::DocumentObject::StdReturn;
     }
@@ -205,11 +196,8 @@ GeomFill_FillingStyle GeomFillSurface::getFillingStyle()
     }
 }
 
-bool GeomFillSurface::getWire(TopoDS_Wire& aWire)
+bool GeomFillSurface::getEdges(Handle(ShapeExtend_WireData) & aWD)
 {
-    Handle(ShapeFix_Wire) aShFW = new ShapeFix_Wire;
-    Handle(ShapeExtend_WireData) aWD = new ShapeExtend_WireData;
-
     std::vector<App::PropertyLinkSubList::SubSet> boundary = BoundaryList.getSubListValues();
     if (boundary.size() > 4) {  // if too many not even try
         throw Standard_Failure("Only 2-4 curves are allowed\n");
@@ -232,165 +220,5 @@ bool GeomFillSurface::getWire(TopoDS_Wire& aWire)
         throw Standard_Failure("Only 2-4 curves are allowed\n");
     }
 
-    // Reorder the curves and fix the wire if required
-
-    aShFW->Load(aWD);                         // Load in the wire
-    aShFW->FixReorder();                      // Fix the order of the edges if required
-    aShFW->ClosedWireMode() = Standard_True;  // Enables closed wire mode
-    aShFW->FixConnected();                    // Fix connection between wires
-    aShFW->FixSelfIntersection();             // Fix Self Intersection
-    aShFW->Perform();                         // Perform the fixes
-
-    aWire = aShFW->Wire();  // Healed Wire
-
-    if (aWire.IsNull()) {
-        throw Standard_Failure("Wire unable to be constructed\n");
-    }
-
     return validator.isBezier();
-}
-
-void GeomFillSurface::createFace(const Handle(Geom_BoundedSurface) & aSurface)
-{
-    BRepBuilderAPI_MakeFace aFaceBuilder;
-    Standard_Real u1, u2, v1, v2;
-    // transfer surface bounds to face
-    aSurface->Bounds(u1, u2, v1, v2);
-    aFaceBuilder.Init(aSurface, u1, u2, v1, v2, Precision::Confusion());
-
-    TopoDS_Face aFace = aFaceBuilder.Face();
-
-    if (!aFaceBuilder.IsDone()) {
-        throw Standard_Failure("Face unable to be constructed\n");
-    }
-    if (aFace.IsNull()) {
-        throw Standard_Failure("Resulting Face is null\n");
-    }
-    this->Shape.setValue(aFace);
-}
-
-void GeomFillSurface::createBezierSurface(TopoDS_Wire& aWire)
-{
-    std::vector<Handle(Geom_BezierCurve)> curves;
-    curves.reserve(4);
-
-    Standard_Real u1, u2;  // contains output
-    TopExp_Explorer anExp(aWire, TopAbs_EDGE);
-    for (; anExp.More(); anExp.Next()) {
-        const TopoDS_Edge hedge = TopoDS::Edge(anExp.Current());
-        TopLoc_Location heloc;                                               // this will be output
-        Handle(Geom_Curve) c_geom = BRep_Tool::Curve(hedge, heloc, u1, u2);  // The geometric curve
-        Handle(Geom_BezierCurve)
-            bezier = Handle(Geom_BezierCurve)::DownCast(c_geom);  // Try to get
-                                                                  // Bezier curve
-
-        if (!bezier.IsNull()) {
-            bezier->Segment(u1, u2);  // DownCast(c_geom) will not trim bezier, so DIY
-            gp_Trsf transf = heloc.Transformation();
-            bezier->Transform(transf);  // apply original transformation to control points
-            // Store Underlying Geometry
-            curves.push_back(bezier);
-        }
-        else {
-            throw Standard_Failure("Curve not a Bezier Curve");
-        }
-    }
-
-    GeomFill_FillingStyle fstyle = getFillingStyle();
-    GeomFill_BezierCurves aSurfBuilder;  // Create Surface Builder
-
-    std::size_t edgeCount = curves.size();
-    const boost::dynamic_bitset<>& booleans = ReversedList.getValues();
-    if (edgeCount == booleans.size()) {
-        for (std::size_t i = 0; i < edgeCount; i++) {
-            if (booleans[i]) {
-                curves[i]->Reverse();
-            }
-        }
-    }
-
-    if (edgeCount == 2) {
-        aSurfBuilder.Init(curves[0], curves[1], fstyle);
-    }
-    else if (edgeCount == 3) {
-        aSurfBuilder.Init(curves[0], curves[1], curves[2], fstyle);
-    }
-    else if (edgeCount == 4) {
-        aSurfBuilder.Init(curves[0], curves[1], curves[2], curves[3], fstyle);
-    }
-
-    createFace(aSurfBuilder.Surface());
-}
-
-void GeomFillSurface::createBSplineSurface(TopoDS_Wire& aWire)
-{
-    std::vector<Handle(Geom_BSplineCurve)> curves;
-    curves.reserve(4);
-    Standard_Real u1, u2;  // contains output
-    TopExp_Explorer anExp(aWire, TopAbs_EDGE);
-    for (; anExp.More(); anExp.Next()) {
-        const TopoDS_Edge& edge = TopoDS::Edge(anExp.Current());
-        TopLoc_Location heloc;                                              // this will be output
-        Handle(Geom_Curve) c_geom = BRep_Tool::Curve(edge, heloc, u1, u2);  // The geometric curve
-        Handle(Geom_BSplineCurve)
-            bspline = Handle(Geom_BSplineCurve)::DownCast(c_geom);  // Try to get BSpline curve
-
-        gp_Trsf transf = heloc.Transformation();
-        if (!bspline.IsNull()) {
-            bspline->Segment(u1, u2);    // DownCast(c_geom) will not trim spline, so DIY
-            bspline->Transform(transf);  // apply original transformation to control points
-            // Store Underlying Geometry
-            curves.push_back(bspline);
-        }
-        else {
-            // try to convert it into a B-spline
-            Handle(Geom_TrimmedCurve) trim = new Geom_TrimmedCurve(c_geom, u1, u2);
-            // Approximate the curve to non-rational polynomial BSpline
-            // to avoid C0 continuity in output surface
-            GeomConvert conv;
-            Convert_ParameterisationType paratype = Convert_Polynomial;
-            Handle(Geom_BSplineCurve) bspline2 = conv.CurveToBSplineCurve(trim, paratype);
-            if (!bspline2.IsNull()) {
-                bspline2->Transform(transf);  // apply original transformation to control points
-                curves.push_back(bspline2);
-            }
-            else {
-                // GeomConvert failed, try ShapeConstruct_Curve now
-                ShapeConstruct_Curve scc;
-                Handle(Geom_BSplineCurve)
-                    spline = scc.ConvertToBSpline(c_geom, u1, u2, Precision::Confusion());
-                if (spline.IsNull()) {
-                    throw Standard_Failure(
-                        "A curve was not a B-spline and could not be converted into one."
-                    );
-                }
-                spline->Transform(transf);  // apply original transformation to control points
-                curves.push_back(spline);
-            }
-        }
-    }
-
-    GeomFill_FillingStyle fstyle = getFillingStyle();
-    GeomFill_BSplineCurves aSurfBuilder;  // Create Surface Builder
-
-    std::size_t edgeCount = curves.size();
-    const boost::dynamic_bitset<>& booleans = ReversedList.getValues();
-    if (edgeCount == booleans.size()) {
-        for (std::size_t i = 0; i < edgeCount; i++) {
-            if (booleans[i]) {
-                curves[i]->Reverse();
-            }
-        }
-    }
-    if (edgeCount == 2) {
-        aSurfBuilder.Init(curves[0], curves[1], fstyle);
-    }
-    else if (edgeCount == 3) {
-        aSurfBuilder.Init(curves[0], curves[1], curves[2], fstyle);
-    }
-    else if (edgeCount == 4) {
-        aSurfBuilder.Init(curves[0], curves[1], curves[2], curves[3], fstyle);
-    }
-
-    createFace(aSurfBuilder.Surface());
 }

@@ -152,6 +152,7 @@
 #include <boost/thread/mutex.hpp>
 #include <boost/thread/thread.hpp>
 
+#include "CurveAlgo.h"
 #include "Geometry.h"
 #include "ArcOfCirclePy.h"
 #include "ArcOfEllipsePy.h"
@@ -741,33 +742,6 @@ TopoDS_Shape GeomCurve::toShape() const
     return mkBuilder.Shape();
 }
 
-// Copied from OCC BRepBndLib_1.cxx
-//=======================================================================
-// Function : IsLinear
-// purpose : Returns TRUE if theC is line-like.
-//=======================================================================
-static Standard_Boolean IsLinear(const Adaptor3d_Curve& theC)
-{
-    const GeomAbs_CurveType aCT = theC.GetType();
-    if (aCT == GeomAbs_OffsetCurve) {
-        return IsLinear(GeomAdaptor_Curve(theC.OffsetCurve()->BasisCurve()));
-    }
-
-    if ((aCT == GeomAbs_BSplineCurve) || (aCT == GeomAbs_BezierCurve)) {
-        // Indeed, curves with C0-continuity and degree==1, may be
-        // represented with set of points. It will be possible made
-        // in the future.
-
-        return ((theC.Degree() == 1) && (theC.Continuity() != GeomAbs_C0));
-    }
-
-    if (aCT == GeomAbs_Line) {
-        return Standard_True;
-    }
-
-    return Standard_False;
-}
-
 bool GeomCurve::isLinear(Base::Vector3d* dir, Base::Vector3d* base) const
 {
     Handle(Geom_Curve) curve = Handle(Geom_Curve)::DownCast(handle());
@@ -777,7 +751,7 @@ bool GeomCurve::isLinear(Base::Vector3d* dir, Base::Vector3d* base) const
 bool GeomCurve::isLinear(const Handle(Geom_Curve) & curve, Base::Vector3d* dir, Base::Vector3d* base)
 {
     GeomAdaptor_Curve adaptor(curve);
-    if (!IsLinear(adaptor)) {
+    if (!Occt::isLinear(curve)) {
         return false;
     }
 
@@ -1384,25 +1358,8 @@ PyObject* GeomBezierCurve::getPyObject()
 
 bool GeomBezierCurve::isSame(const Geometry& _other, double tol, double) const
 {
-    if (_other.getTypeId() != getTypeId()) {
-        return false;
-    }
-
-    auto& other = dynamic_cast<const GeomBezierCurve&>(_other);
-
-    Standard_Integer c = myCurve->NbPoles();
-    if (c != other.myCurve->NbPoles()) {
-        return false;
-    }
-
-    double tol2 = tol * tol;
-    for (Standard_Integer index = 1; index <= c; ++index) {
-        if (myCurve->Pole(index).SquareDistance(other.myCurve->Pole(index)) > tol2
-            || fabs(myCurve->Weight(index) - other.myCurve->Weight(index)) > tol) {
-            return false;
-        }
-    }
-    return true;
+    return _other.getTypeId() == getTypeId()
+        && Occt::sameCurve(myCurve, dynamic_cast<const GeomBezierCurve&>(_other).myCurve, tol, 0.0);
 }
 
 // -------------------------------------------------
@@ -2230,29 +2187,12 @@ bool GeomBSplineCurve::isSame(const Geometry& _other, double tol, double atol) c
         return false;
     }
 
-    auto& other = dynamic_cast<const GeomBSplineCurve&>(_other);
-    (void)atol;
-
-    if (countPoles() != other.countPoles() || countKnots() != other.countKnots()
-        || getDegree() != other.getDegree() || isPeriodic() != other.isPeriodic()) {
-        return false;
-    }
-
-    double tol2 = tol * tol;
-    for (int i = 1, c = countPoles(); i <= c; ++i) {
-        if (myCurve->Pole(i).SquareDistance(other.myCurve->Pole(i)) > tol2
-            || fabs(myCurve->Weight(i) - other.myCurve->Weight(i)) > tol) {
-            return false;
-        }
-    }
-
-
-    for (int i = 1, c = countKnots(); i <= c; ++i) {
-        if (fabs(myCurve->Knot(i) - other.myCurve->Knot(i)) > tol) {
-            return false;
-        }
-    }
-    return true;
+    return Occt::sameCurve(
+        myCurve,
+        dynamic_cast<const GeomBSplineCurve&>(_other).myCurve,
+        tol,
+        atol
+    );
 }
 
 
@@ -2505,26 +2445,12 @@ bool GeomTrimmedCurve::isSame(const Geometry& _other, double tol, double atol) c
         return false;
     }
 
-    auto& other = static_cast<const GeomTrimmedCurve&>(_other);
-    double u, v, u1, v1;
-    getRange(u, v);
-    other.getRange(u1, v1);
-    if (fabs(u - u1) > tol || fabs(v - v1) > tol) {
-        return false;
-    }
-
-    Handle(Geom_Curve) basis = myCurve->BasisCurve();
-    Handle(Geom_Curve) basis1 = other.myCurve->BasisCurve();
-    if (basis.IsNull() || basis1.IsNull() || basis->DynamicType() != basis1->DynamicType()) {
-        return false;
-    }
-
-    std::unique_ptr<Geometry> b(makeFromCurve(basis));
-    std::unique_ptr<Geometry> b1(makeFromCurve(basis1));
-    if (b && b1 && b->isSame(*b1, tol, atol)) {
-        return true;
-    }
-    return false;
+    return Occt::sameCurve(
+        myCurve,
+        static_cast<const GeomTrimmedCurve&>(_other).myCurve,
+        tol,
+        atol
+    );
 }
 
 bool GeomTrimmedCurve::intersectBasisCurves(
@@ -2976,9 +2902,12 @@ bool GeomCircle::isSame(const Geometry& _other, double tol, double atol) const
         return false;
     }
 
-    (void)atol;
-    auto& other = static_cast<const GeomCircle&>(_other);
-    return GeomConic::isSame(other, tol, atol) && fabs(getRadius() - other.getRadius()) <= tol;
+    return Occt::sameCurve(
+        myCurve,
+        static_cast<const GeomCircle&>(_other).myCurve,
+        tol,
+        atol
+    );
 }
 
 // -------------------------------------------------
@@ -3506,11 +3435,12 @@ bool GeomEllipse::isSame(const Geometry& _other, double tol, double atol) const
         return false;
     }
 
-    (void)atol;
-    auto& other = static_cast<const GeomEllipse&>(_other);
-    return GeomConic::isSame(other, tol, atol)
-        && fabs(getMajorRadius() - other.getMajorRadius()) <= tol
-        && fabs(getMinorRadius() - other.getMinorRadius()) <= tol;
+    return Occt::sameCurve(
+        myCurve,
+        static_cast<const GeomEllipse&>(_other).myCurve,
+        tol,
+        atol
+    );
 }
 
 // -------------------------------------------------
@@ -3978,11 +3908,12 @@ bool GeomHyperbola::isSame(const Geometry& _other, double tol, double atol) cons
         return false;
     }
 
-    (void)atol;
-    auto& other = static_cast<const GeomHyperbola&>(_other);
-    return GeomConic::isSame(other, tol, atol)
-        && fabs(getMajorRadius() - other.getMajorRadius()) <= tol
-        && fabs(getMinorRadius() - other.getMinorRadius()) <= tol;
+    return Occt::sameCurve(
+        myCurve,
+        static_cast<const GeomHyperbola&>(_other).myCurve,
+        tol,
+        atol
+    );
 }
 
 // -------------------------------------------------
@@ -4420,9 +4351,12 @@ bool GeomParabola::isSame(const Geometry& _other, double tol, double atol) const
         return false;
     }
 
-    (void)atol;
-    auto& other = static_cast<const GeomParabola&>(_other);
-    return GeomConic::isSame(other, tol, atol) && fabs(getFocal() - other.getFocal()) < tol;
+    return Occt::sameCurve(
+        myCurve,
+        static_cast<const GeomParabola&>(_other).myCurve,
+        tol,
+        atol
+    );
 }
 // -------------------------------------------------
 
@@ -4750,10 +4684,12 @@ bool GeomLine::isSame(const Geometry& _other, double tol, double atol) const
         return false;
     }
 
-    auto& other = dynamic_cast<const GeomLine&>(_other);
-
-    return getDir().GetAngle(other.getDir()) <= atol
-        && Base::DistanceP2(getPos(), other.getPos()) <= tol * tol;
+    return Occt::sameCurve(
+        myCurve,
+        dynamic_cast<const GeomLine&>(_other).myCurve,
+        tol,
+        atol
+    );
 }
 // -------------------------------------------------
 
@@ -4989,21 +4925,12 @@ bool GeomOffsetCurve::isSame(const Geometry& _other, double tol, double atol) co
         return false;
     }
 
-    auto& other = dynamic_cast<const GeomOffsetCurve&>(_other);
-    if (myCurve->Direction().Angle(other.myCurve->Direction()) > atol
-        || fabs(getOffset() - other.getOffset()) > tol) {
-        return false;
-    }
-
-    Handle(Geom_Curve) basis = myCurve->BasisCurve();
-    Handle(Geom_Curve) basis1 = other.myCurve->BasisCurve();
-    if (basis.IsNull() || basis1.IsNull() || basis->DynamicType() != basis1->DynamicType()) {
-        return false;
-    }
-
-    std::unique_ptr<Geometry> b(makeFromCurve(basis));
-    std::unique_ptr<Geometry> b1(makeFromCurve(basis1));
-    return b && b1 && b->isSame(*b1, tol, atol);
+    return Occt::sameCurve(
+        myCurve,
+        dynamic_cast<const GeomOffsetCurve&>(_other).myCurve,
+        tol,
+        atol
+    );
 }
 
 // -------------------------------------------------

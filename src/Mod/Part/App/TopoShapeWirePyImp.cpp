@@ -43,7 +43,6 @@
 #include <TopoDS.hxx>
 #include <TopoDS_Wire.hxx>
 
-#include <BRepOffsetAPI_MakeEvolved.hxx>
 
 #include <Base/GeometryPyCXX.h>
 #include <Base/PyWrapParseTupleAndKeywords.h>
@@ -53,6 +52,7 @@
 #include <Mod/Part/App/TopoShapeWirePy.h>
 #include <Mod/Part/App/TopoShapeWirePy.cpp>
 #include "OCCError.h"
+#include "SurfaceAlgo.h"
 #include "Tools.h"
 
 
@@ -383,22 +383,20 @@ PyObject* TopoShapeWirePy::makeEvolved(PyObject* args, PyObject* kwds) const
     }
 
     try {
-        BRepOffsetAPI_MakeEvolved evolved(
-            spine,
-            profile,
-            joinType,
-            Base::asBoolean(AxeProf),
-            Base::asBoolean(Solid),
-            Base::asBoolean(ProfOnSpine),
-            Tolerance
+        const auto reply = surface(
+            {SurfaceOp::Evolved,
+             {spine, profile},
+             {joinType, Base::asBoolean(AxeProf), Base::asBoolean(Solid), Base::asBoolean(ProfOnSpine)},
+             {Tolerance}},
+            "evolved shape"
         );
-        TopoDS_Shape shape = evolved.Shape();
-        return Py::new_reference_to(shape2pyshape(shape));
+        return Py::new_reference_to(shape2pyshape(reply.steps.front().shape));
     }
     catch (Standard_Failure& e) {
         PyErr_SetString(PartExceptionOCCError, e.GetMessageString());
         return nullptr;
     }
+    _PY_CATCH(return nullptr)
 }
 
 PyObject* TopoShapeWirePy::makeHomogenousWires(PyObject* args) const

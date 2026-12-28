@@ -3,6 +3,8 @@
 #include <gtest/gtest.h>
 #include "src/App/InitApplication.h"
 #include "Mod/Part/App/FaceMakerBullseye.h"
+#include "Mod/Part/App/FaceMakerCheese.h"
+#include "Mod/Part/App/SurfaceAlgo.h"
 #include "Mod/Part/App/WireJoiner.h"
 
 #include "PartTestHelpers.h"
@@ -33,6 +35,13 @@ public:
 };
 
 using TestDriller = FaceMakerBullseyeAccessor::FaceDriller;
+
+// A face maker of another module that inherits a built-in algorithm
+class InheritedFaceMaker: public FaceMakerCheese
+{
+    TYPESYSTEM_HEADER_WITH_OVERRIDE();
+};
+TYPESYSTEM_SOURCE(InheritedFaceMaker, Part::FaceMakerCheese)
 
 class FaceMakerBullseyeTest: public ::testing::Test
 {
@@ -344,6 +353,70 @@ TEST_F(FaceMakerBullseyeTest, buildEssenceManyWires)
 
     double expected = 10000.0 - (count * std::numbers::pi * r * r);
     EXPECT_NEAR(faceArea(fm.Shape()), expected, 1e-3);
+}
+
+TEST_F(FaceMakerBullseyeTest, nestedCompoundsOfInheritedMaker)
+{
+    if (InheritedFaceMaker::getClassTypeId().isBad()) {
+        InheritedFaceMaker::init();
+    }
+    const auto inner = TopoShape(makeRectWire(20, 0, 25, 5), 2L).makeElementCompound(
+        {TopoShape(makeRectWire(20, 0, 25, 5), 2L)}
+    );
+    TopoShape source(1L);
+    source.makeElementCompound({TopoShape(makeRectWire(0, 0, 10, 10), 3L), inner});
+
+    const auto names = [&](const char* type) {
+        const auto outer = FaceMaker::ConstructFromType(type);
+        outer->addTopoShape(source);
+        outer->Build();
+        EXPECT_NEAR(faceArea(outer->Shape()), 125.0, 1e-6);
+        std::vector<std::string> found;
+        const auto& result = outer->getTopoShape();
+        EXPECT_EQ(result.countSubShapes(TopAbs_FACE), 2);
+        for (const auto& edge : result.getSubShapes(TopAbs_EDGE)) {
+            EXPECT_GT(source.findShape(edge), 0);
+        }
+        for (const auto& element : result.getElementMap()) {
+            found.push_back(element.index.toString() + "=" + element.name.toString());
+        }
+        return found;
+    };
+    const auto expected = names("Part::FaceMakerCheese");
+    EXPECT_FALSE(expected.empty());
+    EXPECT_EQ(names("InheritedFaceMaker"), expected);
+}
+
+TEST_F(FaceMakerBullseyeTest, secondBuildGivesSameNames)
+{
+    FaceMakerRing maker;
+    maker.addTopoShape(TopoShape(makeRectWire(0, 0, 10, 10), 1L));
+    maker.addTopoShape(TopoShape(makeRectWire(2, 2, 4, 4), 2L));
+    maker.addTopoShape(TopoShape(makeRectWire(4, 2, 6, 4), 3L));
+    std::vector<std::string> names[2];
+    for (auto& found : names) {
+        maker.Build();
+        EXPECT_EQ(maker.getTopoShape().countSubShapes(TopAbs_FACE), 3);
+        EXPECT_NEAR(faceArea(maker.Shape()), 100.0, 1e-6);  // Ring also fills the holes
+        for (const auto& element : maker.getTopoShape().getElementMap()) {
+            const auto name = element.name.toString();
+            // The names of shared elements get a random number.
+            found.push_back(element.index.toString() + "=" + name.substr(0, name.find(";D")));
+        }
+    }
+    EXPECT_FALSE(names[0].empty());
+    EXPECT_EQ(names[0], names[1]);
+}
+
+TEST_F(FaceMakerBullseyeTest, oversizedCallRunsLocally)
+{
+    const TopoDS_Shape wire = makeRectWire(0, 0, 10, 10);
+    const auto face = Part::surface({SurfaceOp::SimpleFaces, {wire}, {1}, {}}, "face maker");
+    // This operation ignores the numbers. They only exceed the size limit of a request.
+    const SurfaceCall call {SurfaceOp::FixFaces, {face.results[0][0]}, {}, std::vector<double>(5000000)};
+    const auto reply = Part::surface(call, "face repair");
+    EXPECT_TRUE(reply.shapes[0].IsSame(call.shapes[0]));
+    EXPECT_NEAR(faceArea(reply.results[0][0]), 100.0, 1e-6);
 }
 
 // NOLINTEND(readability-magic-numbers,cppcoreguidelines-avoid-magic-numbers)

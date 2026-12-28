@@ -206,8 +206,8 @@ def describe(shape, valid=True):
         points = sorted([round(x, 6) for x in v.Point] for v in element.Vertexes)
         names[name] = [index, element.ShapeType, element.Orientation, points,
                        element.Length, element.Area]
-    return [shape.Volume, len(shape.Solids), len(shape.Faces), len(shape.Edges),
-            len(shape.Vertexes), names]
+    return [shape.Volume, shape.Area, shape.Length, len(shape.Solids), len(shape.Faces),
+            len(shape.Edges), len(shape.Vertexes), names]
 
 
 def same(actual, expected, rel_tol=1e-9):
@@ -432,6 +432,18 @@ def check_part_crash():
     App.closeDocument(other.Name)
 
 
+def crossed_lines():
+    """Two squares that cross and a circle, so that the internals need split edges."""
+    import FreeCAD as App
+    import Part
+
+    lines = []
+    for x in (0, 3):
+        points = [App.Vector(x + dx, x + dy, 0) for dx, dy in ((0, 0), (5, 0), (5, 5), (0, 5))]
+        lines += [Part.LineSegment(a, b) for a, b in zip(points, points[1:] + points[:1])]
+    return lines + [Part.Circle(App.Vector(1.5, 1.5, 0), App.Vector(0, 0, 1), 1)]
+
+
 # One entry per Part feature outside the dress-ups: type, properties and the log name of its route.
 # Strings that start with "@" name another object of the same document.
 PART_ROUTES = {
@@ -651,13 +663,83 @@ PART_ROUTES = {
                        "Refine": True}, "refine"),
     "DesignBinder": ("PartDesign::SubShapeBinder", {"Support": [("@Split", ("",))], "Refine": True},
                      "refine"),
+    **{"Face" + kind: ("Part::Face", {"Sources": ["@Frame", "@Hole"],
+                                      "FaceMakerClass": "Part::FaceMaker" + kind}, "face maker")
+       for kind in ("Bullseye", "Cheese", "Extrusion", "Ring", "Unified", "BuildFace")},
+    "FaceSimple": ("Part::Face", {"Sources": ["@Frame", "@Square"],
+                                  "FaceMakerClass": "Part::FaceMakerSimple"}, "face maker"),
+    "FaceCompounds": ("Part::Face", {"Sources": ["@Nested"],
+                                     "FaceMakerClass": "Part::FaceMakerBullseye"}, "face maker"),
+    "FaceTouching": ("Part::Face", {"Sources": ["@Frame", "@Hole", "@Beside"],
+                                    "FaceMakerClass": "Part::FaceMakerRing"}, "face maker"),
+    "Extrude": ("Part::Extrusion", {"Base": "@Frame", "LengthFwd": 5, "Solid": True}, "face maker"),
+    "DesignPadFaces": ("PartDesign::Pad", {"Profile": ("@HollowLow", [""]), "Length": 5}, "face maker"),
+    "DesignPadTouching": ("PartDesign::Pad", {"Profile": ("@Touching", [""]), "Length": 5},
+                          "face maker"),
+    "DesignLoftFallback": ("PartDesign::AdditiveLoft",
+                           {"Profile": ("@Tile", [""]), "Sections": [("@Saddle", [""])]}, "loft"),
+    "DesignPipeFallback": ("PartDesign::AdditivePipe",
+                           {"Profile": ("@Crooked", ["Face1"]), "Spine": ("@Post", ["Edge1"])},
+                           "filled face"),
+    "DesignPocketFaces": ("PartDesign::Pocket", {"BaseFeature": "@Block", "Profile": ("@Dots", [""]),
+                                            "Length": 5}, "face maker"),
+    "DesignHoleFaces": ("PartDesign::Hole", {"BaseFeature": "@Block", "Profile": ("@Spot", [""]),
+                                        "Diameter": 2, "Depth": 4}, "hole profile"),
+    "DesignBinderFaces": ("PartDesign::SubShapeBinder", {"Support": [("@Frame", [""]), ("@Hole", [""])]},
+                     "face maker"),
+    "DesignBinderOffset": ("PartDesign::SubShapeBinder",
+                           {"Support": [("@Frame", [""])], "MakeFace": False, "Offset": 1},
+                           "2D offset"),
+    "Sketch": ("Sketcher::SketchObject", {"Geometry": crossed_lines}, "wire joiner"),
+    "Ruled": ("Part::RuledSurface", {"Curve1": ("@LowSketch", ["Edge1"]), "Curve2": ("@HighSketch", ["Edge3"])},
+              "ruled surface"),
+    "RuledWires": ("Part::RuledSurface", {"Curve1": ("@LowSketch", [""]), "Curve2": ("@Bent", [""])},
+                   "ruled surface"),
+    "Projected": ("Part::ProjectOnSurface",
+                  {"SupportFace": ("@Slope", ["Face1"]), "Projection": [("@Crate", "Face6")],
+                   "Height": 2}, "projection on surface"),
+    "ProjectedFaces": ("Part::ProjectOnSurface",
+                       {"SupportFace": ("@Slope", ["Face1"]), "Projection": [("@Washer", "Face1")],
+                        "Mode": "Faces", "Offset": 1}, "projection on surface"),
+    "ProjectedEdges": ("Part::ProjectOnSurface",
+                       {"SupportFace": ("@Tilted", ["Face1"]), "Projection": [("@Low", "Edge1")],
+                        "Mode": "Edges"}, "projection on surface"),
+    "Filling": ("Surface::Filling",
+                {"BoundaryEdges": [("@Bent", [f"Edge{i}" for i in (1, 2, 3, 4)])]}, "filling"),
+    "FillingSupported": ("Surface::Filling",
+                         {"BoundaryEdges": [("@Left", ["Edge1", "Edge2", "Edge3", "Edge4"])],
+                          "BoundaryFaces": ["Face1"] * 4, "BoundaryOrder": [1] * 4,
+                          "Points": ("@Left", ["Vertex1"])}, "filling"),
+    "FillingFree": ("Surface::Filling",
+                    {"BoundaryEdges": [("@Bent", [f"Edge{i}" for i in (1, 2, 3, 4)])],
+                     "UnboundEdges": [("@Rib", "Edge1")], "FreeFaces": [("@Wall", "Face1")],
+                     "FreeOrder": [0]}, "filling"),
+    "FillingInitial": ("Surface::Filling",
+                       {"BoundaryEdges": [("@Bent", [f"Edge{i}" for i in (1, 2, 3, 4)])],
+                        "InitialFace": ("@Roof", ["Face1"])}, "filling"),
+    "Boundary": ("Surface::GeomFillSurface",
+                 {"BoundaryList": [("@Bent", [f"Edge{i}" for i in (1, 2, 3, 4)])],
+                  "ReversedList": [False] * 4}, "boundary surface"),
+    "BoundaryBezier": ("Surface::GeomFillSurface",
+                       {"BoundaryList": [("@Beziers", ["Edge1", "Edge2"])], "FillType": "Curved",
+                        "ReversedList": [False, False]}, "boundary surface"),
+    "BoundaryReversed": ("Surface::GeomFillSurface",
+                         {"BoundaryList": [("@Beziers", ["Edge1", "Edge2"])],
+                          "ReversedList": [True, False]}, "boundary surface"),
+    "Sections": ("Surface::Sections", {"NSections": [("@Low", ["Edge1"]), ("@High", ["Edge1"]),
+                                                     ("@Top", ["Edge1"])]}, "sections"),
+    "Extended": ("Surface::Extend", {"Face": ("@Wall", ["Face1"]), "ExtendUPos": 0.1},
+                 "extended face"),
 }
 TOOL_REFINED = ("DesignPadRefined", "DesignPocketRefined", "DesignGrooveRefined")
 SINGLE_MODES = ("boolean", "pipe", "fillet", "chamfer", "refine", "repair", "primitive", "transform",
-                "revolution", "extrusion")
+                "revolution", "extrusion", "face", "surface")
 # These results have no element names of their own in OFF either.
 UNNAMED = ("OffsetCircle", "DesignHelix", "RefineSplit", "Sew", "Scale", "ScaleXYZ", "MirrorPlaced",
-           *(name for name, (*_, route) in PART_ROUTES.items() if route == "primitive"))
+           "Projected", "ProjectedFaces", "ProjectedEdges", "Filling", "FillingSupported", "FillingFree",
+           "FillingInitial", "Boundary", "BoundaryBezier", "BoundaryReversed", "Sections", "Extended",
+           *(name for name, (kind, _, route) in PART_ROUTES.items()
+             if route == "primitive" or kind == "Part::Face"))
 # OCCT gives these results another element order in each local run. Names and geometry are the same.
 UNORDERED = ("Thickness",)
 # OCCT also gives other names here in each local run, so only the geometry is comparable.
@@ -716,6 +798,12 @@ def route_sources(doc):
     hole.Shape = Part.makePolygon([App.Vector(*xy, 0) for xy in
                                    ((3, 3), (6, 3), (6, 6), (3, 6), (3, 3))])
     ring.Sources = [frame, hole]
+    nested = doc.addObject("Part::Compound", "Nested")
+    nested.Links = [frame, doc.addObject("Part::Compound", "Inner")]
+    nested.Links[1].Links = [hole]
+    beside = doc.addObject("Part::Feature", "Beside")
+    beside.Shape = Part.makePolygon([App.Vector(*xy, 0) for xy in
+                                     ((6, 4), (8, 4), (8, 5), (6, 5), (6, 4))])
     path = doc.addObject("Part::Feature", "Path")
     path.Shape = Part.makePolygon([App.Vector(0, 0, 0), App.Vector(10, 0, 0),
                                    App.Vector(10, 8, 0), App.Vector(3, 9, 0)])
@@ -795,6 +883,41 @@ def route_sources(doc):
         plane = doc.addObject("Part::Feature", name)
         plane.Shape = Part.makePlane(40, 40, App.Vector(-20, -20, 0))
         plane.Placement = App.Placement(App.Vector(0, 0, z), App.Rotation(App.Vector(1, 0, 0), 10))
+    # A projection orders its elements by the last digits and the tolerances of its sources. A local
+    # Boolean raises the tolerances of its arguments, so these sources belong to the projections only.
+    slope = doc.addObject("Part::Feature", "Slope")
+    slope.Shape = Part.Face(Part.makePolygon([App.Vector(*xyz) for xyz in (
+        (-20, -20, 4), (20, -20, 4), (20, 20, 12), (-20, 20, 12), (-20, -20, 4))]))
+    doc.addObject("Part::Feature", "Crate").Shape = Part.makeBox(12, 12, 12, App.Vector(-6, -6, 0))
+    washer = doc.addObject("Part::Feature", "Washer")
+    washer.Shape = Part.Face([frame.Shape.copy(), hole.Shape.copy()], "Part::FaceMakerBullseye")
+    tilted = doc.addObject("Part::Feature", "Tilted")
+    tilted.Shape = Part.makeCylinder(30, 60, App.Vector(0, -30, 0), App.Vector(0, 1, 0), 180)
+    bent = doc.addObject("Part::Feature", "Bent")
+    bent.Shape = Part.makePolygon([App.Vector(*xyz) for xyz in
+                                   ((0, 0, 0), (9, 0, 2), (10, 8, 0), (1, 9, 3), (0, 0, 0))])
+    # Three wires with shared edges
+    touching = doc.addObject("Sketcher::SketchObject", "Touching")
+    for low, high in (((0, 0), (10, 10)), ((3, 3), (6, 6)), ((6, 3), (8, 6))):
+        points = [App.Vector(*xy, 0) for xy in (low, (high[0], low[1]), high, (low[0], high[1]))]
+        for start, end in zip(points, points[1:] + points[:1]):
+            touching.addGeometry(Part.LineSegment(start, end))
+
+    # No plane goes through the second wire, so the loft must try more than one face maker.
+    for name, z, step in (("Tile", 0, 0), ("Saddle", 6, 2)):
+        doc.addObject("Part::Feature", name).Shape = Part.makePolygon([App.Vector(*xyz) for xyz in (
+            (0, 0, z), (4, 0, z + step), (4, 4, z), (0, 4, z + step), (0, 0, z))])
+    # Five edges are too many for a B-spline face, so the pipe must use a filled face.
+    crooked = doc.addObject("Part::Feature", "Crooked")
+    crooked.Shape = Part.makeFilledFace(Part.makePolygon([App.Vector(*xyz) for xyz in (
+        (0, 0, 0), (3, 0, 0.5), (4, 2, 0), (2, 4, 0.5), (0, 3, 0), (0, 0, 0))]).Edges)
+    doc.addObject("Part::Feature", "Rib").Shape = Part.makeLine((3, 3, 2), (6, 5, 3))
+    curves = []
+    for poles in (((0, 0, 0), (3, -2, 4), (8, 0, 1)), ((8, 0, 1), (4, 6, -1), (0, 0, 0))):
+        curve = Part.BezierCurve()
+        curve.setPoles([App.Vector(*pole) for pole in poles])
+        curves.append(curve.toShape())
+    doc.addObject("Part::Feature", "Beziers").Shape = Part.makeCompound(curves)
     doc.recompute()
 
 
@@ -816,6 +939,8 @@ def route_feature(doc, name):
     import FreeCAD as App
 
     def value(item):
+        if callable(item):
+            return item()
         if isinstance(item, (list, tuple)):
             return type(item)(value(x) for x in item)
         return doc.getObject(item[1:]) if isinstance(item, str) and item[:1] == "@" else item
@@ -837,7 +962,8 @@ def route_feature(doc, name):
 
 # Together with the box, the circle and the rod, these are inputs of every route.
 MOVED = ("Path", "Square", "Hole", "Low", "LowSketch", "CoilSketch", "HollowLow", "Wall", "Spot", "Dots",
-         "Notched", "Next", "Split")
+         "Notched", "Next", "Split", "Bent", "Beziers", "Beside", "Tilted",
+         "Crate", "Washer")
 
 
 def route_move(doc, step):
@@ -849,6 +975,248 @@ def route_move(doc, step):
         doc.getObject(name).Placement.Base.x += 0.1 * step
         doc.getObject(name).touch()
     doc.recompute()
+
+
+def face_scripts(doc):
+    """The faces, projections and surfaces of the Python API, and the texts of their errors."""
+    import FreeCAD as App
+    import Part
+
+    frame, hole, bent = doc.Frame.Shape, doc.Hole.Shape, doc.Bent.Shape
+    tilted, wall = doc.Tilted.Shape.Faces[0], doc.Wall.Shape
+    curve = Part.BSplineCurve([App.Vector(0, 0, 0), App.Vector(3, 1, 2), App.Vector(9, 0, 0)]).toShape()
+    calls = {
+        "faceWire": lambda: Part.Face(frame),
+        "faceWires": lambda: Part.Face([frame, hole]),
+        "faceOnFace": lambda: Part.Face(Part.Face(frame), hole),
+        "faceOnSurface": lambda: Part.Face(Part.Plane(), frame),
+        "faceOnSurfaceWires": lambda: Part.Face(Part.Plane(), [frame]),
+        "faceBent": lambda: Part.Face(bent),
+        "faceBentWires": lambda: Part.Face([bent]),
+        "faceOpen": lambda: Part.Face(doc.Path.Shape, "Part::FaceMakerSimple"),
+        "faceEmpty": lambda: Part.makeFace([], "Part::FaceMakerBullseye"),
+        **{"make" + kind: lambda kind=kind: Part.makeFace([frame, hole], "Part::FaceMaker" + kind)
+           for kind in ("Bullseye", "Cheese", "Extrusion", "Ring", "Unified", "BuildFace", "Simple")},
+        **{"bent" + kind: lambda kind=kind: Part.makeFace([bent], "Part::FaceMaker" + kind)
+           for kind in ("Bullseye", "Cheese", "Extrusion", "Ring", "Unified", "BuildFace", "Simple")},
+        "touching": lambda: Part.makeFace([frame, hole, doc.Beside.Shape], "Part::FaceMakerRing"),
+        **{"nested" + kind: lambda kind=kind: Part.makeFace([doc.Nested.Shape], "Part::FaceMaker" + kind)
+           for kind in ("Bullseye", "Cheese", "Extrusion", "Ring", "Unified", "BuildFace", "Simple")},
+        "joinedHoles": lambda: Part.makeFace(doc.Touching.Shape, "Part::FaceMakerRing"),
+        "filled": lambda: Part.makeFilledFace(bent.Edges),
+        "filledClosed": lambda: Part.makeFilledSurface([Part.makeCircle(5)]),
+        "filledSurface": lambda: Part.makeFilledSurface(bent.Edges),
+        "filledCurve": lambda: Part.makeFilledFace([curve]),
+        "ruled": lambda: Part.makeRuledSurface(bent.Edges[0], bent.Edges[2]),
+        "evolvedWire": lambda: frame.Wires[0].makeEvolved(
+            Profile=Part.Wire(Part.makeLine((0, 0, 0), (0, 1, 2))), Join=0),
+        "evolved": lambda: frame.makeEvolved(
+            Part.Wire(Part.makeLine((0, 0, 0), (0, 1, 2))), 0),
+        "parallel": lambda: tilted.makeParallelProjection(hole, App.Vector(0, 0, 1)),
+        "perspective": lambda: tilted.makePerspectiveProjection(hole, App.Vector(0, 0, -50)),
+        "parallelNull": lambda: tilted.makeParallelProjection(hole, App.Vector(0, 0, 0)),
+    }
+    found = {}
+    for name, call in calls.items():
+        try:
+            found[name] = describe(call())
+        except Exception as error:
+            found[name] = [type(error).__name__, str(error), {}]
+    for name in ("evolvedWire", "evolved"):
+        # OCCT gives the unnamed elements of an evolved shape another order in each local call.
+        if len(found[name]) > 3:
+            found[name][-1] = {"": sorted([item[1], *item[3:]] for item in found[name][-1].values())}
+    return found
+
+
+def face_errors():
+    """The status texts of features that cannot make their result."""
+    import FreeCAD as App
+    import Part
+
+    doc = App.newDocument("FaceErrors")
+    V = App.Vector
+
+    def add(name, shape):
+        doc.addObject("Part::Feature", name).Shape = shape
+        return doc.getObject(name)
+
+    path = add("Path", Part.makePolygon([V(0, 0, 0), V(9, 0, 0), V(9, 5, 0)]))
+    bent = add("Bent", Part.makePolygon([V(0, 0, 0), V(9, 0, 2), V(10, 8, 0), V(1, 9, 3), V(0, 0, 0)]))
+    plane = add("Plane", Part.makePlane(10, 10))
+    apart = add("Apart", Part.makeCompound([Part.makeLine((x, 0, 0), (x + 1, 5, 0)) for x in (0, 9, 20)]))
+    sketch = doc.addObject("Sketcher::SketchObject", "Open")
+    sketch.addGeometry(Part.LineSegment(V(0, 0, 0), V(9, 0, 0)))
+    three = ["Edge1", "Edge2", "Edge3"]
+    features = {
+        **{"open" + kind: ("Part::Face", {"Sources": [path], "FaceMakerClass": "Part::FaceMaker" + kind})
+           for kind in ("Simple", "Cheese", "Bullseye", "Unified", "BuildFace", "Ring")},
+        **{"bent" + kind: ("Part::Face", {"Sources": [bent], "FaceMakerClass": "Part::FaceMaker" + kind})
+           for kind in ("Simple", "Cheese", "Bullseye", "Unified", "BuildFace", "Ring")},
+        "extrusion": ("Part::Extrusion", {"Base": path, "LengthFwd": 5, "Solid": True}),
+        "padOpen": ("PartDesign::Pad", {"Profile": (sketch, [""]), "Length": 5}),
+        "padBent": ("PartDesign::Pad", {"Profile": (bent, [""]), "Length": 5}),
+        "ruledVertex": ("Part::RuledSurface",
+                        {"Curve1": (plane, ["Vertex1"]), "Curve2": (plane, ["Edge1"])}),
+        "fillingApart": ("Surface::Filling", {"BoundaryEdges": [(apart, three)]}),
+        "fillingOne": ("Surface::Filling", {"BoundaryEdges": [(apart, ["Edge1"])]}),
+        "geomFillApart": ("Surface::GeomFillSurface",
+                          {"BoundaryList": [(apart, three)], "ReversedList": [False] * 3}),
+        "sectionsOne": ("Surface::Sections", {"NSections": [(apart, ["Edge1"])]}),
+        "projectionNull": ("Part::ProjectOnSurface",
+                           {"SupportFace": (plane, ["Face1"]), "Projection": [(bent, "Edge1")],
+                            "Direction": (0, 0, 0)}),
+    }
+    found = {}
+    for name, (kind, properties) in features.items():
+        feature = doc.addObject(kind, "Result")
+        for key, item in properties.items():
+            setattr(feature, key, item)
+        doc.recompute()
+        found["error_" + name] = [feature.getStatusString(), int(feature.isValid()), {}]
+        doc.removeObject(feature.Name)
+    App.closeDocument(doc.Name)
+    return found
+
+
+def check_request_count():
+    """One request for the wires of a sketch and one for its faces. run() counts them in the log."""
+    import FreeCAD as App
+    import Part
+
+    doc = App.newDocument("ManyWires")
+    sketch = doc.addObject("Sketcher::SketchObject", "Sketch")
+    sketch.addGeometry([Part.Circle(App.Vector(3 * (i % 10), 3 * (i // 10), 0), App.Vector(0, 0, 1), 1)
+                        for i in range(100)])
+    App.Console.PrintLog("Many wires begin\n")
+    doc.recompute()
+    App.Console.PrintLog("Many wires end\n")
+    assert len(sketch.InternalShape.Faces) == 100
+    App.closeDocument(doc.Name)
+
+
+def check_known_faces():
+    """OFF runs the same new code, so compare some results with known values too."""
+    import FreeCAD as App
+    import Part
+
+    V = App.Vector
+    doc = App.newDocument("KnownFaces")
+
+    def add(name, shape):
+        feature = doc.addObject("Part::Feature", name)
+        feature.Shape = shape
+        return feature
+
+    def make(kind, **properties):
+        feature = doc.addObject(kind, "Result")
+        for key, item in properties.items():
+            setattr(feature, key, item)
+        doc.recompute()
+        assert feature.isValid(), (properties, feature.getStatusString())
+        return feature.Shape
+
+    def box(shape):
+        return [round(getattr(shape.BoundBox, side), 6)
+                for side in ("XMin", "YMin", "ZMin", "XMax", "YMax", "ZMax")]
+
+    def square(low, high):
+        return Part.makePolygon([V(*xy, 0) for xy in ((low, low), (high, low), (high, high),
+                                                      (low, high), (low, low))])
+
+    frame, hole = square(0, 10), square(3, 6)
+    plate = add("Plate", Part.Face([frame, hole]))
+    flat = add("Flat", Part.makePlane(40, 40, V(-20, -20, 5)))
+    target = {"SupportFace": (flat, ["Face1"]), "Projection": [(plate, "Face1")], "Height": 2}
+    solid = make("Part::ProjectOnSurface", **target)
+    assert same([solid.Volume, len(solid.Solids), len(solid.Faces)], [182, 1, 10])
+    assert box(solid) == [0, 0, 3, 10, 10, 5]
+    face = make("Part::ProjectOnSurface", Mode="Faces", **target)
+    assert same([face.Area, len(face.Faces), len(face.Wires)], [91, 1, 2])
+    lines = make("Part::ProjectOnSurface", Mode="Edges", **target)
+    assert [len(lines.Faces), len(lines.Edges)] == [0, 8]
+
+    wall = add("Wall", Part.makePlane(10, 20))
+    side = make("Surface::Extend", Face=(wall, ["Face1"]), ExtendUSymetric=False,
+                ExtendVSymetric=False, ExtendUNeg=0.1, ExtendUPos=0.2, ExtendVNeg=0.3,
+                ExtendVPos=0.4)
+    assert same(side.Area, 13 * 34, rel_tol=1e-5)
+    assert all(abs(a - b) < 1e-3 for a, b in zip(box(side), [-1, -6, 0, 12, 28, 0])), box(side)
+
+    bent = add("Bent", Part.makePolygon([V(0, 0, 0), V(9, 0, 2), V(10, 8, 0), V(1, 9, 3), V(0, 0, 0)]))
+    rib = add("Rib", Part.makeLine((3, 3, 2), (6, 5, 3)))
+    border = [(bent, [f"Edge{i}" for i in (1, 2, 3, 4)])]
+    assert make("Surface::Filling", BoundaryEdges=border).distToShape(rib.Shape)[0] > 0.5
+    assert make("Surface::Filling", BoundaryEdges=border,
+                UnboundEdges=[(rib, "Edge1")]).distToShape(rib.Shape)[0] < 1e-3
+
+    # The two lines give a plane, or a twisted surface if one of them is reversed.
+    rails = add("Rails", Part.makeCompound([Part.makeLine((0, 0, 0), (10, 0, 0)),
+                                            Part.makeLine((0, 10, 0), (10, 10, 0))]))
+    pair = [(rails, ["Edge1", "Edge2"])]
+    areas = [make("Surface::GeomFillSurface", BoundaryList=pair, ReversedList=flags).Area
+             for flags in ([False, False], [True, False], [False, True], [True, True])]
+    assert same(areas[0], areas[3]) and same(areas[1], areas[2]), areas
+    assert not same(areas[0], areas[1]), areas
+
+    nested = Part.makeFace([Part.makeCompound([frame, Part.makeCompound([hole])])],
+                           "Part::FaceMakerBullseye")
+    assert sorted(round(face.Area, 6) for face in nested.Faces) == [9, 100]
+
+    joined = Part.makeFace([frame, hole, Part.makePolygon([
+        V(*xy, 0) for xy in ((6, 3), (8, 3), (8, 6), (6, 6), (6, 3))])], "Part::FaceMakerRing")
+    assert sorted(round(face.Area, 6) for face in joined.Faces) == [6, 9, 85]
+
+    # OCCT raises the tolerance of the source vertices to that of their edges, in place.
+    loose = Part.makePolygon([V(*xy, 0) for xy in ((0, 0), (10, 0), (10, 2), (0, 2), (0, 0))])
+    loose.fixTolerance(0.001, Part.Vertex)
+    loose.fixTolerance(0.5, Part.Edge)
+    face = Part.makeFace([loose], "Part::FaceMakerSimple")
+    assert face.isValid() and same(loose.getTolerance(1, Part.Vertex), 0.5)
+
+    # The surface must not move the curves of placed source edges.
+    curves = [Part.BSplineCurve([V(*pole) for pole in poles]).toShape()
+              for poles in (((0, 0, 0), (3, 1, 2), (9, 0, 0)), ((0, 5, 0), (4, 6, 2), (9, 5, 1)))]
+    for curve in curves:
+        curve.Placement = App.Placement(V(1, 2, 3), App.Rotation(V(0, 0, 1), 20))
+    before = [box(curve) for curve in curves]
+    surfaces = [box(Part.makeFilledSurface(curves)) for _ in range(2)]
+    assert surfaces[0] == surfaces[1] and before == [box(curve) for curve in curves]
+    App.closeDocument(doc.Name)
+
+
+def check_same_curves():
+    """The comparison of two curves runs in both processes."""
+    import FreeCAD as App
+    import Part
+
+    V = App.Vector
+    up, tilted = V(0, 0, 1), V(0, 1, 1)
+
+    def ellipse(center, major, minor):
+        return Part.Ellipse(V(major, 0, 0) + center, V(0, minor, 0) + center, center)
+
+    def bezier(x):
+        curve = Part.BezierCurve()
+        curve.setPoles([V(0, 0, 0), V(x, 2, 0), V(6, 0, 0)])
+        return curve
+
+    kinds = {
+        "line": [Part.LineSegment(V(0, 0, 0), V(x, y, 0)) for x, y in ((5, 0), (6, 0), (5, 1))],
+        "circle": [Part.Circle(V(x, 0, 0), axis, radius) for x, axis, radius in
+                   ((0, up, 2), (1, up, 2), (0, tilted, 2), (0, up, 3))],
+        "arc": [Part.ArcOfCircle(Part.Circle(V(0, 0, 0), up, radius), first, last)
+                for radius, first, last in ((2, 0, 1), (3, 0, 1), (2, 0.5, 1), (2, 0, 2))],
+        "ellipse": [ellipse(V(x, 0, 0), major, minor)
+                    for x, major, minor in ((0, 5, 2), (1, 5, 2), (0, 6, 2), (0, 5, 3))],
+        "bezier": [bezier(3), bezier(4)],
+        "spline": [Part.BSplineCurve([V(0, 0, 0), V(x, 2, 0), V(6, 0, 0)]) for x in (3, 4)],
+    }
+    curves = [(kind, i, curve) for kind, items in kinds.items() for i, curve in enumerate(items)]
+    for kind, i, curve in curves:
+        for other_kind, j, other in curves:
+            same_curve = curve.isSame(other.copy(), 1e-7, 1e-12)
+            assert same_curve == ((kind, i) == (other_kind, j)), (kind, i, other_kind, j)
 
 
 def check_routes(case, folder):
@@ -887,7 +1255,7 @@ def check_routes(case, folder):
             assert feature.isValid(), (name, feature.getStatusString())
             assert "Touched" not in feature.State, name
             assert feature.Shape.ElementMap or name in UNNAMED, name
-            shape = describe(feature.Shape)
+            shape = describe(getattr(feature, "InternalShape", feature.Shape))
             for item in shape[-1].values():
                 if name in UNORDERED:
                     item[0] = ""
@@ -915,11 +1283,13 @@ def check_routes(case, folder):
     changed = snapshot()
     assert not same(snapshot(orientation=False), saved)
 
+    faces = face_scripts(doc)
     left, right, rod = doc.Left.Shape, doc.Right.Shape, doc.Rod.Shape
     upward, levels = App.Vector(0, 0, 1), [1, 4.5, 9]
     shell = left.Shells[0]
     fused, fuse_map = left.generalFuse([right, rod], 1e-6)
     scripts = {
+        **faces,
         "section": describe(left.section(rod)),
         "sectionMany": describe(left.section([right, rod], 1e-5)),
         "sectionAuto": describe(left.section(rod, -1)),
@@ -979,6 +1349,10 @@ def check_routes(case, folder):
     empty = left.section(far)
     assert not empty.isNull() and not empty.Edges
     App.closeDocument(doc.Name)
+    scripts.update(face_errors())
+    check_known_faces()
+    check_same_curves()
+    check_request_count()
     baseline = folder / "routes.json"
     if case == "off":
         baseline.write_text(json.dumps([changed, scripts]))
@@ -1177,8 +1551,10 @@ def check_solids(case, folder):
         # Reading a profile, a single edge or a vertex must not need the worker.
         wire = Part.makePolygon([V(), V(4, 0, 0), V(4, 3, 0), V()])
         turn = App.Placement(at, App.Rotation(along, 25)).toMatrix()
-        for shape in (wire, Part.Face(wire)):
+        sources = saved_sources(folder)
+        for shape in (wire, sources.Washer.Shape.Faces[0]):
             assert shape.transformed(turn, True).isValid()
+        App.closeDocument(sources.Name)
         assert wire.Edges[0].mirror(at, along).isValid() and wire.Edges[0].scaled(2).isValid()
         assert wire.Vertexes[0].extrude(along).isValid()
         return
@@ -1285,6 +1661,16 @@ def check_solids(case, folder):
         assert same(errors, expected[1]), (errors, expected[1])
 
 
+def keeps(feature, previous):
+    """PartDesign and Sketcher write the placement again before they compute the shape."""
+    if feature.TypeId.startswith("Sketcher"):
+        return (feature.Shape.isPartner(previous)
+                and feature.Shape.Placement.isSame(previous.Placement, 1e-12))
+    if feature.TypeId.startswith("PartDesign"):
+        return feature.Shape.isPartner(previous)
+    return feature.Shape.isSame(previous)
+
+
 def check_route_cancellation(cancel):
     import FreeCAD as App
 
@@ -1305,14 +1691,16 @@ def check_route_cancellation(cancel):
         for after_reply in (False, True):
             previous = feature.Shape
             feature.touch()
-            assert cancel.cancelRecompute(feature, after_reply) == after_reply, name
+            # A joined refinement has no reply of its own.
+            wanted = "" if route == "joined refine" else route
+            assert cancel.cancelRecompute(feature, after_reply, wanted) == after_reply, name
             # A pattern checks for cancellation itself before it sends its request.
             own = name in ("DesignPattern", "DesignMirrored") and not after_reply
             abort = "User aborted" if own else "User abort"
             assert feature.getStatusString() == abort, (name, feature.getStatusString())
             # A primitive with a base applies its placement again before it computes the shape.
-            kept = "isPartner" if name in ("DesignBoxRefined", "DesignBoxCut") else "isSame"
-            assert getattr(feature.Shape, kept)(previous), name
+            moved = name in ("DesignBoxRefined", "DesignBoxCut") or feature.TypeId.startswith("Sketcher")
+            assert keeps(feature, previous) if moved else feature.Shape.isSame(previous), name
             assert feature.Shape.Placement.isSame(previous.Placement, 1e-9), name
             doc.recompute()
             assert feature.isValid(), (name, feature.getStatusString())
@@ -1350,11 +1738,16 @@ def check_route_missing(folder):
     assert "Cannot start OCCT worker" in hole.getStatusString(), hole.getStatusString()
     doc.removeObject(hole.Name)
     for name in PART_ROUTES:
-        feature = route_feature(doc, name)
+        if name in ("DesignBinderFaces", "DesignBinderOffset"):
+            # A binder makes the faces of its support at once, and always throws if this fails.
+            assert "Cannot start OCCT worker" in raised(lambda: route_feature(doc, name)), name
+            feature = doc.getObject(name)
+        else:
+            feature = route_feature(doc, name)
         doc.recompute()
         assert not feature.isValid(), name
         # A binder copies its support at once, before this script turns on the refinement.
-        assert feature.Shape.isNull() or name == "DesignBinder", name
+        assert feature.Shape.isNull() or name.startswith("DesignBinder"), name
         assert "Cannot start OCCT worker" in feature.getStatusString(), name
     previous = doc.Block.Shape
     doc.Block.Length = 13  # It computes the box at once. It must not throw.
@@ -1362,6 +1755,20 @@ def check_route_missing(folder):
     doc.recompute()
     assert not doc.Block.isValid() and doc.Block.Shape.isSame(previous)
     assert "Cannot start OCCT worker" in doc.Block.getStatusString()
+    App.closeDocument(doc.Name)
+    # The features of the local run keep their results.
+    doc = App.openDocument(str(folder / "routes.FCStd"))
+    for name in PART_ROUTES:
+        feature = doc.getObject(name)
+        previous = feature.Shape
+        feature.touch()
+        feature.recompute()
+        assert not feature.isValid(), name
+        assert "Cannot start OCCT worker" in feature.getStatusString(), name
+        assert keeps(feature, previous), name
+    scripts = face_scripts(doc)
+    for name, found in scripts.items():
+        assert name == "faceEmpty" or "Cannot start OCCT worker" in found[1], (name, found)
     App.closeDocument(doc.Name)
 
 
@@ -1392,6 +1799,7 @@ def check_route_crash():
     route_sources(doc)
     features = [route_feature(doc, name) for name in PART_ROUTES]
     doc.recompute()
+    route_move(doc, 1)
     previous = [feature.Shape for feature in features]
     with crashing_helper():
         for i, call in enumerate(repair_calls(doc)):
@@ -1403,9 +1811,7 @@ def check_route_crash():
     for feature, shape in zip(features, previous):
         assert not feature.isValid(), feature.Name
         assert "OCCT worker exited abnormally" in feature.getStatusString(), feature.Name
-        # PartDesign moves a feature to its sketch before it computes the shape.
-        kept = "isPartner" if feature.TypeId.startswith("PartDesign") else "isSame"
-        assert getattr(feature.Shape, kept)(shape), feature.Name
+        assert keeps(feature, shape), feature.Name
     with crashing_helper():
         # A property change computes these at once. It must not throw, but the recompute reports it.
         for name, prop, value in EAGER:
@@ -1548,8 +1954,8 @@ def check_faults(folder):
         assert operation != "rebuild" or warning + "shell" in text, text
 
     # The cut with all holes fails. Hole then cuts them one by one and refines only the last cut.
-    # The first request is the revolution of the hole.
-    install("2", f"{rules} model")
+    # The first requests are the profile face and the revolution of the hole.
+    install("3", f"{rules} model")
     found, text = messages(lambda: fault_results(doc, names=("Holes",)))
     assert "boolean operation with compound failed" in text, text
     assert text.count("OCCT worker: boolean completed") == 3, text
@@ -1634,12 +2040,65 @@ def check_policy(case):
                         (("revolution",), lambda: face.revolve(V(9, 0, 0), V(0, 1, 0), 90)),
                         (("transform",), lambda: face.mirror(V(), V(1, 0, 0))),
                         (("transform",), lambda: face.scaled(2)),
+                        (("face",), lambda: Part.Face(face.OuterWire)),
+                        (("surface",), lambda: Part.makeRuledSurface(face.Edges[0], face.Edges[1])),
                         # The cut returns a shell, which FreeCAD repairs.
                         (("boolean", "repair"), lambda: face.cut(face.translated(V(1, 0, 0))))):
         before = log.read_text(errors="replace").count(" reply received")
         assert call().isValid()
         replies = log.read_text(errors="replace").count(" reply received") - before
         assert replies == (case in modes), (case, modes, replies)
+
+
+def check_area_crash():
+    """CAM must not return wires as if they were faces."""
+    import Part
+
+    try:
+        import Path
+        Path.Area
+    except (ImportError, AttributeError):
+        return  # built without CAM
+    area = Path.Area()
+    area.setParams(Fill=1)
+    area.add(Part.makeCircle(5))
+    assert area.getShape().Faces
+    area = Path.Area()
+    area.setParams(Fill=1)
+    area.add(Part.makeCircle(5))
+    with crashing_helper():
+        assert "OCCT worker exited abnormally" in raised(area.getShape)
+
+
+def check_drawing_crash():
+    """A lost worker must not escape from the area dimension."""
+    import FreeCAD as App
+    import Part
+
+    doc = App.newDocument("DrawingCrash")
+    plate = doc.addObject("Part::Feature", "Plate")
+    plate.Shape = Part.makeBox(20, 20, 2).cut(Part.makeCylinder(4, 2, App.Vector(10, 10, 0)))
+    page = doc.addObject("TechDraw::DrawPage", "Page")
+    page.Template = doc.addObject("TechDraw::DrawSVGTemplate", "Template")
+    view = doc.addObject("TechDraw::DrawViewPart", "View")
+    page.addView(view)
+    view.Source = [plate]
+    view.Direction = (0, 0, 1)
+    doc.recompute()
+    dimension = doc.addObject("TechDraw::DrawViewDimension", "Dimension")
+    page.addView(dimension)
+    dimension.Type = "Area"
+    dimension.References2D = [(view, "Face0")]
+    doc.recompute()
+    area = dimension.getRawValue()
+    assert math.isclose(area, 400 - 16 * math.pi, rel_tol=1e-6), area
+    with crashing_helper():
+        dimension.touch()
+        doc.recompute()
+    assert dimension.isValid(), dimension.getStatusString()
+    area = dimension.getRawValue()
+    assert math.isclose(area, 400 - 16 * math.pi, rel_tol=1e-6), area
+    App.closeDocument(doc.Name)
 
 
 def check_rejected_result(kind):
@@ -1828,6 +2287,8 @@ def exercise(case):
         check_crash()
         check_part_crash()
         check_route_crash()
+        check_area_crash()
+        check_drawing_crash()
         check_views(case, None)
         print("WORKER_TEST_OK", case)
         return
@@ -1981,14 +2442,15 @@ def run_case(case, root, command, fixture, cancel):
     if case == "all":
         for op in ("fillet", "chamfer", "Part fillet", "Part chamfer",
                    *{route for *_, route in PART_ROUTES.values()}):
-            if op in ("extrusion loft", "helix", "thread", "joined refine"):
-                # A cancelled feature stops at its first request: the offset, the helix wire
-                # or the revolution of the hole. A joined refinement has no reply of its own.
-                continue
+            if op == "joined refine":
+                continue  # It has no reply of its own.
             replies = text.count(f"OCCT worker: {op} reply received")
             published = text.count(f"OCCT worker: {op} completed")
             if replies <= published:
                 raise RuntimeError(f"Rejected {op} replies counted as successful")
+        wires = text.split("Many wires begin")[1].split("Many wires end")[0]
+        if wires.count(" reply received") != 2:
+            raise RuntimeError("A sketch must send one request for its wires and one for its faces")
         if "OCCT computation cancelled" in text:
             raise RuntimeError("Cancellation reported as a modelling error")
     for op in ("fillet", "chamfer", "boolean", "offset", "Part fillet", "Part chamfer",

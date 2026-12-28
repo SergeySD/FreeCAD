@@ -29,7 +29,10 @@
 #include <Mod/Surface/SurfaceGlobal.h>
 
 
-class BRepFill_Filling;
+namespace Part
+{
+struct SurfaceCall;
+}
 
 namespace Surface
 {
@@ -78,18 +81,18 @@ public:
 
 private:
     void addConstraints(
-        BRepFill_Filling& builder,
+        Part::SurfaceCall& call,
         const App::PropertyLinkSubList& edges,
         const App::PropertyStringList& faces,
         const App::PropertyIntegerList& orders,
         Standard_Boolean bnd
     );
     void addConstraints(
-        BRepFill_Filling& builder,
+        Part::SurfaceCall& call,
         const App::PropertyLinkSubList& faces,
         const App::PropertyIntegerList& orders
     );
-    void addConstraints(BRepFill_Filling& builder, const App::PropertyLinkSubList& points);
+    void addConstraints(Part::SurfaceCall& call, const App::PropertyLinkSubList& points);
 };
 
 }  // Namespace Surface

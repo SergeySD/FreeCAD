@@ -82,6 +82,7 @@ using namespace std;
 #include <Mod/Part/App/FaceMakerBullseye.h>
 #include <Mod/Part/App/FuzzyHelper.h>
 #include <Mod/Part/App/OcctAlgo.h>
+#include <Mod/Part/App/OcctIsolation.h>
 #include <Mod/Part/App/PartFeature.h>
 #include <Mod/CAM/App/PathSegmentWalker.h>
 #include <Mod/CAM/libarea/Area.h>
@@ -2069,6 +2070,12 @@ std::vector<shared_ptr<Area>> Area::makeSections(
                             }
                         }
                     }
+                    catch (const Part::OcctWorkerError&) {
+                        throw;
+                    }
+                    catch (const Part::OcctWorkerAborted&) {
+                        throw;
+                    }
                     catch (Base::Exception& e) {
                         AREA_WARN("FaceMakerBullseye failed on section: " << e.what());
                     }
@@ -2905,6 +2912,12 @@ TopoDS_Shape Area::toShape(const CArea& area, bool fill, const gp_Trsf* trsf, in
                 AREA_WARN("FaceMakerBullseye returns null shape");
             }
             return mkFace.Shape();
+        }
+        catch (const Part::OcctWorkerError&) {
+            throw;
+        }
+        catch (const Part::OcctWorkerAborted&) {
+            throw;
         }
         catch (Base::Exception& e) {
             AREA_WARN("FaceMakerBullseye failed: " << e.what());

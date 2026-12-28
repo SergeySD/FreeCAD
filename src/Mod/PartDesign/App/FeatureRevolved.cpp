@@ -730,7 +730,7 @@ TopoShape Revolved::tryGetBaseShape() const
     catch (const Part::OcctWorkerError&) {
         throw;
     }
-    catch (const Base::AbortException&) {
+    catch (const Part::OcctWorkerAborted&) {
         throw;
     }
     catch (const Base::Exception&) {

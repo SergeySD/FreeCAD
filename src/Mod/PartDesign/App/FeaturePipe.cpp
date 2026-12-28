@@ -44,6 +44,7 @@
 #include <Base/Exception.h>
 #include <Base/Reader.h>
 #include <Mod/Part/App/FaceMakerCheese.h>
+#include <Mod/Part/App/OcctIsolation.h>
 
 #include "FeaturePipe.h"
 #include "Mod/Part/App/TopoShapeOpCode.h"
@@ -494,6 +495,12 @@ App::DocumentObjectExecReturn* Pipe::execute()
                     try {
                         frontface.makeElementBSplineFace(frontwires);
                     }
+                    catch (const Part::OcctWorkerError&) {
+                        throw;
+                    }
+                    catch (const Part::OcctWorkerAborted&) {
+                        throw;
+                    }
                     catch (Base::Exception&) {
                         frontface.makeElementFilledFace(
                             frontwires,
@@ -518,6 +525,12 @@ App::DocumentObjectExecReturn* Pipe::execute()
                             false,
                             Part::OpCodes::Sewing
                         );
+                    }
+                    catch (const Part::OcctWorkerError&) {
+                        throw;
+                    }
+                    catch (const Part::OcctWorkerAborted&) {
+                        throw;
                     }
                     catch (Base::Exception&) {
                         backface.makeElementFilledFace(

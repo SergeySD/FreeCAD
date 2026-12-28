@@ -366,7 +366,7 @@ void ExtrusionHelper::makeDraft(
     catch (const OcctWorkerError&) {
         throw;
     }
-    catch (const Base::AbortException&) {
+    catch (const OcctWorkerAborted&) {
         throw;
     }
     catch (const Base::Exception& e) {

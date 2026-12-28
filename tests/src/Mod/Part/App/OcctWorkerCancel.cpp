@@ -4,13 +4,15 @@
 #include <Base/Console.h>
 #include <Base/Sequencer.h>
 #include <memory>
+#include <string>
 
 namespace
 {
 class CancelSequence final: public Base::SequencerBase, public Base::ILogger
 {
 public:
-    explicit CancelSequence(bool afterReply)
+    CancelSequence(bool afterReply, const std::string& operation)
+        : reply(operation + " reply received")
     {
         Base::Console().attachObserver(this);
         // As in a document recompute, nested progress must not reset the cancel request.
@@ -30,7 +32,7 @@ public:
                  Base::IntendedRecipient, Base::ContentType) override
     {
         if (message.find("OCCT worker: ") != std::string::npos
-            && message.find(" reply received") != std::string::npos) {
+            && message.find(reply) != std::string::npos) {
             received = true;
             tryToCancel();
         }
@@ -39,6 +41,7 @@ public:
     bool received = false;
 
 private:
+    std::string reply;
     std::unique_ptr<Base::SequencerLauncher> launcher;
 };
 
@@ -46,10 +49,11 @@ PyObject* cancelRecompute(PyObject*, PyObject* args)
 {
     PyObject* feature;
     int afterReply;
-    if (!PyArg_ParseTuple(args, "Op", &feature, &afterReply)) {
+    const char* operation = "";
+    if (!PyArg_ParseTuple(args, "Op|s", &feature, &afterReply, &operation)) {
         return nullptr;
     }
-    CancelSequence sequence(afterReply);
+    CancelSequence sequence(afterReply, operation);
     auto* result = PyObject_CallMethod(feature, "recompute", nullptr);
     if (!result) {
         return nullptr;
@@ -59,7 +63,7 @@ PyObject* cancelRecompute(PyObject*, PyObject* args)
 }
 
 PyMethodDef methods[] = {
-    {"cancelRecompute", cancelRecompute, METH_VARARGS, "Cancel before dispatch or on receipt."},
+    {"cancelRecompute", cancelRecompute, METH_VARARGS, "Cancel before dispatch or on receipt (of the named operation)."},
     {nullptr, nullptr, 0, nullptr}
 };
 PyModuleDef module = {

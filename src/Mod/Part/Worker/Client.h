@@ -73,6 +73,7 @@ struct Client
     TopoDS_Shape transform(const TopoDS_Shape& shape, const gp_GTrsf& trsf, bool copySource,
                            bool copy) const;
     Result sweep(const TopoDS_Shape& base, const Part::SweepSpec& params) const;
+    Part::SurfaceReply surface(const Part::SurfaceCall& call) const;
     Result offset(const TopoDS_Shape& source, const Offset& params) const;
     Result chamfer(const TopoDS_Shape& base, const Shapes& edges, const Sizes& sizes,
                    const Chamfer& params) const;

@@ -103,7 +103,14 @@ void ViewProviderSketchBased::updateProfileShape()
     }
 
     auto profileBased = getObject<PartDesign::ProfileBased>();
-    auto profileShape = profileBased->getTopoShapeVerifiedFace(true);
+    Part::TopoShape profileShape;
+    try {
+        profileShape = profileBased->getTopoShapeVerifiedFace(true);
+    }
+    catch (const Base::Exception& e) {  // the OCCT worker failed
+        e.reportException();
+        return;
+    }
 
     // set the correct coordinate space for the profile shape
     profileShape.setPlacement(

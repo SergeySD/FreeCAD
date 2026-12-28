@@ -35,8 +35,12 @@
 #include <BRepPrimAPI_MakeSphere.hxx>
 #include <gp_VectorWithNullMagnitude.hxx>
 #include <Standard_ConstructionError.hxx>
+#include <BRepExtrema_UnCompatibleShape.hxx>
 #include <Standard_DimensionMismatch.hxx>
+#include <Standard_NumericError.hxx>
+#include <Standard_Overflow.hxx>
 #include <Standard_ProgramError.hxx>
+#include <StdFail_InfiniteSolutions.hxx>
 #include <StdFail_NotDone.hxx>
 #include <typeinfo>
 #include <BRepTools.hxx>
@@ -540,6 +544,97 @@ TEST_F(Worker, pipeShellReturnsEndSections)
     expectFailure(Failure::Invalid, [&] { client.pipeShell({}, box, {square}, params); });
 }
 
+TEST_F(Worker, surfaceReturnsCopiesResultsAndHistory)
+{
+    const auto square = [](double from, double to) -> TopoDS_Shape {
+        return BRepBuilderAPI_MakePolygon(gp_Pnt(from, from, 0), gp_Pnt(to, from, 0),
+                                          gp_Pnt(to, to, 0), gp_Pnt(from, to, 0), true).Wire();
+    };
+    const auto area = [](const TopoDS_Shape& shape) {
+        GProp_GProps properties;
+        BRepGProp::SurfaceProperties(shape, properties);
+        return properties.Mass();
+    };
+    // Two groups in one request, as for the compounds of a face maker.
+    const auto outer = square(0, 10), hole = square(2, 4), other = square(20, 25);
+    const Part::SurfaceCall faces {
+        Part::SurfaceOp::BullseyeFaces, {outer, hole, other, outer, hole, other}, {2, 1}, {}};
+    const auto reply = client.surface(faces);
+    ASSERT_EQ(reply.shapes.size(), 6);
+    ASSERT_EQ(reply.results.size(), 2);
+    ASSERT_EQ(reply.results[0].size(), 1);
+    ASSERT_EQ(reply.results[1].size(), 1);
+    EXPECT_NEAR(area(reply.results[0][0]), 96, 1e-6);
+    EXPECT_NEAR(area(reply.results[1][0]), 25, 1e-6);
+    // The names depend on this: the results use the elements of the copies.
+    EXPECT_FALSE(reply.shapes[0].IsPartner(outer));
+    EXPECT_TRUE(reply.shapes[0].IsSame(reply.shapes[3]));
+    NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> used;
+    TopExp::MapShapes(reply.results[0][0], TopAbs_EDGE, used);
+    for (TopExp_Explorer it(reply.shapes[0], TopAbs_EDGE); it.More(); it.Next()) {
+        EXPECT_TRUE(used.Contains(it.Current()));
+    }
+
+    const TopoDS_Shape across = BRepBuilderAPI_MakeEdge(gp_Pnt(-1, 5, 0), gp_Pnt(11, 5, 0)).Edge();
+    Part::SurfaceCall join {Part::SurfaceOp::JoinWires, {}, {1, 1, 0, 1}, {1e-6, 1e-12}};
+    for (TopExp_Explorer it(outer, TopAbs_EDGE); it.More(); it.Next()) {
+        join.shapes.push_back(it.Current());
+    }
+    join.shapes.push_back(across);
+    const auto joined = client.surface(join);
+    ASSERT_EQ(joined.steps.size(), 1);
+    int wires = 0;
+    for (TopExp_Explorer it(joined.steps[0].shape, TopAbs_WIRE); it.More(); it.Next()) {
+        ++wires;
+    }
+    EXPECT_EQ(wires, 2);
+
+    const auto input = surfaceRequest(36, faces);
+    const auto frame = client.exchange(input);
+    EXPECT_NO_THROW(decode(frame, input));
+    auto forged = frame;
+    forged.metadata["shapes"].erase(0);
+    expectFailure(Failure::Invalid, [&] { decode(forged, input); });
+    forged = frame;
+    forged.metadata["shapes"][0] = frame.metadata.at("shapes").at(1);
+    expectFailure(Failure::Invalid, [&] { decode(forged, input); });
+    forged = frame;
+    forged.metadata["results"][0][0] = Json {9999, 0};
+    expectFailure(Failure::Invalid, [&] { decode(forged, input); });
+}
+
+TEST_F(Worker, surfaceReportsTypeOfModelFailure)
+{
+    const auto type = [&](const Part::SurfaceCall& call) -> std::string {
+        try {
+            client.surface(call);
+        }
+        catch (const ModelError& error) {
+            return error.type;
+        }
+        return "";
+    };
+    // A wire that is not planar.
+    const TopoDS_Shape bent = BRepBuilderAPI_MakePolygon(
+        gp_Pnt(0, 0, 0), gp_Pnt(5, 0, 2), gp_Pnt(5, 5, 0), gp_Pnt(0, 5, 3), true).Wire();
+    EXPECT_EQ(type({Part::SurfaceOp::FaceFromWires, {TopoDS_Shape(), bent}, {0}, {}}),
+              typeid(StdFail_NotDone).name());
+    // Each operation rejects missing arguments, and the process stays usable.
+    for (int op = 0; op < int(Part::SurfaceOp::Count); ++op) {
+        if (op == int(Part::SurfaceOp::FixFaces)) {
+            continue;  // It needs only a shape.
+        }
+        EXPECT_EQ(type({Part::SurfaceOp(op), {bent}, {9999}, {}}),
+                  typeid(Standard_ConstructionError).name())
+            << op;
+    }
+    EXPECT_THROW(surfaceRequest(38, {Part::SurfaceOp::FixFaces, {bent}, {},
+                                     std::vector<double>(400000)}), Error);
+    auto input = surfaceRequest(37, {Part::SurfaceOp::Sections, {bent}, {}, {}});
+    input.metadata["kind"] = int(Part::SurfaceOp::Count);
+    EXPECT_EQ(client.exchange(input).metadata.at("status"), "INVALID_REQUEST");
+}
+
 TEST_F(Worker, draftDefeaturingAndPrism)
 {
     NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> faces;
@@ -836,11 +931,14 @@ TEST_F(Worker, solidErrorsKeepTheOcctType)
     }
     // The callers handle the base types of OCCT, so an unknown type keeps its nearest one.
     for (const auto& [error, type] : std::initializer_list<std::pair<Frame, const char*>> {
-             {modelFailure(1, Standard_DimensionMismatch("a")), typeid(Standard_DomainError).name()},
+             {modelFailure(1, Standard_DimensionMismatch("a")), typeid(Standard_DimensionMismatch).name()},
+             {modelFailure(1, BRepExtrema_UnCompatibleShape("a")), typeid(Standard_DomainError).name()},
+             {modelFailure(1, Standard_Overflow("a")), typeid(Standard_NumericError).name()},
              {modelFailure(1, gp_VectorWithNullMagnitude("a")),
               typeid(gp_VectorWithNullMagnitude).name()},
              {modelFailure(1, StdFail_NotDone("a")), typeid(StdFail_NotDone).name()},
-             {modelFailure(1, Standard_ProgramError("a")), ""}}) {
+             {modelFailure(1, Standard_ProgramError("a")), typeid(Standard_ProgramError).name()},
+             {modelFailure(1, StdFail_InfiniteSolutions("a")), ""}}) {
         EXPECT_EQ(error.metadata.at("exception"), type);
     }
     EXPECT_THROW(rethrow({typeid(Standard_DomainError).name(), "a"}), Standard_DomainError);
@@ -1408,6 +1506,7 @@ TEST_F(Worker, productionCancellationHook)
     expectFailure(Failure::Cancelled, [&] { stopped.chamfer({}, {}, {}, {}); });
     expectFailure(Failure::Cancelled, [&] { stopped.offset({}, {}); });
     expectFailure(Failure::Cancelled, [&] { stopped.booleanOperation({}, BooleanOp::Cut, 0); });
+    expectFailure(Failure::Cancelled, [&] { stopped.surface({}); });
     expectFailure(Failure::Cancelled, [&] { stopped.exchange(sample()); });
     EXPECT_FALSE(client.fillet(box, edges(box, {1}), {{1, 1}}).shape.IsNull());
 }

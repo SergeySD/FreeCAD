@@ -5,8 +5,10 @@ set(offset_fix ${CMAKE_CURRENT_SOURCE_DIR}/../App/BRepOffsetAPI_MakeOffsetFix)
 set(occt_algo ${CMAKE_CURRENT_SOURCE_DIR}/../App/OcctAlgo)
 set(occt_repair ${CMAKE_CURRENT_SOURCE_DIR}/../App/OcctRepair.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../App/modelRefine.cpp)
 set(occt_solids ${CMAKE_CURRENT_SOURCE_DIR}/../App/OcctSolids)
+set(surface_algo CurveAlgo.cpp FaceMakerAlgo.cpp ShapeAnalysis_FreeBoundsFix.cpp SurfaceAlgo.cpp WireJoinerCore.cpp)
+list(TRANSFORM surface_algo PREPEND ../App/)
 add_library(OcctWorkerProtocol STATIC Protocol.cpp Geometry.cpp ${offset_fix}.cpp ${occt_algo}.cpp ${occt_repair}
-    ${occt_solids}.cpp)
+    ${occt_solids}.cpp ${surface_algo})
 target_compile_definitions(OcctWorkerProtocol PRIVATE PartExport=)
 target_include_directories(OcctWorkerProtocol PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_BINARY_DIR}/src)
 target_include_directories(OcctWorkerProtocol SYSTEM PUBLIC ${OCC_INCLUDE_DIR} ${nlohmann_json_INCLUDE_DIRS})
@@ -21,7 +23,9 @@ set(worker_sources Protocol.cpp Protocol.h Geometry.cpp Geometry.h Client.cpp Cl
     ../App/BRepOffsetAPI_MakeOffsetFix.cpp ../App/BRepOffsetAPI_MakeOffsetFix.h
     ../App/OcctAlgo.cpp ../App/OcctAlgo.h
     ../App/OcctRepair.cpp ../App/OcctRepair.h ../App/modelRefine.cpp ../App/modelRefine.h
-    ../App/OcctSolids.cpp ../App/OcctSolids.h)
+    ../App/OcctSolids.cpp ../App/OcctSolids.h
+    ${surface_algo} ../App/CurveAlgo.h ../App/ShapeAnalysis_FreeBoundsFix.h
+    ../App/SurfaceAlgo.h ../App/SurfaceAlgoImpl.h ../App/WireJoinerCore.h)
 set(worker_hashes "")
 foreach(source IN LISTS worker_sources)
     set(path "${CMAKE_CURRENT_SOURCE_DIR}/${source}")

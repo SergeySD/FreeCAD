@@ -41,6 +41,7 @@
 #include <App/Link.h>
 #include <App/Datums.h>
 #include <App/ElementNamingUtils.h>
+#include <Mod/Part/App/OcctIsolation.h>
 #include <Mod/Part/App/TopoShape.h>
 
 #include "ShapeBinder.h"
@@ -934,6 +935,12 @@ void SubShapeBinder::update(SubShapeBinder::UpdateOption options)
                                                                      : nullptr;
                     result = result.makeElementFace(nullptr, faceMaker);
                 }
+                catch (const Part::OcctWorkerError&) {
+                    throw;
+                }
+                catch (const Part::OcctWorkerAborted&) {
+                    throw;
+                }
                 catch (...) {
                 }
             }
@@ -949,6 +956,12 @@ void SubShapeBinder::update(SubShapeBinder::UpdateOption options)
                                                 : Part::OpenResult::noOpenResult,
                     OffsetIntersection.getValue()
                 );
+            }
+            catch (const Part::OcctWorkerError&) {
+                throw;
+            }
+            catch (const Part::OcctWorkerAborted&) {
+                throw;
             }
             catch (...) {
                 std::ostringstream msg;

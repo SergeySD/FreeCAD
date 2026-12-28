@@ -66,6 +66,8 @@
 #include <Base/Reader.h>
 #include <Base/Tools.h>
 #include <Mod/Part/App/FaceMakerCheese.h>
+#include <Mod/Part/App/OcctIsolation.h>
+#include <Mod/Part/App/SurfaceAlgo.h>
 #include <Mod/Part/App/Tools.h>
 
 #include "Body.h"
@@ -337,6 +339,12 @@ TopoShape ProfileBased::getTopoShapeVerifiedFace(
                     }
                 }
             }
+            catch (const Part::OcctWorkerError&) {
+                throw;
+            }
+            catch (const Part::OcctWorkerAborted&) {
+                throw;
+            }
             catch (const Base::Exception&) {
                 if (silent) {
                     return TopoShape();
@@ -458,9 +466,11 @@ TopoDS_Shape ProfileBased::getVerifiedFace(bool silent) const
                         err = "Linked wire is not closed";
                     }
                     else {
-                        BRepBuilderAPI_MakeFace mk(wire);
-                        mk.Build();
-                        return TopoDS::Face(mk.Shape());
+                        const auto reply = Part::surface(
+                            {Part::SurfaceOp::FaceFromWires, {TopoDS_Shape(), wire}, {0}, {}},
+                            "face from wires"
+                        );
+                        return TopoDS::Face(reply.results.front().front());
                     }
                 }
                 else {
@@ -1376,6 +1386,12 @@ double ProfileBased::getReversedAngle(const Base::Vector3d& b, const Base::Vecto
         SketchOrientation.multVec(SketchNormal, SketchNormal);
 
         return SketchNormal * cross;
+    }
+    catch (const Part::OcctWorkerError&) {
+        throw;
+    }
+    catch (const Part::OcctWorkerAborted&) {
+        throw;
     }
     catch (...) {
         return Reversed.getValue() ? 1 : 0;

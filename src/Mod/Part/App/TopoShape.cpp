@@ -156,6 +156,7 @@
 #include "encodeFilename.h"
 #include "FaceMakerBullseye.h"
 #include "Interface.h"
+#include "CurveAlgo.h"
 #include "WireJoiner.h"
 #include "modelRefine.h"
 #include "OcctSolids.h"
@@ -3856,15 +3857,9 @@ bool TopoShape::findPlane(gp_Pln& pln, double tol, double atol) const
 
         // Check if there is free edges (i.e. edges does not belong to any face)
         if (TopExp_Explorer(getShape(), TopAbs_EDGE, TopAbs_FACE).More()) {
-            // Copy shape to work around OCC transformation bug, that is, if
-            // edge has transformation, but underlying geometry does not (or the
-            // other way round), BRepLib_FindSurface returns a plane with the
-            // wrong transformation
-            BRepLib_FindSurface finder(BRepBuilderAPI_Copy(shape).Shape(), tol, Standard_True);
-            if (!finder.Found()) {
+            if (!Occt::findEdgePlane(shape, tol, pln)) {
                 return false;
             }
-            pln = GeomAdaptor_Surface(finder.Surface()).Plane();
             found = true;
         }
 

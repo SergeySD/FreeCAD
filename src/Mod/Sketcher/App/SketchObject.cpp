@@ -53,6 +53,7 @@
 #include <Mod/Part/App/PartPyCXX.h>
 #include <Mod/Part/App/GeometryMigrationExtension.h>
 #include <Mod/Part/App/TopoShapeOpCode.h>
+#include <Mod/Part/App/OcctIsolation.h>
 #include <Mod/Part/App/WireJoiner.h>
 
 #include <memory>
@@ -580,6 +581,10 @@ Part::TopoShape SketchObject::buildInternals(const Part::TopoShape &edges) const
             return openWires;   // No face, but we have open wires to return as a shape
         }
         return result.makeElementCompound({result, openWires}); // Compound and return both
+    } catch (const Part::OcctWorkerError &) {
+        throw;
+    } catch (const Part::OcctWorkerAborted &) {
+        throw;
     } catch (Base::Exception &e) {
         FC_WARN("Failed to make face for sketch: " << e.what());
     } catch (Standard_Failure &e) {

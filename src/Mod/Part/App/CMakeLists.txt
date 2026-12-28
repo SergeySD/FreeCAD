@@ -641,8 +641,16 @@ SET(Part_SRCS
     OCCError.h
     FT2FC.cpp
     FT2FC.h
+    CurveAlgo.cpp
+    CurveAlgo.h
+    SurfaceAlgo.cpp
+    SurfaceAlgo.h
+    SurfaceAlgoImpl.h
+    SurfaceIsolation.cpp
+    SurfaceMapper.h
     FaceMaker.cpp
     FaceMaker.h
+    FaceMakerAlgo.cpp
     FaceMakerCheese.cpp
     FaceMakerCheese.h
     FaceMakerBullseye.cpp
@@ -653,6 +661,8 @@ SET(Part_SRCS
     FaceMakerUnified.h
     WireJoiner.cpp
     WireJoiner.h
+    WireJoinerCore.cpp
+    WireJoinerCore.h
 )
 
 if(FREECAD_USE_PCH)
@@ -675,7 +685,7 @@ if(TARGET OcctWorkerClient)
     target_link_libraries(Part OcctWorkerClient)
     set_property(SOURCE AppPart.cpp CrossSection.cpp ExtrusionHelper.cpp FeatureChamfer.cpp FeatureFillet.cpp
         FeaturePartBoolean.cpp FeaturePartFuse.cpp OcctIsolation.cpp OcctSolidsIsolation.cpp ShapeRepair.cpp
-        TopoShapeExpansion.cpp
+        SurfaceIsolation.cpp TopoShapeExpansion.cpp
         APPEND PROPERTY COMPILE_DEFINITIONS FC_USE_OCCT_WORKER)
     add_dependencies(Part FreeCADOcctWorker)
 endif()

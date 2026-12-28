@@ -169,7 +169,7 @@ void Part::updateNow(const std::function<void()>& recompute)
     catch (const OcctWorkerError& error) {
         Base::Console().log("Update after a property change failed: {}\n", error.what());
     }
-    catch (const Base::AbortException&) {
+    catch (const OcctWorkerAborted&) {
         Base::Console().log("Update after a property change was cancelled\n");
     }
 }

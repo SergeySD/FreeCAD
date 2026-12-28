@@ -31,6 +31,9 @@ struct Error: std::runtime_error
 struct ModelError: Error
 {
     std::string type;
+    // The texts for the user from before the failure.
+    std::string warnings;
+    std::string errors;
     ModelError(std::string type, const std::string& message)
         : Error(Failure::Model, message.c_str()), type(std::move(type))
     {}

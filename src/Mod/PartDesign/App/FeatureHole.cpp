@@ -62,6 +62,7 @@
 
 #include "FeatureHole.h"
 #include <Mod/Part/App/OcctIsolation.h>
+#include <Mod/Part/App/SurfaceAlgo.h>
 #ifdef FC_USE_OCCT_WORKER
 # include <Mod/Part/Worker/PartBridge.h>
 #endif
@@ -1607,9 +1608,12 @@ void Hole::onChanged(const App::Property* prop)
     else if (prop == &Depth) {
         if (!isRestoring()) {
             // the depth cannot be greater than the through-all length
-            if (Depth.getValue() > getThroughAllLength()) {
-                Depth.setValue(getThroughAllLength());
-            }
+            // A longer hole has the same result, and the recompute reports a failed worker.
+            Part::updateNow([this] {
+                if (Depth.getValue() > getThroughAllLength()) {
+                    Depth.setValue(getThroughAllLength());
+                }
+            });
         }
 
         if (std::string(ThreadDepthType.getValueAsString()) != "Dimension") {
@@ -2029,7 +2033,11 @@ App::DocumentObjectExecReturn* Hole::execute()
 
         TopoDS_Wire wire = mkWire.Wire();
 
-        TopoDS_Face face = BRepBuilderAPI_MakeFace(wire);
+        const auto profile = Part::surface(
+            {Part::SurfaceOp::FaceFromWires, {TopoDS_Shape(), wire}, {0}, {}},
+            "hole profile"
+        );
+        TopoDS_Face face = TopoDS::Face(profile.results.front().front());
 
         double angle = Base::toRadians<double>(360.0);
         TopoDS_Shape protoHole;

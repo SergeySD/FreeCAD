@@ -44,6 +44,7 @@
 #include <Mod/Mesh/App/Core/Smoothing.h>
 #include <Mod/Mesh/App/MeshFeature.h>
 #include <Mod/Part/App/FaceMakerCheese.h>
+#include <Mod/Part/App/OcctIsolation.h>
 #include <Mod/Part/App/PartFeature.h>
 
 #include "Segmentation.h"
@@ -221,6 +222,14 @@ void Segmentation::accept()
                                 feaSegm->Label.getValue()
                             );
                         }
+                    }
+                    catch (const Part::OcctWorkerError& e) {
+                        failures.push_back(feaSegm);
+                        Base::Console().error(
+                            "Failed to create face from {}: {}\n",
+                            feaSegm->Label.getValue(),
+                            e.what()
+                        );
                     }
                     catch (Standard_Failure&) {
                         failures.push_back(feaSegm);

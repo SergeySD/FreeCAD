@@ -24,12 +24,10 @@
 
 #include <string>
 
-#include <BRepBuilderAPI_MakeWire.hxx>
-#include <BRepFill_Filling.hxx>
-#include <BRep_Tool.hxx>
-#include <TopoDS.hxx>
-#include <TopoDS_Face.hxx>
-#include <gp_Pnt.hxx>
+#include <GeomAbs_Shape.hxx>
+#include <Standard_Failure.hxx>
+
+#include <Mod/Part/App/SurfaceAlgo.h>
 
 #include "FeatureFilling.h"
 
@@ -106,8 +104,25 @@ short Filling::mustExecute() const
     return 0;
 }
 
+namespace
+{
+void constrain(
+    Part::SurfaceCall& call,
+    const TopoDS_Shape& shape,
+    const TopoDS_Shape& support,
+    GeomAbs_Shape order,
+    bool bound
+)
+{
+    call.shapes.push_back(shape);
+    call.shapes.push_back(support);
+    call.integers.push_back(order);
+    call.integers.push_back(bound);
+}
+}  // namespace
+
 void Filling::addConstraints(
-    BRepFill_Filling& builder,
+    Part::SurfaceCall& call,
     const App::PropertyLinkSubList& edges,
     const App::PropertyStringList& faces,
     const App::PropertyIntegerList& orders,
@@ -133,10 +148,6 @@ void Filling::addConstraints(
     }
 
     if (edge_obj.size() == edge_sub.size()) {
-        // BRepFill_Filling crashes if the boundary edges are not added in a consecutive order.
-        // these edges are first added to a test wire to check that they can be securely added to
-        // the Filling algo
-        BRepBuilderAPI_MakeWire testWire;
         for (std::size_t index = 0; index < edge_obj.size(); index++) {
             // get the part object
             App::DocumentObject* obj = edge_obj[index];
@@ -152,49 +163,14 @@ void Filling::addConstraints(
                     // check for an adjacent face of the edge
                     std::string subFace = face_sub[index];
 
-                    // edge doesn't have set an adjacent face
-                    if (subFace.empty()) {
-                        if (!bnd) {
-                            // not a boundary edge: safe to add it directly
-                            builder.Add(TopoDS::Edge(edge), cont, bnd);
-                        }
-                        else {
-                            // boundary edge: try to add it to the test wire first
-                            testWire.Add(TopoDS::Edge(edge));
-                            if (testWire.IsDone()) {
-                                builder.Add(TopoDS::Edge(edge), cont, bnd);
-                            }
-                            else {
-                                throw Standard_Failure(
-                                    "Boundary edges must be added in a consecutive order"
-                                );
-                            }
-                        }
-                    }
-                    else {
-                        TopoDS_Shape face = shape.getSubShape(subFace.c_str());
-                        if (!face.IsNull() && face.ShapeType() == TopAbs_FACE) {
-                            if (!bnd) {
-                                // not a boundary edge: safe to add it directly
-                                builder.Add(TopoDS::Edge(edge), TopoDS::Face(face), cont, bnd);
-                            }
-                            else {
-                                // boundary edge: try to add it to the test wire first
-                                testWire.Add(TopoDS::Edge(edge));
-                                if (testWire.IsDone()) {
-                                    builder.Add(TopoDS::Edge(edge), TopoDS::Face(face), cont, bnd);
-                                }
-                                else {
-                                    throw Standard_Failure(
-                                        "Boundary edges must be added in a consecutive order"
-                                    );
-                                }
-                            }
-                        }
-                        else {
+                    TopoDS_Shape face;
+                    if (!subFace.empty()) {
+                        face = shape.getSubShape(subFace.c_str());
+                        if (face.IsNull() || face.ShapeType() != TopAbs_FACE) {
                             throw Standard_Failure("Sub-shape is not a face");
                         }
                     }
+                    constrain(call, edge, face, cont, bnd);
                 }
                 else {
                     throw Standard_Failure("Sub-shape is not an edge");
@@ -209,7 +185,7 @@ void Filling::addConstraints(
 
 // Add free support faces with their continuities
 void Filling::addConstraints(
-    BRepFill_Filling& builder,
+    Part::SurfaceCall& call,
     const App::PropertyLinkSubList& faces,
     const App::PropertyIntegerList& orders
 )
@@ -227,7 +203,7 @@ void Filling::addConstraints(
                 TopoDS_Shape face = shape.getSubShape(sub.c_str());
                 if (!face.IsNull() && face.ShapeType() == TopAbs_FACE) {
                     GeomAbs_Shape cont = static_cast<GeomAbs_Shape>(contvals[index]);
-                    builder.Add(TopoDS::Face(face), cont);
+                    constrain(call, face, {}, cont, false);
                 }
                 else {
                     throw Standard_Failure("Sub-shape is not a face");
@@ -240,7 +216,7 @@ void Filling::addConstraints(
     }
 }
 
-void Filling::addConstraints(BRepFill_Filling& builder, const App::PropertyLinkSubList& pointsList)
+void Filling::addConstraints(Part::SurfaceCall& call, const App::PropertyLinkSubList& pointsList)
 {
     auto points = pointsList.getSubListValues();
     for (const auto& it : points) {
@@ -251,8 +227,7 @@ void Filling::addConstraints(BRepFill_Filling& builder, const App::PropertyLinkS
             for (const auto& jt : sub) {
                 TopoDS_Shape subShape = shape.getSubShape(jt.c_str());
                 if (!subShape.IsNull() && subShape.ShapeType() == TopAbs_VERTEX) {
-                    gp_Pnt pnt = BRep_Tool::Pnt(TopoDS::Vertex(subShape));
-                    builder.Add(pnt);
+                    constrain(call, subShape, {}, GeomAbs_C0, false);
                 }
             }
         }
@@ -262,20 +237,24 @@ void Filling::addConstraints(BRepFill_Filling& builder, const App::PropertyLinkS
 App::DocumentObjectExecReturn* Filling::execute()
 {
     // Assign Variables
-    unsigned int degree = Degree.getValue();
-    unsigned int ptsoncurve = PointsOnCurve.getValue();
-    unsigned int numIter = Iterations.getValue();
+    const int degree = static_cast<int>(Degree.getValue());
+    const int ptsoncurve = static_cast<int>(PointsOnCurve.getValue());
+    const int numIter = static_cast<int>(Iterations.getValue());
     bool anisotropy = Anisotropy.getValue();
     double tol2d = Tolerance2d.getValue();
     double tol3d = Tolerance3d.getValue();
     double tolG1 = TolAngular.getValue();
     double tolG2 = TolCurvature.getValue();
-    unsigned int maxdeg = MaximumDegree.getValue();
-    unsigned int maxseg = MaximumSegments.getValue();
+    const int maxdeg = static_cast<int>(MaximumDegree.getValue());
+    const int maxseg = static_cast<int>(MaximumSegments.getValue());
 
     try {
-        BRepFill_Filling
-            builder(degree, ptsoncurve, numIter, anisotropy, tol2d, tol3d, tolG1, tolG2, maxdeg, maxseg);
+        Part::SurfaceCall call {
+            Part::SurfaceOp::Filling,
+            {TopoDS_Shape()},
+            {0, degree, ptsoncurve, numIter, anisotropy, maxdeg, maxseg},
+            {tol2d, tol3d, tolG1, tolG2}
+        };
 
         if ((BoundaryEdges.getSize()) < 1) {
             return new App::DocumentObjectExecReturn("Border must have at least one curve defined.");
@@ -289,7 +268,7 @@ App::DocumentObjectExecReturn* Filling::execute()
             for (const auto& it : subNames) {
                 TopoDS_Shape subShape = shape.getSubShape(it.c_str());
                 if (!subShape.IsNull() && subShape.ShapeType() == TopAbs_FACE) {
-                    builder.LoadInitSurface(TopoDS::Face(subShape));
+                    call.shapes.front() = subShape;
                     break;
                 }
             }
@@ -297,34 +276,28 @@ App::DocumentObjectExecReturn* Filling::execute()
 
         // Add the constraints of border curves/faces (bound)
         int numBoundaries = BoundaryEdges.getSize();
-        addConstraints(builder, BoundaryEdges, BoundaryFaces, BoundaryOrder, Standard_True);
+        addConstraints(call, BoundaryEdges, BoundaryFaces, BoundaryOrder, Standard_True);
 
         // Add additional edge constraints if available (unbound)
         if (UnboundEdges.getSize() > 0) {
-            addConstraints(builder, UnboundEdges, UnboundFaces, UnboundOrder, Standard_False);
+            addConstraints(call, UnboundEdges, UnboundFaces, UnboundOrder, Standard_False);
         }
 
         // Add additional constraint on free faces
         if (FreeFaces.getSize() > 0) {
-            addConstraints(builder, FreeFaces, FreeOrder);
+            addConstraints(call, FreeFaces, FreeOrder);
         }
 
         // App point constraints
         if (Points.getSize() > 0) {
-            addConstraints(builder, Points);
+            addConstraints(call, Points);
         }
 
         // Build the face
-        if (numBoundaries > 1) {
-            builder.Build();
-        }
-        if (!builder.IsDone()) {
+        if (numBoundaries < 2) {
             throw Standard_Failure("Failed to create a face from constraints");
         }
-
-        // Return the face
-        TopoDS_Face aFace = builder.Face();
-        this->Shape.setValue(aFace);
+        this->Shape.setValue(Part::surface(call, "filling").steps.front().shape);
         return App::DocumentObject::StdReturn;
     }
     catch (Standard_Failure& e) {

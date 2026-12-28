@@ -21,6 +21,13 @@ public:
 /// The object stays touched, so the next document recompute reports the failure.
 PartExport void updateNow(const std::function<void()>& recompute);
 
+/// The user cancelled a request of the worker. A new catch of this type leaves local runs unchanged.
+class PartExport OcctWorkerAborted: public Base::AbortException
+{
+public:
+    using AbortException::AbortException;
+};
+
 /// Build a Boolean operation without history in the OCCT worker. A null result is a modelling error.
 /// Return false if the caller must build it: the policy, the inputs or the size exclude the worker.
 bool isolatedBoolean(

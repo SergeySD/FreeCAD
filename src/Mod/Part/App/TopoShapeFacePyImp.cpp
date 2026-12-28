@@ -55,6 +55,7 @@
 #include <ShapeFix_Shape.hxx>
 #include <ShapeFix_Wire.hxx>
 #include <Standard_Version.hxx>
+#include <StdFail_NotDone.hxx>
 #include <TColgp_Array1OfPnt2d.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
@@ -63,7 +64,6 @@
 #include <TopoDS_Edge.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
 
-#include <BRepOffsetAPI_MakeEvolved.hxx>
 
 #include <Base/GeometryPyCXX.h>
 #include <Base/PyWrapParseTupleAndKeywords.h>
@@ -89,6 +89,7 @@
 #include "Geometry2d.h"
 #include "OCCError.h"
 #include "PartPyCXX.h"
+#include "SurfaceMapper.h"
 #include "Tools.h"
 
 
@@ -126,6 +127,46 @@ PyObject* TopoShapeFacePy::PyMake(struct _typeobject*, PyObject*, PyObject*)  //
     return new TopoShapeFacePy(new TopoShape);
 }
 
+namespace
+{
+void makeFaceFromWires(
+    TopoShape& result,
+    const TopoShape& support,
+    const std::vector<TopoShape>& wires,
+    int mode = 0
+)
+{
+    std::vector<TopoShape> sources {support};
+    sources.insert(sources.end(), wires.begin(), wires.end());
+    const SurfaceCall call {SurfaceOp::FaceFromWires, shapesOf(sources), {mode}, {}};
+    const auto reply = surface(call, "face from wires");
+    rebind(sources, reply);
+    if (support.isNull() || mode != 0) {
+        sources.erase(sources.begin());
+    }
+    result.setShape(reply.results.front().front());
+    result.mapSubElement(sources);
+    restoreElements(result, call, reply);
+}
+
+void makeFaceFromWire(TopoShape& result, const TopoShape& support, const TopoShape& wire, int mode = 0)
+{
+    try {
+        makeFaceFromWires(result, support, {wire}, mode);
+    }
+    catch (const StdFail_NotDone&) {
+        throw Standard_Failure("Failed to create face from wire");
+    }
+}
+
+TopoDS_Face faceOf(const Handle(Geom_Surface) & surface)
+{
+    TopoDS_Face face;
+    BRep_Builder().MakeFace(face, surface, Precision::Confusion());
+    return face;
+}
+}  // namespace
+
 // constructor method
 int TopoShapeFacePy::PyInit(PyObject* args, PyObject* /*kwd*/)
 {
@@ -146,13 +187,7 @@ int TopoShapeFacePy::PyInit(PyObject* args, PyObject* /*kwd*/)
             }
 
             if (sh.shapeType() == TopAbs_WIRE) {
-                BRepBuilderAPI_MakeFace mkFace(TopoDS::Wire(sh.getShape()));
-                if (!mkFace.IsDone()) {
-                    PyErr_SetString(PartExceptionOCCError, "Failed to create face from wire");
-                    return -1;
-                }
-                getTopoShapePtr()->setShape(mkFace.Face());
-                getTopoShapePtr()->mapSubElement(sh);
+                makeFaceFromWire(*getTopoShapePtr(), {}, sh);
                 return 0;
             }
             else if (sh.shapeType() == TopAbs_FACE) {
@@ -164,6 +199,7 @@ int TopoShapeFacePy::PyInit(PyObject* args, PyObject* /*kwd*/)
             PyErr_SetString(PartExceptionOCCError, e.GetMessageString());
             return -1;
         }
+        _PY_CATCH(return -1)
     }
 
     PyErr_Clear();
@@ -188,22 +224,14 @@ int TopoShapeFacePy::PyInit(PyObject* args, PyObject* /*kwd*/)
                 return -1;
             }
 
-            const TopoDS_Face& supportFace = TopoDS::Face(f.getShape());
-            const TopoDS_Wire& boundaryWire = TopoDS::Wire(w.getShape());
-            BRepBuilderAPI_MakeFace mkFace(supportFace, boundaryWire);
-            if (!mkFace.IsDone()) {
-                PyErr_SetString(PartExceptionOCCError, "Failed to create face from wire");
-                return -1;
-            }
-            getTopoShapePtr()->setShape(mkFace.Face());
-            getTopoShapePtr()->mapSubElement(f);
-            getTopoShapePtr()->mapSubElement(w);
+            makeFaceFromWire(*getTopoShapePtr(), f, w);
             return 0;
         }
         catch (Standard_Failure& e) {
             PyErr_SetString(PartExceptionOCCError, e.GetMessageString());
             return -1;
         }
+        _PY_CATCH(return -1)
     }
 
     PyErr_Clear();
@@ -230,20 +258,14 @@ int TopoShapeFacePy::PyInit(PyObject* args, PyObject* /*kwd*/)
                 return -1;
             }
 
-            const TopoDS_Wire& boundaryWire = TopoDS::Wire(w.getShape());
-            BRepBuilderAPI_MakeFace mkFace(S, boundaryWire);
-            if (!mkFace.IsDone()) {
-                PyErr_SetString(PartExceptionOCCError, "Failed to create face from wire");
-                return -1;
-            }
-            getTopoShapePtr()->setShape(mkFace.Face());
-            getTopoShapePtr()->mapSubElement(w);
+            makeFaceFromWire(*getTopoShapePtr(), faceOf(S), w, 1);
             return 0;
         }
         catch (Standard_Failure& e) {
             PyErr_SetString(PartExceptionOCCError, e.GetMessageString());
             return -1;
         }
+        _PY_CATCH(return -1)
     }
 
     PyErr_Clear();
@@ -259,7 +281,6 @@ int TopoShapeFacePy::PyInit(PyObject* args, PyObject* /*kwd*/)
             }
 
             std::vector<TopoShape> wires;
-            BRepBuilderAPI_MakeFace mkFace(S, Precision::Confusion());
             if (bound) {
                 Py::List list(bound);
                 for (Py::List::iterator it = list.begin(); it != list.end(); ++it) {
@@ -270,7 +291,6 @@ int TopoShapeFacePy::PyInit(PyObject* args, PyObject* /*kwd*/)
                         );
                         if (sh.shapeType() == TopAbs_WIRE) {
                             wires.push_back(sh);
-                            mkFace.Add(TopoDS::Wire(sh.getShape()));
                         }
                         else {
                             PyErr_SetString(PyExc_TypeError, "shape is not a wire");
@@ -284,14 +304,19 @@ int TopoShapeFacePy::PyInit(PyObject* args, PyObject* /*kwd*/)
                 }
             }
 
-            getTopoShapePtr()->setShape(mkFace.Face());
-            getTopoShapePtr()->mapSubElement(wires);
+            if (wires.empty()) {
+                BRepBuilderAPI_MakeFace mkFace(S, Precision::Confusion());
+                getTopoShapePtr()->setShape(mkFace.Face());
+                return 0;
+            }
+            makeFaceFromWires(*getTopoShapePtr(), faceOf(S), wires, 2);
             return 0;
         }
         catch (Standard_Failure& e) {
             PyErr_SetString(PartExceptionOCCError, e.GetMessageString());
             return -1;
         }
+        _PY_CATCH(return -1)
     }
 
     PyErr_Clear();
@@ -316,31 +341,7 @@ int TopoShapeFacePy::PyInit(PyObject* args, PyObject* /*kwd*/)
             }
 
             if (!wires.empty()) {
-                BRepBuilderAPI_MakeFace mkFace(TopoDS::Wire(wires.front().getShape()));
-                if (!mkFace.IsDone()) {
-                    switch (mkFace.Error()) {
-                        case BRepBuilderAPI_NoFace:
-                            throw Standard_Failure("No face");
-                            break;
-                        case BRepBuilderAPI_NotPlanar:
-                            throw Standard_Failure("Not planar");
-                            break;
-                        case BRepBuilderAPI_CurveProjectionFailed:
-                            throw Standard_Failure("Curve projection failed");
-                            break;
-                        case BRepBuilderAPI_ParametersOutOfRange:
-                            throw Standard_Failure("Parameters out of range");
-                            break;
-                        default:
-                            throw Standard_Failure("Unknown failure");
-                            break;
-                    }
-                }
-                for (std::size_t i = 1; i < wires.size(); i++) {
-                    mkFace.Add(TopoDS::Wire(wires[i].getShape()));
-                }
-                getTopoShapePtr()->setShape(mkFace.Face());
-                getTopoShapePtr()->mapSubElement(wires);
+                makeFaceFromWires(*getTopoShapePtr(), {}, wires);
                 return 0;
             }
             else {
@@ -351,6 +352,7 @@ int TopoShapeFacePy::PyInit(PyObject* args, PyObject* /*kwd*/)
             PyErr_SetString(PartExceptionOCCError, e.GetMessageString());
             return -1;
         }
+        _PY_CATCH(return -1)
     }
 
     char* className = nullptr;
