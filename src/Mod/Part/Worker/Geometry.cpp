@@ -5,9 +5,10 @@
 #include <cmath>
 #include <functional>
 #include <memory>
-#include <stdexcept>
 #include <boost/crc.hpp>
 #include <sstream>
+#include <stdexcept>
+#include <typeinfo>
 #include <BinTools_ShapeSet.hxx>
 #include <Geom_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
@@ -28,6 +29,7 @@
 #include <BRepOffsetAPI_MakePipeShell.hxx>
 #include <BRepOffsetAPI_MakeThickSolid.hxx>
 #include <BRepOffsetAPI_ThruSections.hxx>
+#include <BRepBuilderAPI_Copy.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepAlgo_Image.hxx>
 #include <BRepCheck_Analyzer.hxx>
@@ -36,7 +38,15 @@
 #include <TopoDS_Compound.hxx>
 #include <TopoDS_Iterator.hxx>
 #include <TopExp_Explorer.hxx>
+#include <gp_VectorWithNullMagnitude.hxx>
+#include <Standard_ConstructionError.hxx>
 #include <Standard_Failure.hxx>
+#include <Standard_NoSuchObject.hxx>
+#include <Standard_NullObject.hxx>
+#include <Standard_NumericError.hxx>
+#include <Standard_OutOfRange.hxx>
+#include <Standard_TypeMismatch.hxx>
+#include <StdFail_NotDone.hxx>
 #include <TopExp.hxx>
 #include <TopoDS.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
@@ -319,7 +329,7 @@ bool isLoose(const Json& op)
 {
     return op == "wireOffset" || op == "loft" || op == "pipeShell" || op == "pipe" || op == "thickness"
         || op == "generalFuse" || op == "draft" || op == "defeaturing" || op == "prismUntil"
-        || op == "rebuild";
+        || op == "rebuild" || op == "sweep";
 }
 
 // As FreeCAD does locally, treat a history failure of one source as no history.
@@ -605,19 +615,6 @@ Followed decodeSteps(BinTools_ShapeSet& set, const Json& data, const Result& res
     return followed;
 }
 
-// Keep the message of OCCT for the operations that show it in FreeCAD.
-Frame modelFailure(const Frame& input, const Standard_Failure& error)
-{
-    auto reply = failure(input.id, Failure::Model);
-    const auto& op = input.metadata.at("operation");
-    if (op == "repair" || op == "rebuild") {
-        std::string message = error.GetMessageString();
-        message.resize(std::min<std::size_t>(message.size(), 1024));
-        reply.metadata["message"] = message;
-    }
-    return reply;
-}
-
 Frame refineOnly(const Frame& input, const TopoDS_Shape& base, const Table& sources)
 {
     StepResults steps(base, base, index(input.metadata.at("then"), Step::All));
@@ -869,9 +866,47 @@ gp_Dir direction(const Json& value)
     return {d[0], d[1], d[2]};
 }
 
+Json finite(const std::vector<double>& values)
+{
+    // JSON has no other numbers. This is no failure of the worker.
+    if (!std::ranges::all_of(values, [](double value) { return std::isfinite(value); })) {
+        throw ModelError(typeid(Standard_ConstructionError).name(), "Value is not finite");
+    }
+    return values;
+}
+
+Json toJson(const gp_Trsf& trsf)
+{
+    const auto matrix = trsf.HVectorialPart();
+    std::vector<double> values;
+    for (int row = 1; row <= 3; ++row) {
+        for (int column = 1; column <= 3; ++column) {
+            values.push_back(matrix.Value(row, column));
+        }
+        values.push_back(trsf.TranslationPart().Coord(row));
+    }
+    values.push_back(trsf.ScaleFactor());
+    Json result = finite(values);
+    result.push_back(int(trsf.Form()));
+    return result;
+}
+
+gp_Trsf transform(const Json& value)
+{
+    require(value.is_array() && value.size() == 14);
+    const auto t = value.get<std::array<double, 14>>();
+    gp_Trsf trsf;
+    trsf.SetValues(t[0], t[1], t[2], t[3], t[4], t[5], t[6], t[7], t[8], t[9], t[10], t[11]);
+    // SetValues() rounds the scale and forgets the form, which selects the formulas of OCCT.
+    trsf.SetScaleFactor(t[12] * std::copysign(1.0, trsf.ScaleFactor()));
+    trsf.SetForm(static_cast<gp_TrsfForm>(index(value[13], gp_Other, 0)));
+    return trsf;
+}
+
 bool isPlain(const Json& op)
 {
-    return op == "hiddenLines" || op == "splitFlat" || op == "revolutionUntil" || op == "repair";
+    return op == "hiddenLines" || op == "splitFlat" || op == "revolutionUntil" || op == "repair"
+        || op == "primitive" || op == "transform" || op == "generalTransform";
 }
 
 Json plainRefs(BinTools_ShapeSet& set, const Shapes& shapes)
@@ -948,6 +983,31 @@ Frame constructPlain(const Frame& input)
             results = {found.shape};
             states = std::move(found.states);
         }
+        else if (op == "primitive") {
+            require(shapes.size() == 1);
+            results = {Part::Occt::primitive(
+                {static_cast<Part::PrimitiveSpec::Kind>(
+                     index(data.at("kind"), Part::PrimitiveSpec::Revolution, 0)),
+                 data.at("values").get<std::vector<double>>(), shapes[0]})};
+        }
+        else if (op == "transform") {
+            require(shapes.size() == 1 && data.at("transforms").is_array());
+            std::vector<gp_Trsf> trsfs;
+            for (const auto& value : data.at("transforms")) {
+                trsfs.push_back(transform(value));
+            }
+            results = Part::Occt::transformed(shapes[0], trsfs, data.at("copy").get<bool>());
+        }
+        else if (op == "generalTransform") {
+            require(shapes.size() == 1);
+            const auto t = data.at("transform").get<std::array<double, 12>>();
+            gp_GTrsf trsf;
+            for (int i = 0; i < 12; ++i) {
+                trsf.SetValue(i / 4 + 1, i % 4 + 1, t[i]);
+            }
+            results = {Part::Occt::transformed(shapes[0], trsf, data.at("copySource").get<bool>(),
+                                               data.at("copy").get<bool>())};
+        }
         else {
             require(shapes.size() >= 4);
             Part::RevolutionUntil params {
@@ -958,7 +1018,7 @@ Frame constructPlain(const Frame& input)
         }
     }
     catch (const Standard_Failure& error) {
-        return modelFailure(input, error);
+        return modelFailure(input.id, error);
     }
     return encodePlain(input.id,
                        {{"status", "OK"}, {"sourceCrc", sourceChecksum(input.geometry)},
@@ -1177,7 +1237,7 @@ Frame construct(const Frame& input, const TopoDS_Shape& base, const Table& sourc
         const auto maker = Part::Occt::rebuild(kind, operandsAfter(base, named),
                                                data.at("values").get<std::vector<double>>());
         if (maker->Shape().IsNull()) {
-            return modelFailure(input, Standard_Failure(nullShape));
+            return modelFailure(input.id, Standard_Failure(nullShape));
         }
         QuietHistory history(*maker);
         return finish(input, base, sources, history);
@@ -1303,6 +1363,19 @@ Frame construct(const Frame& input, const TopoDS_Shape& base, const Table& sourc
             return {Shapes(bottom.begin(), bottom.end())};
         });
     }
+    if (op == "sweep") {
+        const auto location = triple(data.at("location"));
+        const auto vector = triple(data.at("vector"));
+        const auto maker = Part::Occt::sweep(
+            base, {static_cast<Part::SweepSpec::Kind>(index(data.at("kind"), Part::SweepSpec::Transform, 0)),
+                   gp_Vec(vector[0], vector[1], vector[2]),
+                   gp_Ax1(gp_Pnt(location[0], location[1], location[2]),
+                          direction(data.at("direction"))),
+                   data.at("angle").get<double>(), transform(data.at("transform")),
+                   data.at("copy").get<bool>()});
+        QuietHistory history(*maker);
+        return finish(input, base, sources, history);
+    }
     const bool chamfer = data.at("operation") == "chamfer";
     require(chamfer || data.at("operation") == "fillet");
     const auto& edges = data.at("edges");
@@ -1375,7 +1448,7 @@ Frame build(const Frame& input)
                                                 : construct(input, base, sources);
     }
     catch (const Standard_Failure& error) {
-        return modelFailure(input, error);
+        return modelFailure(input.id, error);
     }
 }
 
@@ -1420,6 +1493,14 @@ Frame encodeSource(std::uint64_t id, const TopoDS_Shape& base, Json data,
 
 namespace
 {
+// Each sweep leaves its curves on the edges of its source, so that these grow with each recompute.
+// Solids and transforms ignore them, but a wire offset finds its plane there.
+TopoDS_Shape withoutForeignCurves(const TopoDS_Shape& shape)
+{
+    require(!shape.IsNull());
+    return BRepBuilderAPI_Copy(shape, Standard_False, Standard_True).Shape();
+}
+
 TopoDS_Compound compound(const Shapes& operands)
 {
     BRep_Builder builder;
@@ -1650,6 +1731,94 @@ Frame revolutionUntilRequest(std::uint64_t id, const Part::RevolutionUntil& para
                        shapes);
 }
 
+namespace
+{
+// Derived types first. Both sides use this list, so the callers can handle the same base types.
+template<class... Known>
+struct ModelTypes
+{
+    static std::string nearest(const Standard_Failure& error)
+    {
+        std::string name;
+        ((name.empty() && dynamic_cast<const Known*>(&error) ? void(name = typeid(Known).name())
+                                                             : void()),
+         ...);
+        return name;
+    }
+
+    [[noreturn]] static void rethrow(const ModelError& error)
+    {
+        ((error.type == typeid(Known).name() ? throw Known(error.what()) : void()), ...);
+        throw Standard_Failure(error.what());
+    }
+};
+using KnownModelTypes = ModelTypes<gp_VectorWithNullMagnitude, Standard_ConstructionError,
+                                   Standard_NoSuchObject, Standard_NullObject, Standard_OutOfRange,
+                                   Standard_RangeError, Standard_TypeMismatch, Standard_DomainError,
+                                   Standard_NumericError, StdFail_NotDone>;
+}
+
+Frame modelFailure(std::uint64_t id, const Standard_Failure& error)
+{
+    auto reply = failure(id, Failure::Model);
+    reply.metadata["exception"] = KnownModelTypes::nearest(error);
+    reply.metadata["message"] = std::string(error.what()).substr(0, 1024);
+    return reply;
+}
+
+void rethrow(const ModelError& error)
+{
+    KnownModelTypes::rethrow(error);
+}
+
+Frame primitiveRequest(std::uint64_t id, const Part::PrimitiveSpec& params)
+{
+    return encodePlain(id,
+                       {{"operation", "primitive"}, {"kind", int(params.kind)},
+                        {"values", finite(params.values)}},
+                       {params.shape});
+}
+
+Frame transformRequest(std::uint64_t id, const TopoDS_Shape& shape, const std::vector<gp_Trsf>& trsfs,
+                       bool copy)
+{
+    Json transforms = Json::array();
+    for (const auto& trsf : trsfs) {
+        transforms.push_back(toJson(trsf));
+    }
+    return encodePlain(id,
+                       {{"operation", "transform"}, {"transforms", std::move(transforms)},
+                        {"copy", copy}},
+                       {withoutForeignCurves(shape)});
+}
+
+Frame transformRequest(std::uint64_t id, const TopoDS_Shape& shape, const gp_GTrsf& trsf,
+                       bool copySource, bool copy)
+{
+    std::vector<double> values;
+    for (int i = 0; i < 12; ++i) {
+        values.push_back(trsf.Value(i / 4 + 1, i % 4 + 1));
+    }
+    return encodePlain(id,
+                       {{"operation", "generalTransform"}, {"transform", finite(values)},
+                        {"copySource", copySource}, {"copy", copy}},
+                       {withoutForeignCurves(shape)});
+}
+
+Frame sweepRequest(std::uint64_t id, const TopoDS_Shape& base, const Part::SweepSpec& params)
+{
+    const auto& vector = params.vector;
+    const auto& location = params.axis.Location();
+    finite({vector.X(), vector.Y(), vector.Z(), location.X(), location.Y(), location.Z(), params.angle});
+    return encodeSource(id, withoutForeignCurves(base),
+                        {{"operation", "sweep"}, {"kind", int(params.kind)},
+                         {"vector", toJson(vector.XYZ())},
+                         {"location", toJson(location.XYZ())},
+                         {"direction", toJson(params.axis.Direction().XYZ())},
+                         {"angle", params.angle}, {"transform", toJson(params.transform)},
+                         {"copy", params.copy}});
+}
+
 Frame offsetRequest(std::uint64_t id, const TopoDS_Shape& source, const Offset& params)
 {
     Json data = {{"operation", "offset"}, {"offsetMm", params.distance},
@@ -1682,10 +1851,10 @@ Frame execute(const Frame& input)
     catch (const Json::exception&) {
         return failure(input.id, Failure::Invalid);
     }
-    catch (const Standard_Failure&) {
-        return failure(input.id, Failure::Invalid);
-    }
     catch (const std::out_of_range&) {
+        return failure(input.id, Failure::Invalid);  // Too few values of a primitive.
+    }
+    catch (const Standard_Failure&) {
         return failure(input.id, Failure::Invalid);
     }
     catch (const Error& error) {
@@ -1710,8 +1879,9 @@ try {
             const auto& message = data.at("message");
             require(message.is_string() && message.get_ref<const std::string&>().size() <= 1024);
             const auto& op = input.metadata.at("operation");
-            if (op == "repair" || op == "rebuild") {
-                throw Error(Failure::Model, message.get_ref<const std::string&>().c_str());
+            if (op == "sweep" || op == "primitive" || op == "transform" || op == "generalTransform"
+                || op == "repair" || op == "rebuild") {
+                throw ModelError(data.value("exception", std::string()), message);
             }
             if (op == "chamfer") {
                 throw Error(Failure::Model, "Chamfer construction failed");
@@ -1763,7 +1933,10 @@ try {
         BinTools_ShapeSet set;
         deserialize(reply.geometry, set);
         auto shapes = plainShapes(set, data.at("shapes"));
-        require(shapes.size() == (op == "hiddenLines" ? 10 : 1));
+        require(shapes.size()
+                == (op == "hiddenLines"     ? 10
+                        : op == "transform" ? input.metadata.at("transforms").size()
+                                            : 1));
         if (op == "revolutionUntil") {
             require(!shapes.front().IsNull());
         }

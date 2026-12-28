@@ -36,13 +36,13 @@
 #include <BRepBuilderAPI_MakeWire.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepOffsetAPI_MakePipeShell.hxx>
-#include <BRepPrimAPI_MakeRevol.hxx>
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <Geom_Circle.hxx>
 #include <GC_MakeArcOfCircle.hxx>
 #include <Geom_TrimmedCurve.hxx>
 #include <Standard_Version.hxx>
+#include <StdFail_NotDone.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Wire.hxx>
@@ -2032,14 +2032,16 @@ App::DocumentObjectExecReturn* Hole::execute()
         TopoDS_Face face = BRepBuilderAPI_MakeFace(wire);
 
         double angle = Base::toRadians<double>(360.0);
-        BRepPrimAPI_MakeRevol RevolMaker(face, gp_Ax1(firstPoint, zDir), angle);
-        if (!RevolMaker.IsDone()) {
+        TopoDS_Shape protoHole;
+        try {
+            protoHole
+                = TopoShape(face).makeElementRevolve(gp_Ax1(firstPoint, zDir), angle).getShape();
+        }
+        catch (const StdFail_NotDone&) {
             return new App::DocumentObjectExecReturn(
                 QT_TRANSLATE_NOOP("Exception", "Hole error: Could not revolve sketch")
             );
         }
-
-        TopoDS_Shape protoHole = RevolMaker.Shape();
         if (protoHole.IsNull()) {
             return new App::DocumentObjectExecReturn(
                 QT_TRANSLATE_NOOP("Exception", "Hole error: Resulting shape is empty")

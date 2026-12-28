@@ -518,7 +518,8 @@ App::DocumentObjectExecReturn* Transformed::execute()
         if (!resultShape.isNull()) {
             shapes.push_back(resultShape);
         }
-        TopoShape shape(origShape);
+        std::vector<gp_Trsf> selected;
+        std::vector<std::string> opNames;
         int idx = 0;
         auto transformIter = transformations.cbegin();
         for (; transformIter != transformations.end(); transformIter++) {
@@ -529,9 +530,11 @@ App::DocumentObjectExecReturn* Transformed::execute()
                 ++idx;
                 continue;
             }
-            auto opName = Data::indexSuffix(idx++);
-            shapes.emplace_back(shape.makeElementTransform(*transformIter, opName.c_str()));
+            opNames.push_back(Data::indexSuffix(idx++));
+            selected.push_back(*transformIter);
         }
+        auto copies = TopoShape(origShape).makeElementTransforms(selected, opNames);
+        shapes.insert(shapes.end(), copies.begin(), copies.end());
         return shapes;
     };
 

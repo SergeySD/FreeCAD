@@ -27,6 +27,15 @@ struct Error: std::runtime_error
     {}
 };
 
+// A modelling failure that keeps the type name of the OCCT exception.
+struct ModelError: Error
+{
+    std::string type;
+    ModelError(std::string type, const std::string& message)
+        : Error(Failure::Model, message.c_str()), type(std::move(type))
+    {}
+};
+
 // Stop producers before the next write crosses the wire limit.
 class LimitedBuffer final: public std::streambuf
 {

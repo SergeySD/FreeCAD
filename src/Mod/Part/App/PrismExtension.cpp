@@ -22,9 +22,6 @@
  *                                                                         *
  ***************************************************************************/
 
-#include <BRepPrimAPI_MakePrism.hxx>
-
-
 #include <Base/Tools.h>
 
 #include "PrismExtension.h"
@@ -70,16 +67,11 @@ void PrismExtension::extensionOnChanged(const App::Property* prop)
     App::DocumentObjectExtension::extensionOnChanged(prop);
 }
 
-TopoDS_Shape PrismExtension::makePrism(double height, const TopoDS_Face& face) const
+gp_Vec PrismExtension::prismVector(double height) const
 {
-    // the direction vector for the prism is the height for z and the given angle
-    BRepPrimAPI_MakePrism mkPrism(
-        face,
-        gp_Vec(
-            height * tan(Base::toRadians<double>(FirstAngle.getValue())),
-            height * tan(Base::toRadians<double>(SecondAngle.getValue())),
-            height
-        )
+    return gp_Vec(
+        height * tan(Base::toRadians<double>(FirstAngle.getValue())),
+        height * tan(Base::toRadians<double>(SecondAngle.getValue())),
+        height
     );
-    return mkPrism.Shape();
 }

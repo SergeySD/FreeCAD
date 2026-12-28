@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
 """Run each policy in a fresh FreeCADCmd, with all operations per process."""
+from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import json
 import math
@@ -189,10 +190,13 @@ def part_feature(doc, kind, base, edges, name="Result"):
 
 
 def describe(shape, valid=True):
-    """Volume, counts and the geometry behind every mapped name."""
-    assert shape.isValid() == valid
+    """Volume, counts and the geometry behind every mapped name, or behind every index."""
+    assert valid is None or shape.isValid() == valid
     names = {}
-    for name, index in shape.ElementMap.items():
+    indices = [f"{kind}{i + 1}" for kind, elements in (
+        ("Face", shape.Faces), ("Edge", shape.Edges), ("Vertex", shape.Vertexes))
+               for i in range(len(elements))]
+    for name, index in (shape.ElementMap or dict(zip(indices, indices))).items():
         kind, number = re.fullmatch("([A-Z][a-z]+)([0-9]+)", index).groups()
         if int(number) > shape.countElement(kind):
             # A refined MultiFuse keeps the names of the shape before the refinement.
@@ -371,12 +375,11 @@ def check_part_cancellation(kind, cancel):
     App.closeDocument(doc.Name)
 
 
-def check_part_missing():
+def check_part_missing(folder):
     import FreeCAD as App
 
-    doc = App.newDocument("PartMissing")
-    box = doc.addObject("Part::Box", "Box")
-    doc.recompute()
+    doc = saved_sources(folder)
+    box = doc.Left
     for kind in PART_KINDS:
         feature = part_feature(doc, kind, box, [(1, 1, 1)])
         doc.recompute()
@@ -406,6 +409,7 @@ def check_part_crash():
         previous, placement = feature.Shape, feature.Placement
         box.Placement.Base = box.Placement.Base + App.Vector(5, 0, 0)
         feature.Edges = [(1, 2, 1)]
+        doc.recompute([box])
         source = box.Shape
 
         def script(source=source, kind=kind):
@@ -553,6 +557,51 @@ PART_ROUTES = {
                               "ReferenceAxis": ("@CoilSketch", ["V_Axis"]),
                               "BaseFeature": "@Block", "UpToFace": ("@Block", ["Face5"])},
                              "revolution up to"),
+    "Prism": ("Part::Extrusion", {"Base": "@Ring", "LengthFwd": 5}, "prism"),
+    "PrismBoth": ("Part::Extrusion", {"Base": "@Hole", "LengthFwd": 5, "LengthRev": 3, "Solid": True},
+                  "prism"),
+    "PrismEdges": ("Part::Extrusion", {"Base": "@Rail", "LengthFwd": 5, "Dir": (0, 1, 0)}, "prism"),
+    "DesignPad": ("PartDesign::Pad", {"Profile": ("@LowSketch", [""]), "Length": 5}, "prism"),
+    "DesignPadBoth": ("PartDesign::Pad", {"BaseFeature": "@Block", "Profile": ("@Dots", [""]),
+                                          "SideType": "Two sides", "Length": 5, "Length2": 3},
+                      "prism"),
+    "DesignPocket": ("PartDesign::Pocket", {"BaseFeature": "@Block", "Profile": ("@Spot", [""]),
+                                            "Length": 5}, "prism"),
+    "Revolve": ("Part::Revolution", {"Source": "@Wall", "Axis": (0, 1, 0), "Base": (20, 0, 0),
+                                     "Angle": 90, "Solid": True}, "revolution"),
+    "RevolveFull": ("Part::Revolution", {"Source": "@Square", "Axis": (0, 1, 0), "Angle": 360,
+                                         "Solid": True}, "revolution"),
+    "DesignRevolution": ("PartDesign::Revolution",
+                         {"Profile": ("@CoilSketch", [""]), "Angle": 120,
+                          "ReferenceAxis": ("@CoilSketch", ["V_Axis"])}, "revolution"),
+    "DesignGroove": ("PartDesign::Groove",
+                     {"BaseFeature": "@Block", "Profile": ("@CoilSketch", [""]), "Angle": 360,
+                      "ReferenceAxis": ("@CoilSketch", ["V_Axis"])}, "revolution"),
+    "DesignHole": ("PartDesign::Hole", {"BaseFeature": "@Block", "Profile": ("@Spot", [""]),
+                                        "Diameter": 2, "DepthType": 0, "Depth": 4}, "revolution"),
+    "Mirror": ("Part::Mirroring", {"Source": "@Left", "Normal": (1, 2, 0), "Base": (3, 0, 0)},
+               "named transform"),
+    "MirrorPlaced": ("Part::Mirroring", {"Source": "@Rod", "Normal": (1, 2, 0)}, "named transform"),
+    "DesignMirrored": ("PartDesign::Mirrored",
+                       {"BaseFeature": "@Block", "TransformMode": "Whole shape",
+                        "MirrorPlane": ("@Block", ["Face1"])}, "transform"),
+    "Scale": ("Part::Scale", {"Base": "@Notched", "UniformScale": 2.5}, "transform"),
+    "ScaleXYZ": ("Part::Scale", {"Base": "@Notched", "Uniform": False, "XScale": 2, "YScale": 0.5,
+                                 "ZScale": 1.5}, "transform"),
+    "Box": ("Part::Box", {"Length": 3}, "primitive"),
+    "Cylinder": ("Part::Cylinder", {"Angle": 200}, "primitive"),
+    "CylinderOblique": ("Part::Cylinder", {"FirstAngle": 20, "SecondAngle": 10}, "primitive"),
+    "Cone": ("Part::Cone", {"Angle": 100}, "primitive"),
+    "ConeEven": ("Part::Cone", {"Radius1": 3, "Radius2": 3}, "primitive"),
+    "Sphere": ("Part::Sphere", {"Angle1": -30, "Angle3": 270}, "primitive"),
+    "Ellipsoid": ("Part::Ellipsoid", {"Radius3": 3}, "primitive"),
+    "Torus": ("Part::Torus", {"Angle1": -90, "Angle2": 120, "Angle3": 200}, "primitive"),
+    "RegularPrism": ("Part::Prism", {"Polygon": 5, "FirstAngle": 10}, "primitive"),
+    "Wedge": ("Part::Wedge", {"X2max": 6}, "primitive"),
+    "Helix": ("Part::Helix", {"Height": 4, "Angle": 5}, "primitive"),
+    "Spiral": ("Part::Spiral", {"Rotations": 3}, "primitive"),
+    **{"Design" + kind: ("PartDesign::Additive" + kind, {}, "primitive")
+       for kind in ("Box", "Cylinder", "Cone", "Sphere", "Ellipsoid", "Torus", "Prism", "Wedge")},
     # The refinement is a part of the request of the feature.
     "FuseRefined": ("Part::Fuse", {"Base": "@Block", "Tool": "@Next", "Refine": True}, "joined refine"),
     "MultiFuseRefined": ("Part::MultiFuse", {"Shapes": ["@Block", "@Next"], "Refine": True},
@@ -562,20 +611,20 @@ PART_ROUTES = {
     "RefineSplit": ("Part::Refine", {"Source": "@Split"}, "repair"),
     "Sew": ("Surface::Sewing", {"ShapeList": [("@Split", tuple(f"Face{i}" for i in range(1, 6)))]},
             "repair"),
-    "DesignBox": ("PartDesign::AdditiveBox",
+    "DesignBoxRefined": ("PartDesign::AdditiveBox",
                   {"BaseFeature": "@Next", "Length": 14, "Width": 12, "Height": 12,
                    "Placement.Base": (-6, -6, 0), "Refine": True}, "joined refine"),
     "DesignBoxCut": ("PartDesign::SubtractiveBox",
                      {"BaseFeature": "@Split", "Length": 3, "Width": 30, "Height": 3,
                       "Placement.Base": (-6, -10, 0), "Refine": True}, "joined refine"),
-    "DesignPad": ("PartDesign::Pad", {"BaseFeature": "@Split", "Profile": ("@Spot", [""]),
+    "DesignPadRefined": ("PartDesign::Pad", {"BaseFeature": "@Split", "Profile": ("@Spot", [""]),
                                       "Length": 3, "Refine": True}, "joined refine"),
-    "DesignPocket": ("PartDesign::Pocket", {"BaseFeature": "@Split", "Profile": ("@Spot", [""]),
+    "DesignPocketRefined": ("PartDesign::Pocket", {"BaseFeature": "@Split", "Profile": ("@Spot", [""]),
                                             "Length": 3, "Refine": True}, "joined refine"),
-    "DesignHole": ("PartDesign::Hole", {"BaseFeature": "@Split", "Profile": ("@Spot", [""]),
+    "DesignHoleRefined": ("PartDesign::Hole", {"BaseFeature": "@Split", "Profile": ("@Spot", [""]),
                                         "Diameter": 2, "DepthType": 0, "Depth": 4, "Refine": True},
                    "joined refine"),
-    "DesignGroove": ("PartDesign::Groove",
+    "DesignGrooveRefined": ("PartDesign::Groove",
                      {"BaseFeature": "@Split", "Profile": ("@CoilSketch", [""]), "Angle": 180,
                       "ReferenceAxis": ("@CoilSketch", ["V_Axis"]), "Refine": True}, "joined refine"),
     "DesignLoftRefined": ("PartDesign::SubtractiveLoft",
@@ -603,10 +652,12 @@ PART_ROUTES = {
     "DesignBinder": ("PartDesign::SubShapeBinder", {"Support": [("@Split", ("",))], "Refine": True},
                      "refine"),
 }
-TOOL_REFINED = ("DesignPad", "DesignPocket", "DesignGroove")
-SINGLE_MODES = ("boolean", "pipe", "fillet", "chamfer", "refine", "repair")
+TOOL_REFINED = ("DesignPadRefined", "DesignPocketRefined", "DesignGrooveRefined")
+SINGLE_MODES = ("boolean", "pipe", "fillet", "chamfer", "refine", "repair", "primitive", "transform",
+                "revolution", "extrusion")
 # These results have no element names of their own in OFF either.
-UNNAMED = ("OffsetCircle", "DesignHelix", "RefineSplit", "Sew")
+UNNAMED = ("OffsetCircle", "DesignHelix", "RefineSplit", "Sew", "Scale", "ScaleXYZ", "MirrorPlaced",
+           *(name for name, (*_, route) in PART_ROUTES.items() if route == "primitive"))
 # OCCT gives these results another element order in each local run. Names and geometry are the same.
 UNORDERED = ("Thickness",)
 # OCCT also gives other names here in each local run, so only the geometry is comparable.
@@ -655,7 +706,7 @@ def route_sources(doc):
     circle = doc.addObject("Part::Circle", "Circle")
     circle.Radius = 3
     circle.Placement = right.Placement
-    # The sources must not need the worker, because some checks break it.
+    # Check the routes of the sources too. A broken worker needs saved sources, see saved_sources().
     ring = doc.addObject("Part::Face", "Ring")
     ring.FaceMakerClass = "Part::FaceMakerBullseye"
     frame = doc.addObject("Part::Feature", "Frame")
@@ -745,6 +796,20 @@ def route_sources(doc):
         plane.Shape = Part.makePlane(40, 40, App.Vector(-20, -20, 0))
         plane.Placement = App.Placement(App.Vector(0, 0, z), App.Rotation(App.Vector(1, 0, 0), 10))
     doc.recompute()
+
+
+def saved_sources(folder, save=False):
+    """The sources need the worker. Open the shapes that OFF built where it is missing."""
+    import FreeCAD as App
+
+    path = folder / "sources.FCStd"
+    if save:
+        doc = App.newDocument("Sources")
+        route_sources(doc)
+        doc.saveAs(str(path))
+        App.closeDocument(doc.Name)
+        return None
+    return App.openDocument(str(path))
 
 
 def route_feature(doc, name):
@@ -934,8 +999,11 @@ def check_views(case, folder):
     import FreeCAD as App
     import TechDraw
 
-    doc = App.newDocument("Views")
-    route_sources(doc)
+    if case == "missing":
+        doc = saved_sources(folder)
+    else:
+        doc = App.newDocument("Views")
+        route_sources(doc)
     # A view without a page does not compute, and a page needs a template.
     page = doc.addObject("TechDraw::DrawPage", "Page")
     page.Template = doc.addObject("TechDraw::DrawSVGTemplate", "Template")
@@ -1045,6 +1113,178 @@ def differ(actual, expected):
         raise AssertionError((key, counts, other_counts, changed))
 
 
+def pattern_document(case, folder):
+    """Patterns that mix placements with instances that need new geometry."""
+    import FreeCAD as App
+    import Part
+
+    seed = folder / "patterns.FCStd"
+    if case == "off":
+        doc = App.newDocument("Patterns")
+        body = doc.addObject("PartDesign::Body", "Body")
+        block = body.newObject("PartDesign::AdditiveBox", "Block")
+        block.Length = 30
+        knob = body.newObject("PartDesign::AdditiveCylinder", "Knob")
+        knob.Radius, knob.Placement.Base = 1, App.Vector(4, 5, 8)
+        doc.recompute()
+        origin = {item.Role: item for item in body.Origin.OriginFeatures}
+        for name, mode in (("Features", "Features"), ("Whole", "Whole shape")):
+            multi = body.newObject("PartDesign::MultiTransform", name)
+            multi.TransformMode = mode
+            multi.Originals = [knob]
+            steps = []
+            for kind, values in (
+                    ("Mirrored", {"MirrorPlane": (origin["YZ_Plane"], [""])}),
+                    ("LinearPattern", {"Direction": (origin["X_Axis"], [""]), "Length": 12,
+                                       "Occurrences": 3}),
+                    ("Scaled", {"Factor": 2, "Occurrences": 3})):
+                step = doc.addObject("PartDesign::" + kind, kind)
+                body.addObject(step)
+                for key, value in values.items():
+                    setattr(step, key, value)
+                steps.append(step)
+            multi.Transformations = steps
+        # Only the seam of a full revolution is a smooth edge here.
+        ring = doc.addObject("PartDesign::Body", "RingBody")
+        sketch = ring.newObject("Sketcher::SketchObject", "RingSketch")
+        points = [App.Vector(x, y, 0) for x, y in ((5, 0), (8, 0), (8, 4), (5, 4))]
+        for start, end in zip(points, points[1:] + points[:1]):
+            sketch.addGeometry(Part.LineSegment(start, end))
+        turn = ring.newObject("PartDesign::Revolution", "Turn")
+        turn.Profile, turn.ReferenceAxis, turn.Angle = sketch, (sketch, ["V_Axis"]), 360
+        doc.recompute()
+        smooth = ring.newObject("PartDesign::Fillet", "Smooth")
+        smooth.Base, smooth.UseAllEdges, smooth.Radius = (turn, [""]), True, 0.5
+        doc.recompute()
+        doc.saveAs(str(seed))
+        App.closeDocument(doc.Name)
+    return App.openDocument(str(seed))
+
+
+def check_solids(case, folder):
+    """Compare the script functions for solids and transforms with OFF, including their errors."""
+    import FreeCAD as App
+    import Part
+
+    V = App.Vector
+    at, along = V(1, 2, 3), V(1, 1, 2)
+    if case == "missing":
+        for call in (lambda: Part.makeBox(1, 2, 3), lambda: Part.makeHelix(1, 3, 2),
+                     lambda: Part.makePolygon([V(), V(1, 0, 0)]).extrude(V(0, 0, 1)),
+                     lambda: Part.makePolygon([V(), V(1, 0, 0)]).mirror(at, along)):
+            message = raised(call)
+            assert "Cannot start OCCT worker" in message, message
+        # Reading a profile, a single edge or a vertex must not need the worker.
+        wire = Part.makePolygon([V(), V(4, 0, 0), V(4, 3, 0), V()])
+        turn = App.Placement(at, App.Rotation(along, 25)).toMatrix()
+        for shape in (wire, Part.Face(wire)):
+            assert shape.transformed(turn, True).isValid()
+        assert wire.Edges[0].mirror(at, along).isValid() and wire.Edges[0].scaled(2).isValid()
+        assert wire.Vertexes[0].extrude(along).isValid()
+        return
+    face = Part.Face(Part.makePolygon([V(), V(4, 0, 0), V(4, 3, 0), V()]))
+    face.Placement = App.Placement(at, App.Rotation(along, 25))
+    face.Tag = 7  # Element names need a tag.
+    curve = Part.Arc(V(2, 0, 0), V(3, 0, 1), V(2, 0, 2))
+    stretch = App.Matrix()
+    stretch.scale(1, 2, 3)
+    double = App.Matrix()
+    double.scale(2, 2, 2)
+    mirrored = App.Matrix()
+    mirrored.scale(-1, 1, 1)
+    shapes = {
+        "box": Part.makeBox(1, 2, 3, at, along),
+        "wedge": Part.makeWedge(0, 0, 0, 2, 2, 10, 10, 10, 8, 8, at, along),
+        "sphere": Part.makeSphere(3, at, along, -40, 60, 200),
+        "cylinder": Part.makeCylinder(2, 5, at, along, 100),
+        "cone": Part.makeCone(1, 2, 5, at, along, 100),
+        "torus": Part.makeTorus(10, 2, at, along, -30, 100, 200),
+        "helix": Part.makeHelix(1, 3, 2, 5, True, True),
+        "longHelix": Part.makeLongHelix(1, 30, 2),
+        "thread": Part.makeThread(1, 0.5, 5, 3),
+        "tube": Part.makeTube(Part.makeLine(V(), V(0, 3, 9)), 1),
+        **{"revolution" + kind.__name__: Part.makeRevolution(
+            curve, curve.FirstParameter, curve.LastParameter, 120, at, along, kind)
+           for kind in (Part.Solid, Part.Shell, Part.Face, Part.Shape)},
+        "extrude": face.extrude(V(1, 0, 5)),
+        "extrudeLine": Part.makeLine(V(), V(1, 0, 0)).extrude(V(0, 0, 5)),
+        "revolve": face.revolve(V(0, 0, 9), V(0, 1, 0), 100),
+        "revolveFull": face.revolve(V(20, 0, 0), V(0, 0, 1), 360),
+        "mirror": face.extrude(V(1, 0, 5)).mirror(at, along),
+        "scale": face.extrude(V(1, 0, 5)).scale(3, at),
+        "scaled": face.extrude(V(1, 0, 5)).scaled(3, at),
+        "copyPlacement": face.transformed(App.Placement(along, App.Rotation(at, 40)).toMatrix(), True),
+        "stretched": face.extrude(V(1, 0, 5)).transformGeometry(stretch),
+        "stretchedNamed": face.extrude(V(1, 0, 5)).transformed(stretch, True, True),
+        "double": face.extrude(V(1, 0, 5)).transformed(double),
+        "mirrored": face.extrude(V(1, 0, 5)).transformed(mirrored),
+    }
+    # Only the shared elements tell a later operation that two solids touch.
+    up, down = face.extrude(V(0, 0, 5)), face.extrude(V(0, 0, -5))
+    assert any(face.isSame(other) for other in up.Faces) and any(
+        face.isSame(other) for other in down.Faces)
+    shapes["both"] = up.fuse(down)
+    placed = Part.makeBox(1, 2, 3)
+    placed.Placement = face.Placement
+    shapes["placed"] = placed
+    doc = pattern_document(case, folder)
+    for obj in doc.Objects:
+        obj.touch()
+    doc.recompute()
+    log = Path(App.ConfigGet("LoggingFileName"))
+    for name in ("Features", "Whole"):
+        assert doc.getObject(name).isValid(), doc.getObject(name).getStatusString()
+        shapes["pattern" + name] = doc.getObject(name).Shape
+        replies = log.read_text(errors="replace").count("OCCT worker: transform reply received")
+        assert doc.getObject(name).recompute()
+        replies = log.read_text(errors="replace").count(
+            "OCCT worker: transform reply received") - replies
+        # One request for all mirrored and scaled instances.
+        assert replies == (case != "off"), (name, replies)
+    assert doc.Smooth.isValid() and doc.Smooth.Shape.isValid(), doc.Smooth.getStatusString()
+    shapes["smooth"] = doc.Smooth.Shape
+    doc.Whole.SuppressedIndices = [3]
+    doc.recompute()
+    assert doc.Whole.isValid(), doc.Whole.getStatusString()
+    shapes["patternSuppressed"] = doc.Whole.Shape
+    # The later instances keep the suffix of their own index.
+    suffixes = {suffix for name in doc.Whole.Shape.ElementMap for suffix in
+                re.findall(";(_[0-9]+)", resolve_name(doc.Whole.Shape, name))}
+    assert suffixes == {"_2", "_4", "_5"}, suffixes
+    zero = V(0, 0, 0)
+
+    def outcome(call):
+        try:
+            return describe(call(), valid=None)[:5]
+        except Exception as error:
+            return [type(error).__name__, str(error)]
+
+    errors = [outcome(call) for call in (
+        lambda: Part.makeBox(1, 2, 3, at, zero), lambda: Part.makeSphere(-1),
+        lambda: Part.makeCylinder(-1, 5), lambda: Part.makeCylinder(1, 0),
+        lambda: Part.makeCone(1, 1, 5), lambda: Part.makeTorus(1, 0),
+        lambda: Part.makeWedge(0, 0, 0, 2, 2, 10, 10, 10, 8, 8, at, zero),
+        lambda: Part.makeHelix(0, 3, 2), lambda: Part.makeHelix(1, 3, 0),
+        lambda: Part.makeTube(face, 1), lambda: placed.extrude(V(0, 0, 5)),
+        lambda: placed.revolve(at, V(0, 0, 1), 90), lambda: face.extrude(zero),
+        lambda: Part.Shape().extrude(along), lambda: Part.Shape().mirror(at, along),
+        lambda: Part.makeRevolution(curve, 0, 0, 90),
+    )]
+    # OCCT itself builds some of these shapes invalid.
+    found = {name: describe(shape, valid=None) for name, shape in shapes.items()}
+    for name, shape in shapes.items():
+        found[name][-1] = stable_names(shape, found[name][-1])
+    errors.append([name for name, shape in shapes.items() if not shape.isValid()])
+    App.closeDocument(doc.Name)
+    baseline = folder / "solids.json"
+    if case == "off":
+        baseline.write_text(json.dumps([found, errors]))
+    else:
+        expected = json.loads(baseline.read_text())
+        differ(found, expected[0])
+        assert same(errors, expected[1]), (errors, expected[1])
+
+
 def check_route_cancellation(cancel):
     import FreeCAD as App
 
@@ -1066,11 +1306,12 @@ def check_route_cancellation(cancel):
             previous = feature.Shape
             feature.touch()
             assert cancel.cancelRecompute(feature, after_reply) == after_reply, name
-            # A pattern asks the progress bar itself and has its own text.
-            abort = "User aborted" if name == "DesignPattern" and not after_reply else "User abort"
+            # A pattern checks for cancellation itself before it sends its request.
+            own = name in ("DesignPattern", "DesignMirrored") and not after_reply
+            abort = "User aborted" if own else "User abort"
             assert feature.getStatusString() == abort, (name, feature.getStatusString())
-            # A primitive applies its placement again before it computes the shape.
-            kept = "isPartner" if feature.TypeId.endswith("Box") else "isSame"
+            # A primitive with a base applies its placement again before it computes the shape.
+            kept = "isPartner" if name in ("DesignBoxRefined", "DesignBoxCut") else "isSame"
             assert getattr(feature.Shape, kept)(previous), name
             assert feature.Shape.Placement.isSame(previous.Placement, 1e-9), name
             doc.recompute()
@@ -1092,14 +1333,13 @@ def repair_calls(doc):
             lambda: Part.makeShellFromWires([wire, doc.High.Shape]))
 
 
-def check_route_missing():
+def check_route_missing(folder):
     import FreeCAD as App
 
-    doc = App.newDocument("RouteMissing")
-    route_sources(doc)
+    doc = saved_sources(folder)
     for i, call in enumerate(repair_calls(doc)):
         assert "Cannot start OCCT worker" in raised(call), i
-    # A plain hole reaches the Boolean without building an isolated thread first.
+    # A plain hole fails before the thread.
     hole = doc.addObject("PartDesign::Hole", "PlainHole")
     hole.BaseFeature = doc.Block
     hole.Profile = (doc.Spot, [""])
@@ -1116,7 +1356,19 @@ def check_route_missing():
         # A binder copies its support at once, before this script turns on the refinement.
         assert feature.Shape.isNull() or name == "DesignBinder", name
         assert "Cannot start OCCT worker" in feature.getStatusString(), name
+    previous = doc.Block.Shape
+    doc.Block.Length = 13  # It computes the box at once. It must not throw.
+    assert "Touched" in doc.Block.State and doc.Block.Shape.isSame(previous)
+    doc.recompute()
+    assert not doc.Block.isValid() and doc.Block.Shape.isSame(previous)
+    assert "Cannot start OCCT worker" in doc.Block.getStatusString()
     App.closeDocument(doc.Name)
+
+
+# Features that compute their shape as soon as a property changes.
+EAGER = (("Box", "Length", 7), ("Wedge", "Xmax", 11), ("Cylinder", "Radius", 3), ("Cone", "Height", 8),
+         ("Helix", "Height", 5), ("Spiral", "Growth", 2), ("Mirror", "Base", (4, 0, 0)),
+         ("DesignBox", "AttachmentOffset", (1, 0, 0)))
 
 
 @contextlib.contextmanager
@@ -1134,6 +1386,7 @@ def crashing_helper():
 def check_route_crash():
     """check_crash() installed the helper link."""
     import FreeCAD as App
+    import Part
 
     doc = App.newDocument("RouteCrash")
     route_sources(doc)
@@ -1143,14 +1396,30 @@ def check_route_crash():
     with crashing_helper():
         for i, call in enumerate(repair_calls(doc)):
             assert "OCCT worker exited abnormally" in raised(call), i
-        route_move(doc, 1)
+        # Only the routes. A failed source would stop the features that depend on it.
+        for feature in features:
+            feature.touch()
+        doc.recompute()
     for feature, shape in zip(features, previous):
         assert not feature.isValid(), feature.Name
         assert "OCCT worker exited abnormally" in feature.getStatusString(), feature.Name
         # PartDesign moves a feature to its sketch before it computes the shape.
         kept = "isPartner" if feature.TypeId.startswith("PartDesign") else "isSame"
         assert getattr(feature.Shape, kept)(shape), feature.Name
-    doc.recompute()
+    with crashing_helper():
+        # A property change computes these at once. It must not throw, but the recompute reports it.
+        for name, prop, value in EAGER:
+            if prop == "AttachmentOffset":
+                value = App.Placement(App.Vector(*value), App.Rotation())
+            setattr(doc.getObject(name), prop, value)
+        doc.recompute()
+        for name, *_ in EAGER:
+            status = doc.getObject(name).getStatusString()
+            assert "OCCT worker exited abnormally" in status, (name, status)
+        assert "OCCT worker exited abnormally" in raised(lambda: Part.makeBox(1, 2, 3))
+    check_old_box(doc)
+    route_move(doc, 1)
+    assert math.isclose(doc.Box.Shape.BoundBox.XLength, 7, abs_tol=1e-6)
     for feature in features:
         assert feature.isValid(), (feature.Name, feature.getStatusString())
     App.closeDocument(doc.Name)
@@ -1202,7 +1471,7 @@ def save_fault_baseline(folder):
     hole.BaseFeature = doc.Split
     hole.Profile = (doc.Dots, [""])
     hole.Diameter, hole.DepthType, hole.Depth, hole.Refine = 2, 0, 4, True
-    for name in ("DesignPad", "DesignLoftCut", "DesignPocket"):
+    for name in ("DesignPadRefined", "DesignLoftCut", "DesignPocketRefined"):
         route_feature(doc, name).Refine = True
     doc.recompute()
     # The names contain the numbers of the objects, so both cases need the same document.
@@ -1279,7 +1548,8 @@ def check_faults(folder):
         assert operation != "rebuild" or warning + "shell" in text, text
 
     # The cut with all holes fails. Hole then cuts them one by one and refines only the last cut.
-    install("1", f"{rules} model")
+    # The first request is the revolution of the hole.
+    install("2", f"{rules} model")
     found, text = messages(lambda: fault_results(doc, names=("Holes",)))
     assert "boolean operation with compound failed" in text, text
     assert text.count("OCCT worker: boolean completed") == 3, text
@@ -1288,7 +1558,7 @@ def check_faults(folder):
     assert same(found["Holes"][:-1], holes["Holes"][:-1]), (found, holes)
 
     # A crash at any request of a feature, not only at the first one.
-    for name in ("DesignPad", "DesignLoftCut", "DesignPocket"):
+    for name in ("DesignPadRefined", "DesignLoftCut", "DesignPocketRefined"):
         feature = doc.getObject(name)
         install("none", "false")
         feature.touch()
@@ -1310,6 +1580,66 @@ def check_faults(folder):
             assert feature.isValid(), (name, number, feature.getStatusString())
             assert math.isclose(feature.Shape.Volume, previous.Volume), (name, number)
     App.closeDocument(doc.Name)
+
+
+def check_old_box(doc):
+    """FreeCAD 0.7 saved the position of a box as x, y and z. Reading it computes the box again."""
+    import zipfile
+    import FreeCAD as App
+
+    new, old = Path.cwd() / "new.FCStd", Path.cwd() / "old.FCStd"
+    source = App.newDocument("Old")
+    source.addObject("Part::Box", "Box")
+    source.recompute()
+    source.saveAs(str(new))
+    App.closeDocument(source.Name)
+    with zipfile.ZipFile(new) as before, zipfile.ZipFile(old, "w") as after:
+        for item in before.namelist():
+            data = before.read(item)
+            if item == "Document.xml":
+                head, objects = data.split(b"<ObjectData", 1)
+                count = int(re.search(rb'<Properties Count="([0-9]+)"', objects)[1])
+                objects = objects.replace(b'<Properties Count="%d"' % count,
+                                          b'<Properties Count="%d"' % (count + 1), 1)
+                objects = objects.replace(
+                    b'<Property name="Height"', b'<Property name="x" type="App::PropertyDistance">'
+                    b'<Float value="3"/></Property><Property name="Height"', 1)
+                data = head + b"<ObjectData" + objects
+            after.writestr(item, data)
+
+    def failures():
+        log = Path(App.ConfigGet("LoggingFileName")).read_text(errors="replace")
+        return log.count("Reading failed from embedded file")
+
+    count = failures()
+    source = App.openDocument(str(old))
+    assert source.Box.Shape.BoundBox.XMin == 3 and failures() == count, source.Box.Shape.BoundBox
+    App.closeDocument(source.Name)
+    with crashing_helper():
+        App.closeDocument(App.openDocument(str(old)).Name)
+    assert failures() == count + 1
+
+
+def check_policy(case):
+    """Each mode isolates its own operations and no other."""
+    import FreeCAD as App
+    import Part
+
+    V = App.Vector
+    log = Path(App.ConfigGet("LoggingFileName"))
+    face = Part.Face(Part.makePolygon([V(), V(4, 0, 0), V(4, 3, 0), V()]))
+    for modes, call in ((("primitive",), lambda: Part.makeBox(1, 2, 3)),
+                        (("primitive",), lambda: Part.makeHelix(1, 3, 2)),
+                        (("extrusion",), lambda: face.extrude(V(0, 0, 1))),
+                        (("revolution",), lambda: face.revolve(V(9, 0, 0), V(0, 1, 0), 90)),
+                        (("transform",), lambda: face.mirror(V(), V(1, 0, 0))),
+                        (("transform",), lambda: face.scaled(2)),
+                        # The cut returns a shell, which FreeCAD repairs.
+                        (("boolean", "repair"), lambda: face.cut(face.translated(V(1, 0, 0))))):
+        before = log.read_text(errors="replace").count(" reply received")
+        assert call().isValid()
+        replies = log.read_text(errors="replace").count(" reply received") - before
+        assert replies == (case in modes), (case, modes, replies)
 
 
 def check_rejected_result(kind):
@@ -1406,6 +1736,7 @@ def check_crash():
     saved = original.read_bytes()
     doc.openTransaction("Recompute with a crashing helper")
     box.Placement.Base = App.Vector(5, 0, 0)
+    doc.recompute([box])
     feature.Radius = 2
     helper.unlink()
     helper.symlink_to(os.environ["FCOW_FAULT_FIXTURE"])
@@ -1467,6 +1798,7 @@ def exercise(case):
         print("WORKER_TEST_OK", case)
         return
     if case in SINGLE_MODES:
+        check_policy(case)
         # A step that the policy excludes must run in FreeCAD, not nowhere.
         check_routes(case, Path.cwd().parent)
         print("WORKER_TEST_OK", case)
@@ -1477,10 +1809,10 @@ def exercise(case):
     assert Part._occtWorkerFillet == Part._occtWorkerChamfer == (case != "off")
 
     if case == "default":
-        # One isolated operation per call. Verify the boundary before later
+        # One isolated operation per call, and one for the cube. Verify the boundary before later
         # model failures or memory-based retirement can affect the count.
         launches = Path("launches")
-        for batch, expected in ((500, 1), (500, 1), (1, 2)):
+        for batch, expected in ((499, 1), (499, 1), (1, 2)):
             doc = App.newDocument("Reuse")
             try:
                 cube = Part.makeBox(10, 10, 10)
@@ -1509,6 +1841,18 @@ def exercise(case):
         return body, source
 
     for name in ("Fillet", "Chamfer", "Boolean", "Offset"):
+        seed = Path.cwd().parent / f"Worker{name}.FCStd"
+        if case == "missing":
+            doc = App.openDocument(str(seed))
+            feature = doc.Result
+            previous = feature.Shape
+            feature.touch()
+            doc.recompute()
+            status = feature.getStatusString()
+            assert not feature.isValid() and "Cannot start OCCT worker" in status, (name, status)
+            assert feature.Shape.isPartner(previous), name
+            App.closeDocument(doc.Name)
+            continue
         doc = App.newDocument("Worker" + name)
         try:
             if name == "Offset":
@@ -1537,24 +1881,26 @@ def exercise(case):
                         volume = 990 + 2.5 * math.pi
             doc.recompute()
             status = feature.getStatusString()
-            if case == "missing":
-                assert not feature.isValid() and "Cannot start OCCT worker" in status, (name, status)
-                assert feature.Shape.isNull(), name
-            else:
-                assert feature.isValid(), (name, status)
-                shape = feature.Shape
-                assert shape.isValid() and len(shape.Solids) == 1, name
-                assert math.isclose(shape.Volume, volume, abs_tol=1e-6), (name, shape.Volume)
-                assert shape.ElementMap, name
+            assert feature.isValid(), (name, status)
+            shape = feature.Shape
+            assert shape.isValid() and len(shape.Solids) == 1, name
+            assert math.isclose(shape.Volume, volume, abs_tol=1e-6), (name, shape.Volume)
+            assert shape.ElementMap, name
+            if case == "off":
+                doc.saveAs(str(seed))
         finally:
             App.closeDocument(doc.Name)
     if case == "missing":
-        check_part_missing()
-        check_route_missing()
-        check_views(case, None)
+        check_part_missing(Path.cwd().parent)
+        check_route_missing(Path.cwd().parent)
+        check_solids(case, Path.cwd().parent)
+        check_views(case, Path.cwd().parent)
     else:
         check_part(case, Path.cwd().parent)
+        if case == "off":
+            saved_sources(Path.cwd().parent, save=True)
         check_routes(case, Path.cwd().parent)
+        check_solids(case, Path.cwd().parent)
         check_views(case, Path.cwd().parent)
         check_fillet(case, Path.cwd().parent)
         check_chamfer_links(case, Path.cwd().parent)
@@ -1577,81 +1923,92 @@ def exercise(case):
     print("WORKER_TEST_OK", case)
 
 
+def run_case(case, root, command, fixture, cancel):
+    """Run one case in its own folder, which has its own helper."""
+    folder = root / case
+    home = folder / "home"
+    home.mkdir(parents=True)
+    if case != "off":
+        for item in (root / "off").iterdir():
+            if item.is_file():
+                os.link(item, folder / item.name)
+    # Keep the installed binary and helper intact. Only the copied
+    # executable's home lacks bin/FreeCADOcctWorker.
+    isolated = folder / "bin" / command.name
+    isolated.parent.mkdir()
+    shutil.copy2(command, isolated)
+    for name in ("lib", "Mod", "Ext", "data", "share"):
+        target = command.parent.parent / name
+        if target.exists():
+            (folder / name).symlink_to(target, target_is_directory=True)
+    log = home / "test.log"
+    env = dict(os.environ, HOME=str(home), FREECAD_USER_HOME=str(home),
+               XDG_CONFIG_HOME=str(home), PYTHONDONTWRITEBYTECODE="1",
+               FREECAD_OCCT_WORKER=case if case in ("off", *SINGLE_MODES) else "all",
+               FCOW_TEST_CASE=case, FCOW_CANCEL=str(cancel),
+               FCOW_REAL_HELPER=str(command.with_name("FreeCADOcctWorker")),
+               FCOW_FAULT_FIXTURE=str(fixture))
+    exe = isolated if case in ("off", "default", "missing", "crash", "faults") else command
+    if case == "faults":
+        env["FREECAD_OCCT_WORKER_PERSISTENT"] = "0"
+    if case == "default":
+        env.pop("FREECAD_OCCT_WORKER")
+        env.pop("FREECAD_OCCT_WORKER_PERSISTENT", None)
+    launches = home / "launches"
+    if case in ("default", "off"):
+        helper = isolated.with_name("FreeCADOcctWorker")
+        helper.write_text("#!/bin/sh\n"
+                          f'echo "$$" >> {shlex.quote(str(launches))}\n'
+                          f'exec {shlex.quote(env["FCOW_REAL_HELPER"])} "$@"\n')
+        helper.chmod(0o700)
+    proc = subprocess.run([exe, "--log-file", log, Path(__file__).resolve()],
+                          cwd=home, env=env, text=True, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT, timeout=120)
+    if proc.returncode or "WORKER_TEST_OK " + case not in proc.stdout:
+        raise RuntimeError(case + "\n" + proc.stdout[-1800:])
+    text = log.read_text(errors="replace")
+    if case == "off":
+        assert not launches.exists()
+    if case == "faults":
+        return
+    if case in SINGLE_MODES:
+        assert "OCCT worker:" in text, case
+        return
+    if case == "crash":
+        if "OCCT worker exited abnormally" not in text:
+            raise RuntimeError("Missing worker crash diagnostic")
+        return
+    if case == "all":
+        for op in ("fillet", "chamfer", "Part fillet", "Part chamfer",
+                   *{route for *_, route in PART_ROUTES.values()}):
+            if op in ("extrusion loft", "helix", "thread", "joined refine"):
+                # A cancelled feature stops at its first request: the offset, the helix wire
+                # or the revolution of the hole. A joined refinement has no reply of its own.
+                continue
+            replies = text.count(f"OCCT worker: {op} reply received")
+            published = text.count(f"OCCT worker: {op} completed")
+            if replies <= published:
+                raise RuntimeError(f"Rejected {op} replies counted as successful")
+        if "OCCT computation cancelled" in text:
+            raise RuntimeError("Cancellation reported as a modelling error")
+    for op in ("fillet", "chamfer", "boolean", "offset", "Part fillet", "Part chamfer",
+               *{route for *_, route in PART_ROUTES.values()}):
+        if ("OCCT worker: " + op + " completed" in text) != (case in ("all", "default")):
+            raise RuntimeError(f"Unexpected routing for {case} {op}")
+
+
 def run(command, fixture, cancel):
     with tempfile.TemporaryDirectory() as tmp:
-        root = Path(tmp)
-        # Keep the installed binary and helper intact. Only the copied
-        # executable's home lacks bin/FreeCADOcctWorker.
-        isolated = root / "bin" / command.name
-        isolated.parent.mkdir()
-        shutil.copy2(command, isolated)
-        for name in ("lib", "Mod", "Ext", "data", "share"):
-            target = command.parent.parent / name
-            if target.exists():
-                (root / name).symlink_to(target, target_is_directory=True)
-        cases = ["off", "all", "missing", "crash", "faults", *SINGLE_MODES]
+        cases = ["all", "missing", "crash", "faults", *SINGLE_MODES]
         if sys.platform == "darwin":
-            cases.insert(1, "default")
-        for case in cases:
-            home = root / case
-            home.mkdir()
-            log = home / "test.log"
-            env = dict(os.environ, HOME=str(home), FREECAD_USER_HOME=str(home),
-                       XDG_CONFIG_HOME=str(home), PYTHONDONTWRITEBYTECODE="1",
-                       FREECAD_OCCT_WORKER=case if case in ("off", *SINGLE_MODES) else "all",
-                       FCOW_TEST_CASE=case, FCOW_CANCEL=str(cancel),
-                       FCOW_REAL_HELPER=str(command.with_name("FreeCADOcctWorker")),
-                       FCOW_FAULT_FIXTURE=str(fixture))
-            exe = isolated if case in ("missing", "crash", "faults") else command
-            if case == "faults":
-                env["FREECAD_OCCT_WORKER_PERSISTENT"] = "0"
-            if case == "default":
-                env.pop("FREECAD_OCCT_WORKER")
-                env.pop("FREECAD_OCCT_WORKER_PERSISTENT", None)
-            if case in ("default", "off"):
-                exe = isolated
-                helper = isolated.with_name("FreeCADOcctWorker")
-                launches = home / "launches"
-                helper.write_text("#!/bin/sh\n"
-                                  f'echo "$$" >> {shlex.quote(str(launches))}\n'
-                                  f'exec {shlex.quote(env["FCOW_REAL_HELPER"])} "$@"\n')
-                helper.chmod(0o700)
-            proc = subprocess.run([exe, "--log-file", log, Path(__file__).resolve()],
-                                  cwd=home, env=env, text=True, stdout=subprocess.PIPE,
-                                  stderr=subprocess.STDOUT, timeout=60)
-            if proc.returncode or "WORKER_TEST_OK " + case not in proc.stdout:
-                raise RuntimeError(case + "\n" + proc.stdout[-1800:])
-            text = log.read_text(errors="replace")
-            if case in ("default", "off"):
-                helper.unlink()
-            if case == "off":
-                assert not launches.exists()
-            if case == "faults":
-                continue
-            if case in SINGLE_MODES:
-                assert "OCCT worker:" in text, case
-                continue
-            if case == "crash":
-                if "OCCT worker exited abnormally" not in text:
-                    raise RuntimeError("Missing worker crash diagnostic")
-                continue
-            if case == "all":
-                for op in ("fillet", "chamfer", "Part fillet", "Part chamfer",
-                           *{route for *_, route in PART_ROUTES.values()}):
-                    if op in ("extrusion loft", "joined refine"):
-                        # A cancelled taper stops at its first request, the offset. A joined
-                        # refinement has no reply of its own.
-                        continue
-                    replies = text.count(f"OCCT worker: {op} reply received")
-                    published = text.count(f"OCCT worker: {op} completed")
-                    if replies <= published:
-                        raise RuntimeError(f"Rejected {op} replies counted as successful")
-                if "OCCT computation cancelled" in text:
-                    raise RuntimeError("Cancellation reported as a modelling error")
-            for op in ("fillet", "chamfer", "boolean", "offset", "Part fillet", "Part chamfer",
-                       *{route for *_, route in PART_ROUTES.values()}):
-                if ("OCCT worker: " + op + " completed" in text) != (case in ("all", "default")):
-                    raise RuntimeError(f"Unexpected routing for {case} {op}")
+            cases.insert(0, "default")
+
+        def start(case):
+            run_case(case, Path(tmp), command, fixture, cancel)
+
+        start("off")  # The others compare their results with the files of this case.
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            list(pool.map(start, cases))
 
 
 if "FreeCAD" in sys.modules:

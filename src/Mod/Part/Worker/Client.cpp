@@ -349,6 +349,32 @@ TopoDS_Shape Client::revolutionUntil(const Part::RevolutionUntil& params) const
     return compute(revolutionUntilRequest(nextId.fetch_add(1), params)).extra.front().front();
 }
 
+TopoDS_Shape Client::primitive(const Part::PrimitiveSpec& params) const
+{
+    checkCancellation();
+    return compute(primitiveRequest(nextId.fetch_add(1), params)).extra.front().front();
+}
+
+Shapes Client::transform(const TopoDS_Shape& shape, const std::vector<gp_Trsf>& trsfs, bool copy) const
+{
+    checkCancellation();
+    return compute(transformRequest(nextId.fetch_add(1), shape, trsfs, copy)).extra.front();
+}
+
+TopoDS_Shape Client::transform(const TopoDS_Shape& shape, const gp_GTrsf& trsf, bool copySource,
+                               bool copy) const
+{
+    checkCancellation();
+    return compute(transformRequest(nextId.fetch_add(1), shape, trsf, copySource, copy))
+        .extra.front().front();
+}
+
+Result Client::sweep(const TopoDS_Shape& base, const Part::SweepSpec& params) const
+{
+    checkCancellation();
+    return compute(sweepRequest(nextId.fetch_add(1), base, params));
+}
+
 Result Client::offset(const TopoDS_Shape& source, const Offset& params) const
 {
     checkCancellation();

@@ -48,7 +48,6 @@
 #include <BRepBndLib.hxx>
 #include <BRepBuilderAPI_Copy.hxx>
 #include <BRepBuilderAPI_FaceError.hxx>
-#include <BRepBuilderAPI_GTransform.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakeVertex.hxx>
@@ -72,14 +71,10 @@
 #include <BRepOffsetAPI_MakePipeShell.hxx>
 #include <BRepOffsetAPI_ThruSections.hxx>
 #include <BRepOffsetAPI_MakeThickSolid.hxx>
-#include <BRepPrimAPI_MakePrism.hxx>
-#include <BRepPrimAPI_MakeRevol.hxx>
-#include <BRepPrimAPI_MakeTorus.hxx>
 #include <BRepTools.hxx>
 #include <BRepTools_ShapeSet.hxx>
 #include <BRepTools_WireExplorer.hxx>
 #include <BSplCLib.hxx>
-#include <GCE2d_MakeSegment.hxx>
 #include <GCPnts_UniformAbscissa.hxx>
 #include <Geom_BezierCurve.hxx>
 #include <Geom_BezierSurface.hxx>
@@ -98,15 +93,7 @@
 #include <Geom_SurfaceOfLinearExtrusion.hxx>
 #include <Geom_SurfaceOfRevolution.hxx>
 #include <Geom_ToroidalSurface.hxx>
-#include <Geom2d_Ellipse.hxx>
-#include <Geom2d_Line.hxx>
-#include <Geom2d_TrimmedCurve.hxx>
-#include <GeomFill_CorrectedFrenet.hxx>
-#include <GeomFill_CurveAndTrihedron.hxx>
-#include <GeomFill_EvolvedSection.hxx>
 #include <GeomFill_Pipe.hxx>
-#include <GeomFill_SectionLaw.hxx>
-#include <GeomFill_Sweep.hxx>
 #include <GeomLib.hxx>
 #include <GeomLib_IsPlanarSurface.hxx>
 #include <gp_Circ.hxx>
@@ -118,9 +105,6 @@
 #include <IGESData_GlobalSection.hxx>
 #include <IGESData_IGESModel.hxx>
 #include <Interface_Static.hxx>
-#include <Law_BSpline.hxx>
-#include <Law_BSpFunc.hxx>
-#include <Law_Constant.hxx>
 #include <ShapeAnalysis_FreeBoundsProperties.hxx>
 #include <ShapeExtend_Explorer.hxx>
 #include <ShapeFix_Shape.hxx>
@@ -139,7 +123,6 @@
 #include <TopTools_HSequenceOfShape.hxx>
 #include <Transfer_FinderProcess.hxx>
 #include <Transfer_TransientProcess.hxx>
-#include <TColgp_Array1OfPnt.hxx>
 #include <XSControl_TransferWriter.hxx>
 #include <XSControl_WorkSession.hxx>
 
@@ -175,6 +158,7 @@
 #include "Interface.h"
 #include "WireJoiner.h"
 #include "modelRefine.h"
+#include "OcctSolids.h"
 #include "PartPyCXX.h"
 #include "ProgressIndicator.h"
 #include "ShapeRepair.h"
@@ -2109,81 +2093,11 @@ TopoDS_Shape TopoShape::makePipeShell(
     return mkPipeShell.Shape();
 }
 
-static Handle(Law_Function) CreateBsFunction(
-    const Standard_Real theFirst,
-    const Standard_Real theLast,
-    const Standard_Real theRadius
-)
-{
-    (void)theRadius;
-    // Handle(Law_BSpline) aBs;
-    // Handle(Law_BSpFunc) aFunc = new Law_BSpFunc (aBs, theFirst, theLast);
-    Handle(Law_Constant) aFunc = new Law_Constant();
-    aFunc->Set(1, theFirst, theLast);
-    return aFunc;
-}
-
 TopoDS_Shape TopoShape::makeTube(double radius, double tol, int cont, int maxdegree, int maxsegm) const
 {
-    // http://opencascade.blogspot.com/2009/11/surface-modeling-part3.html
-    Standard_Real theTol = tol;
-    Standard_Real theRadius = radius;
-    // Standard_Boolean theIsPolynomial = Standard_True;
-    Standard_Boolean myIsElem = Standard_True;
-    GeomAbs_Shape theContinuity = GeomAbs_Shape(cont);
-    Standard_Integer theMaxDegree = maxdegree;
-    Standard_Integer theMaxSegment = maxsegm;
-
-    if (this->_Shape.IsNull()) {
-        throw Standard_Failure("Cannot sweep along empty spine");
-    }
-
-#if OCC_VERSION_HEX >= 0x070600
-
-    Handle(Adaptor3d_Curve) myPath;
-
-    if (this->_Shape.ShapeType() == TopAbs_EDGE) {
-        const TopoDS_Edge& path_edge = TopoDS::Edge(this->_Shape);
-        myPath = new BRepAdaptor_Curve(path_edge);
-    }
-#else
-    Handle(Adaptor3d_HCurve) myPath;
-    if (this->_Shape.ShapeType() == TopAbs_EDGE) {
-        const TopoDS_Edge& path_edge = TopoDS::Edge(this->_Shape);
-        BRepAdaptor_Curve path_adapt(path_edge);
-        myPath = new BRepAdaptor_HCurve(path_adapt);
-    }
-#endif
-
-    else {
-        throw Standard_Failure("Spine shape is not an edge");
-    }
-
-    // circular profile
-    Handle(Geom_Circle) aCirc = new Geom_Circle(gp::XOY(), theRadius);
-    aCirc->Rotate(gp::OZ(), std::numbers::pi / 2.);
-
-    // perpendicular section
-    Handle(Law_Function)
-        myEvol = ::CreateBsFunction(myPath->FirstParameter(), myPath->LastParameter(), theRadius);
-    Handle(GeomFill_SectionLaw) aSec = new GeomFill_EvolvedSection(aCirc, myEvol);
-    Handle(GeomFill_LocationLaw) aLoc = new GeomFill_CurveAndTrihedron(new GeomFill_CorrectedFrenet);
-    aLoc->SetCurve(myPath);
-
-    GeomFill_Sweep mkSweep(aLoc, myIsElem);
-    mkSweep.SetTolerance(theTol);
-    mkSweep.Build(aSec, GeomFill_Location, theContinuity, theMaxDegree, theMaxSegment);
-    if (mkSweep.IsDone()) {
-        Handle(Geom_Surface) mySurface = mkSweep.Surface();
-        // Standard_Real myError = mkSweep.ErrorOnSurface();
-
-        Standard_Real u1, u2, v1, v2;
-        mySurface->Bounds(u1, u2, v1, v2);
-        BRepBuilderAPI_MakeFace mkBuilder(mySurface, u1, u2, v1, v2, Precision::Confusion());
-        return mkBuilder.Shape();
-    }
-
-    return {};
+    return makePrimitive(
+        {PrimitiveSpec::Tube, {radius, tol, double(cont), double(maxdegree), double(maxsegm)}, _Shape}
+    );
 }
 
 
@@ -2251,39 +2165,16 @@ TopoDS_Shape TopoShape::makeTorus(
     Standard_Boolean isSolid
 ) const
 {
-    // https://forum.freecad.org/viewtopic.php?f=3&t=1445
-    // https://forum.freecad.org/viewtopic.php?f=3&t=52719
-    // Build a torus
-    gp_Circ circle;
-    circle.SetRadius(radius2);
-    gp_Pnt pos(radius1, 0, 0);
-    gp_Dir dir(0, 1, 0);
-    circle.SetAxis(gp_Ax1(pos, dir));
-
-    BRepBuilderAPI_MakeEdge mkEdge(
-        circle,
-        Base::toRadians<double>(angle1),
-        Base::toRadians<double>(angle2)
-    );
-    BRepBuilderAPI_MakeWire mkWire;
-    mkWire.Add(mkEdge.Edge());
-
-    if ((angle1 > -180.0 || angle2 < 180.0) && isSolid) {
-        BRepBuilderAPI_MakeVertex mkVertex(pos);
-        BRepBuilderAPI_MakeEdge mkEdge1(mkVertex.Vertex(), mkEdge.Vertex1());
-        BRepBuilderAPI_MakeEdge mkEdge2(mkVertex.Vertex(), mkEdge.Vertex2());
-        mkWire.Add(mkEdge1.Edge());
-        mkWire.Add(mkEdge2.Edge());
-    }
-
-    BRepBuilderAPI_MakeFace mkFace(mkWire.Wire());
-    BRepPrimAPI_MakeRevol mkRevol(
-        mkFace.Face(),
-        gp_Ax1(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)),
-        Base::toRadians<double>(angle3),
-        Standard_True
-    );
-    return mkRevol.Shape();
+    const bool closeWithCenter = isSolid && (angle1 > -180.0 || angle2 < 180.0);
+    return makePrimitive({
+        PrimitiveSpec::RevolvedTorus,
+        {radius1,
+         radius2,
+         Base::toRadians<double>(angle1),
+         Base::toRadians<double>(angle2),
+         Base::toRadians<double>(angle3),
+         double(closeWithCenter)},
+    });
 }
 
 TopoDS_Shape TopoShape::makeHelix(
@@ -2295,72 +2186,11 @@ TopoDS_Shape TopoShape::makeHelix(
     Standard_Boolean newStyle
 ) const
 {
-    using std::numbers::pi;
-
-    if (fabs(pitch) < Precision::Confusion()) {
-        throw Standard_Failure("Pitch of helix too small");
-    }
-
-    if (fabs(height) < Precision::Confusion()) {
-        throw Standard_Failure("Height of helix too small");
-    }
-
-    if ((height > 0 && pitch < 0) || (height < 0 && pitch > 0)) {
-        throw Standard_Failure("Pitch and height of helix not compatible");
-    }
-
-    gp_Ax2 cylAx2(gp_Pnt(0.0, 0.0, 0.0), gp::DZ());
-    Handle(Geom_Surface) surf;
-    if (angle < Precision::Confusion()) {
-        if (radius < Precision::Confusion()) {
-            throw Standard_Failure("Radius of helix too small");
-        }
-        surf = new Geom_CylindricalSurface(cylAx2, radius);
-    }
-    else {
-        angle = Base::toRadians(angle);
-        if (angle < Precision::Confusion()) {
-            throw Standard_Failure("Angle of helix too small");
-        }
-        surf = new Geom_ConicalSurface(gp_Ax3(cylAx2), angle, radius);
-    }
-
-    gp_Pnt2d aPnt(0, 0);
-    gp_Dir2d aDir(2. * pi, pitch);
-    Standard_Real coneDir = 1.0;
-    if (leftHanded) {
-        aDir.SetCoord(-2. * pi, pitch);
-        coneDir = -1.0;
-    }
-    gp_Ax2d aAx2d(aPnt, aDir);
-
-    Handle(Geom2d_Line) line = new Geom2d_Line(aAx2d);
-    gp_Pnt2d beg = line->Value(0);
-    gp_Pnt2d end = line->Value(sqrt(4.0 * pi * pi + pitch * pitch) * (height / pitch));
-
-    if (newStyle) {
-        // See discussion at 0001247: Part Conical Helix Height/Pitch Incorrect
-        if (angle >= Precision::Confusion()) {
-            // calculate end point for conical helix
-            Standard_Real v = height / cos(angle);
-            Standard_Real u = coneDir * (height / pitch) * 2.0 * pi;
-            gp_Pnt2d cend(u, v);
-            end = cend;
-        }
-    }
-
-    Handle(Geom2d_TrimmedCurve) segm = GCE2d_MakeSegment(beg, end);
-
-    TopoDS_Edge edgeOnSurf = BRepBuilderAPI_MakeEdge(segm, surf);
-    TopoDS_Wire wire = BRepBuilderAPI_MakeWire(edgeOnSurf);
-    BRepLib::BuildCurves3d(wire);
-    return TopoDS_Shape(std::move(wire));
+    return makePrimitive(
+        {PrimitiveSpec::Helix, {pitch, height, radius, angle, double(leftHanded), double(newStyle)}}
+    );
 }
 
-//***********
-// makeLongHelix is a workaround for an OCC problem found in helices with more than
-// some magic number of turns.  See Mantis #0954.
-//***********
 TopoDS_Shape TopoShape::makeLongHelix(
     Standard_Real pitch,
     Standard_Real height,
@@ -2369,85 +2199,7 @@ TopoDS_Shape TopoShape::makeLongHelix(
     Standard_Boolean leftHanded
 ) const
 {
-    using std::numbers::pi;
-
-    if (pitch < Precision::Confusion()) {
-        throw Standard_Failure("Pitch of helix too small");
-    }
-
-    if (height < Precision::Confusion()) {
-        throw Standard_Failure("Height of helix too small");
-    }
-
-    gp_Ax2 cylAx2(gp_Pnt(0.0, 0.0, 0.0), gp::DZ());
-    Handle(Geom_Surface) surf;
-    Standard_Boolean isCylinder;
-
-    if (std::fabs(angle) < Precision::Confusion()) {  // Cylindrical helix
-        if (radius < Precision::Confusion()) {
-            throw Standard_Failure("Radius of helix too small");
-        }
-        surf = new Geom_CylindricalSurface(cylAx2, radius);
-        isCylinder = true;
-    }
-    else {  // Conical helix
-        angle = Base::toRadians(angle);
-        surf = new Geom_ConicalSurface(gp_Ax3(cylAx2), angle, radius);
-        isCylinder = false;
-    }
-
-    Standard_Real turns = height / pitch;
-    unsigned long wholeTurns = floor(turns);
-    Standard_Real partTurn = turns - wholeTurns;
-
-    gp_Pnt2d aPnt(0, 0);
-    gp_Dir2d aDir(2. * pi, pitch);
-    Standard_Real coneDir = 1.0;
-    if (leftHanded) {
-        aDir.SetCoord(-2. * pi, pitch);
-        coneDir = -1.0;
-    }
-    gp_Ax2d aAx2d(aPnt, aDir);
-    Handle(Geom2d_Line) line = new Geom2d_Line(aAx2d);
-    gp_Pnt2d beg = line->Value(0);
-    gp_Pnt2d end;
-    Standard_Real u, v;
-    BRepBuilderAPI_MakeWire mkWire;
-    Handle(Geom2d_TrimmedCurve) segm;
-    TopoDS_Edge edgeOnSurf;
-
-    for (unsigned long i = 0; i < wholeTurns; i++) {
-        if (isCylinder) {
-            end = line->Value(sqrt(4.0 * pi * pi + pitch * pitch) * (i + 1));
-        }
-        else {
-            u = coneDir * (i + 1) * 2.0 * pi;
-            v = ((i + 1) * pitch) / cos(angle);
-            end = gp_Pnt2d(u, v);
-        }
-        segm = GCE2d_MakeSegment(beg, end);
-        edgeOnSurf = BRepBuilderAPI_MakeEdge(segm, surf);
-        mkWire.Add(edgeOnSurf);
-        beg = end;
-    }
-
-    if (partTurn > Precision::Confusion()) {
-        if (isCylinder) {
-            end = line->Value(sqrt(4.0 * pi * pi + pitch * pitch) * turns);
-        }
-        else {
-            u = coneDir * turns * 2.0 * pi;
-            v = height / cos(angle);
-            end = gp_Pnt2d(u, v);
-        }
-        segm = GCE2d_MakeSegment(beg, end);
-        edgeOnSurf = BRepBuilderAPI_MakeEdge(segm, surf);
-        mkWire.Add(edgeOnSurf);
-    }
-
-    TopoDS_Wire wire = mkWire.Wire();
-    BRepLib::BuildCurves3d(wire);
-    return TopoDS_Shape(std::move(wire));
+    return makePrimitive({PrimitiveSpec::LongHelix, {pitch, height, radius, angle, double(leftHanded)}});
 }
 
 TopoDS_Shape TopoShape::makeSpiralHelix(
@@ -2459,64 +2211,10 @@ TopoDS_Shape TopoShape::makeSpiralHelix(
     Standard_Boolean leftHanded
 ) const
 {
-    // 1000 periods is an OCCT limit. The 3D curve gets truncated
-    // if the 2D curve spans beyond this limit.
-    if ((breakperiod < 0) || (breakperiod > 1000)) {
-        throw Standard_Failure("Break period must be in [0, 1000]");
-    }
-    if (breakperiod == 0) {
-        breakperiod = 1000;
-    }
-    if (nbturns <= 0) {
-        throw Standard_Failure("Number of turns must be greater than 0");
-    }
-
-    Standard_Real nbPeriods = nbturns / breakperiod;
-    Standard_Real nbFullPeriods = floor(nbPeriods);
-    Standard_Real partPeriod = nbPeriods - nbFullPeriods;
-
-    // A Bezier curve is used below, to get a periodic surface also for spirals.
-    TColgp_Array1OfPnt poles(1, 2);
-    poles(1) = gp_Pnt(radiusbottom, 0, 0);
-    poles(2) = gp_Pnt(radiustop, 0, height);
-    Handle(Geom_BezierCurve) meridian = new Geom_BezierCurve(poles);
-
-    gp_Ax1 axis(gp_Pnt(0.0, 0.0, 0.0), gp::DZ());
-    Handle(Geom_Surface) surf = new Geom_SurfaceOfRevolution(meridian, axis);
-
-    gp_Pnt2d beg(0, 0);
-    gp_Pnt2d end(0, 0);
-    gp_Vec2d dir(breakperiod * 2.0 * std::numbers::pi, 1 / nbPeriods);
-    if (leftHanded == Standard_True) {
-        dir = gp_Vec2d(-breakperiod * 2.0 * std::numbers::pi, 1 / nbPeriods);
-    }
-    Handle(Geom2d_TrimmedCurve) segm;
-    TopoDS_Edge edgeOnSurf;
-    BRepBuilderAPI_MakeWire mkWire;
-    for (unsigned long i = 0; i < nbFullPeriods; i++) {
-        end = beg.Translated(dir);
-        segm = GCE2d_MakeSegment(beg, end);
-        edgeOnSurf = BRepBuilderAPI_MakeEdge(segm, surf);
-        mkWire.Add(edgeOnSurf);
-        beg = end;
-    }
-    if (partPeriod > Precision::Confusion()) {
-        dir.Scale(partPeriod);
-        end = beg.Translated(dir);
-        segm = GCE2d_MakeSegment(beg, end);
-        edgeOnSurf = BRepBuilderAPI_MakeEdge(segm, surf);
-        mkWire.Add(edgeOnSurf);
-    }
-
-    TopoDS_Wire wire = mkWire.Wire();
-    BRepLib::BuildCurves3d(
-        wire,
-        Precision::Confusion() * 1e-6 * (radiusbottom + radiustop),
-        GeomAbs_Shape::GeomAbs_C1,
-        14,
-        10000
-    );  // precision must be reduced for very large parts to avoid #17113
-    return TopoDS_Shape(std::move(wire));
+    return makePrimitive(
+        {PrimitiveSpec::SpiralHelix,
+         {radiusbottom, radiustop, height, nbturns, breakperiod, double(leftHanded)}}
+    );
 }
 
 TopoDS_Shape TopoShape::makeThread(
@@ -2526,66 +2224,7 @@ TopoDS_Shape TopoShape::makeThread(
     Standard_Real radius
 ) const
 {
-    using std::numbers::pi;
-    if (pitch < Precision::Confusion()) {
-        throw Standard_Failure("Pitch of thread too small");
-    }
-
-    if (depth < Precision::Confusion()) {
-        throw Standard_Failure("Depth of thread too small");
-    }
-
-    if (height < Precision::Confusion()) {
-        throw Standard_Failure("Height of thread too small");
-    }
-
-    if (radius < Precision::Confusion()) {
-        throw Standard_Failure("Radius of thread too small");
-    }
-
-    // Threading : Create Surfaces
-    gp_Ax2 cylAx2(gp_Pnt(0.0, 0.0, 0.0), gp::DZ());
-    Handle(Geom_CylindricalSurface) aCyl1 = new Geom_CylindricalSurface(cylAx2, radius);
-    Handle(Geom_CylindricalSurface) aCyl2 = new Geom_CylindricalSurface(cylAx2, radius + depth);
-
-    // Threading : Define 2D Curves
-    gp_Pnt2d aPnt(2. * pi, height / 2.);
-    gp_Dir2d aDir(2. * pi, height / 4.);
-    gp_Ax2d aAx2d(aPnt, aDir);
-
-    Standard_Real aMajor = 2. * pi;
-    Standard_Real aMinor = pitch;
-
-    Handle(Geom2d_Ellipse) anEllipse1 = new Geom2d_Ellipse(aAx2d, aMajor, aMinor);
-    Handle(Geom2d_Ellipse) anEllipse2 = new Geom2d_Ellipse(aAx2d, aMajor, aMinor / 4);
-
-    Handle(Geom2d_TrimmedCurve) aArc1 = new Geom2d_TrimmedCurve(anEllipse1, 0, pi);
-    Handle(Geom2d_TrimmedCurve) aArc2 = new Geom2d_TrimmedCurve(anEllipse2, 0, pi);
-
-    gp_Pnt2d anEllipsePnt1 = anEllipse1->Value(0);
-    gp_Pnt2d anEllipsePnt2 = anEllipse1->Value(pi);
-
-    Handle(Geom2d_TrimmedCurve) aSegment = GCE2d_MakeSegment(anEllipsePnt1, anEllipsePnt2);
-
-    // Threading : Build Edges and Wires
-    TopoDS_Edge aEdge1OnSurf1 = BRepBuilderAPI_MakeEdge(aArc1, aCyl1);
-    TopoDS_Edge aEdge2OnSurf1 = BRepBuilderAPI_MakeEdge(aSegment, aCyl1);
-    TopoDS_Edge aEdge1OnSurf2 = BRepBuilderAPI_MakeEdge(aArc2, aCyl2);
-    TopoDS_Edge aEdge2OnSurf2 = BRepBuilderAPI_MakeEdge(aSegment, aCyl2);
-
-    TopoDS_Wire threadingWire1 = BRepBuilderAPI_MakeWire(aEdge1OnSurf1, aEdge2OnSurf1);
-    TopoDS_Wire threadingWire2 = BRepBuilderAPI_MakeWire(aEdge1OnSurf2, aEdge2OnSurf2);
-
-    BRepLib::BuildCurves3d(threadingWire1);
-    BRepLib::BuildCurves3d(threadingWire2);
-
-    BRepOffsetAPI_ThruSections aTool(Standard_True);
-
-    aTool.AddWire(threadingWire1);
-    aTool.AddWire(threadingWire2);
-    aTool.CheckCompatibility(Standard_False);
-
-    return aTool.Shape();
+    return makePrimitive({PrimitiveSpec::Thread, {pitch, depth, height, radius}});
 }
 
 TopoDS_Shape TopoShape::makeLoft(
@@ -2674,8 +2313,7 @@ TopoDS_Shape TopoShape::makePrism(const gp_Vec& vec) const
     if (this->_Shape.IsNull()) {
         throw Standard_Failure("cannot sweep empty shape");
     }
-    BRepPrimAPI_MakePrism mkPrism(this->_Shape, vec);
-    return mkPrism.Shape();
+    return makeElementPrism(vec).getShape();
 }
 
 TopoDS_Shape TopoShape::revolve(const gp_Ax1& axis, double d, Standard_Boolean isSolid) const
@@ -2720,8 +2358,7 @@ TopoDS_Shape TopoShape::revolve(const gp_Ax1& axis, double d, Standard_Boolean i
         Base::Console().message("TopoShape::revolve could not make Solid from Wire/Edge.\n");
     }
 
-    BRepPrimAPI_MakeRevol mkRevol(base, axis, d);
-    return mkRevol.Shape();
+    return TopoShape(base).makeElementRevolve(axis, d).getShape();
 }
 
 TopoDS_Shape TopoShape::makeOffsetShape(
@@ -3309,11 +2946,7 @@ TopoDS_Shape TopoShape::transformGShape(const Base::Matrix4D& rclTrf, bool copy)
     mat.SetValue(1, 4, rclTrf[0][3]);
     mat.SetValue(2, 4, rclTrf[1][3]);
     mat.SetValue(3, 4, rclTrf[2][3]);
-    // this copy step seems to eliminate Part.OCCError: gp_GTrsf::Trsf() - non-orthogonal GTrsf
-    BRepBuilderAPI_Copy copier(this->_Shape);
-    // geometric transformation
-    BRepBuilderAPI_GTransform mkTrf(copier.Shape(), mat, copy);
-    return mkTrf.Shape();
+    return transformed(this->_Shape, mat, /*copySource=*/true, copy);
 }
 
 bool TopoShape::transformShape(const Base::Matrix4D& rclTrf, bool copy, bool checkScale)
@@ -3329,8 +2962,7 @@ TopoDS_Shape TopoShape::mirror(const gp_Ax2& ax2) const
 {
     gp_Trsf mat;
     mat.SetMirror(ax2);
-    BRepBuilderAPI_Transform mkTrf(this->_Shape, mat);
-    return mkTrf.Shape();
+    return transformed(this->_Shape, mat, /*copy=*/false);
 }
 
 TopoDS_Shape TopoShape::toNurbs() const
@@ -4399,20 +4031,17 @@ TopoShape& TopoShape::makeTransform(const TopoShape& shape, const gp_Trsf& trsf,
     // resetElementMap();
 
     if (!copy) {
-        // OCCT checks the ScaleFactor against gp::Resolution() which is DBL_MIN!!!
-        copy = trsf.ScaleFactor() * trsf.HVectorialPart().Determinant() < 0.
-            || Abs(Abs(trsf.ScaleFactor()) - 1) > Precision::Confusion();
+        copy = changesGeometry(trsf);
     }
     TopoShape tmp(shape);
     if (copy) {
-        BRepBuilderAPI_Transform mkTrf(shape.getShape(), trsf, Standard_True);
         // TODO: calling Moved() is to make sure the shape has some Location,
         // which is necessary for STEP export to work. However, if we reach
         // here, it porabably means BRepBuilderAPI_Transform has modified
         // underlying shapes (because of scaling), it will break compound child
         // parent relationship anyway. In short, STEP import/export will most
         // likely break badly if there is any scaling involved
-        tmp._Shape = mkTrf.Shape().Moved(gp_Trsf());
+        tmp._Shape = transformed(shape.getShape(), trsf, true).Moved(gp_Trsf());
     }
     else {
         tmp._Shape.Move(trsf);

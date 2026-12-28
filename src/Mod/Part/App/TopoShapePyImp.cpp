@@ -31,7 +31,6 @@
 #include <BRepBndLib.hxx>
 #include <BRepBuilderAPI_Copy.hxx>
 #include <BRepBuilderAPI_MakeVertex.hxx>
-#include <BRepBuilderAPI_Transform.hxx>
 #include <BRepClass3d_SolidClassifier.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
 #include <BRepExtrema_ShapeProximity.hxx>
@@ -1225,11 +1224,8 @@ PyObject* TopoShapePy::scale(PyObject* args)
         if (!shape.IsNull()) {
             gp_Trsf scl;
             scl.SetScale(pos, factor);
-            BRepBuilderAPI_Transform BRepScale(scl);
-            bool bCopy = true;
-            BRepScale.Perform(shape, bCopy);
             TopoShape copy(*getTopoShapePtr());
-            getTopoShapePtr()->makeElementShape(BRepScale, copy);
+            getTopoShapePtr()->makeElementTransformed(copy, scl, /*copyGeom=*/true);
         }
         return IncRef();
     }

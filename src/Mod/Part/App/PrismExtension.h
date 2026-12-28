@@ -28,7 +28,7 @@
 #include <App/PropertyUnits.h>
 #include <Mod/Part/PartGlobal.h>
 
-#include <TopoDS_Face.hxx>
+#include <gp_Vec.hxx>
 
 
 namespace Part
@@ -46,7 +46,8 @@ public:
     App::PropertyAngle FirstAngle;
     App::PropertyAngle SecondAngle;
 
-    TopoDS_Shape makePrism(double height, const TopoDS_Face& face) const;
+    /// The direction and length of a prism with this height
+    gp_Vec prismVector(double height) const;
 
     short int extensionMustExecute() override;
     App::DocumentObjectExecReturn* extensionExecute() override;

@@ -57,7 +57,6 @@
 #include <Mod/Part/App/FCBRepAlgoAPI_Section.h>
 #include <BRepBuilderAPI_Copy.hxx>
 #include <BRepBuilderAPI_FindPlane.hxx>
-#include <BRepBuilderAPI_GTransform.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakeSolid.hxx>
@@ -71,8 +70,6 @@
 #include <BRepOffsetAPI_MakePipe.hxx>
 #include <BRepOffsetAPI_MakeEvolved.hxx>
 #include <BRepOffsetAPI_MakeThickSolid.hxx>
-#include <BRepPrimAPI_MakeRevol.hxx>
-#include <BRepPrimAPI_MakePrism.hxx>
 #include <BRepProj_Projection.hxx>
 #include <BRepTools_WireExplorer.hxx>
 #include <GeomConvert.hxx>
@@ -115,6 +112,7 @@
 #include <Base/Sequencer.h>
 #include <Base/Tools.h>
 #include "OcctFaultHandler.h"
+#include "OcctSolids.h"
 #include <ShapeAnalysis_FreeBoundsProperties.hxx>
 #include <BRepFeat_MakeRevol.hxx>
 
@@ -196,6 +194,12 @@ bool enabled(Operation operation)
             return mode == "refine";
         case Operation::Repair:
             return mode == "repair";
+        case Operation::Primitive:
+            return mode == "primitive";
+        case Operation::Transform:
+            return mode == "transform";
+        case Operation::Revolution:
+            return mode == "revolution";
     }
     return false;
 }
@@ -3670,11 +3674,7 @@ TopoShape& TopoShape::makeElementTransform(
 )
 {
     if (copy == CopyType::noCopy) {
-        // OCCT checks the ScaleFactor against gp::Resolution() which is DBL_MIN!!!
-        copy = trsf.ScaleFactor() * trsf.HVectorialPart().Determinant() < 0.
-                || Abs(Abs(trsf.ScaleFactor()) - 1) > Precision::Confusion()
-            ? CopyType::copy
-            : CopyType::noCopy;
+        copy = changesGeometry(trsf) ? CopyType::copy : CopyType::noCopy;
     }
     TopoShape tmp(shape);
     if (copy == CopyType::copy) {
@@ -3682,14 +3682,13 @@ TopoShape& TopoShape::makeElementTransform(
             FC_THROWM(NullShapeException, "Null input shape");
         }
 
-        BRepBuilderAPI_Transform mkTrf(shape.getShape(), trsf, Standard_True);
         // TODO: calling Moved() is to make sure the shape has some Location,
         // which is necessary for STEP export to work. However, if we reach
         // here, it probably means BRepBuilderAPI_Transform has modified
         // underlying shapes (because of scaling), it will break compound child
         // parent relationship anyway. In short, STEP import/export will most
         // likely break badly if there is any scaling involved
-        tmp.setShape(mkTrf.Shape().Moved(gp_Trsf()), false);
+        tmp.setShape(transformed(shape.getShape(), trsf, true).Moved(gp_Trsf()), false);
     }
     else {
         tmp.move(trsf);
@@ -3707,6 +3706,43 @@ TopoShape& TopoShape::makeElementTransform(
         *this = tmp;
     }
     return *this;
+}
+
+std::vector<TopoShape> TopoShape::makeElementTransforms(
+    const std::vector<gp_Trsf>& trsfs,
+    const std::vector<std::string>& ops
+) const
+{
+    if (ops.size() != trsfs.size()) {
+        FC_THROWM(Base::ValueError, "Each transform needs one operation name");
+    }
+    std::vector<gp_Trsf> computed;
+    std::ranges::copy_if(trsfs, std::back_inserter(computed), changesGeometry);
+    if (isNull() && !computed.empty()) {
+        FC_THROWM(NullShapeException, "Null input shape");
+    }
+    const auto shapes = computed.empty() ? std::vector<TopoDS_Shape>()
+                                         : transformed(_Shape, computed, true);
+    if (shapes.size() < computed.size()) {
+        return {};  // The user cancelled.
+    }
+    auto next = shapes.begin();
+    std::vector<TopoShape> results;
+    results.reserve(trsfs.size());
+    for (std::size_t i = 0; i < trsfs.size(); ++i) {
+        TopoShape tmp(*this);
+        if (changesGeometry(trsfs[i])) {
+            tmp.setShape((next++)->Moved(gp_Trsf()), false);
+        }
+        else {
+            tmp.move(trsfs[i]);
+        }
+        auto& result = results.emplace_back(Tag, Hasher);
+        result.setShape(tmp._Shape);
+        result.initCache();
+        result.copyElementMap(tmp, ops[i].c_str());
+    }
+    return results;
 }
 
 TopoShape& TopoShape::makeElementGTransform(
@@ -3737,8 +3773,10 @@ TopoShape& TopoShape::makeElementGTransform(
 
     // geometric transformation
     TopoShape tmp(shape);
-    BRepBuilderAPI_GTransform mkTrf(shape.getShape(), matrix, copy == CopyType::copy);
-    tmp.setShape(mkTrf.Shape(), false);
+    tmp.setShape(
+        transformed(shape.getShape(), matrix, /*copySource=*/false, copy == CopyType::copy),
+        false
+    );
     if (op || (shape.Tag && shape.Tag != Tag)) {
         setShape(tmp._Shape);
         initCache();
@@ -4228,6 +4266,35 @@ TopoShape& TopoShape::makeElementSolid(const TopoShape& shape, const char* op)
     return *this;
 }
 
+static TopoShape& runSweep(
+    TopoShape& result,
+    const TopoShape& base,
+    const SweepSpec& params,
+    const char* op
+)
+{
+    if (isolatedSweep(result, base, params, op)) {
+        return result;
+    }
+    const auto maker = Occt::sweep(base.getShape(), params);
+    return result.makeElementShape(*maker, base, op);
+}
+
+TopoShape& TopoShape::makeElementTransformed(
+    const TopoShape& shape,
+    const gp_Trsf& trsf,
+    bool copyGeom,
+    const char* op
+)
+{
+    return runSweep(
+        *this,
+        shape,
+        {.kind = SweepSpec::Transform, .transform = trsf, .copy = copyGeom},
+        op
+    );
+}
+
 TopoShape& TopoShape::makeElementMirror(const TopoShape& shape, const gp_Ax2& ax2, const char* op)
 {
     if (!op) {
@@ -4243,8 +4310,7 @@ TopoShape& TopoShape::makeElementMirror(const TopoShape& shape, const gp_Ax2& ax
     // BRepBuilderAPI_Transform correctly handles shapes with Location already.
     // Pre-multiplying would double-apply the placement, causing incorrect results
     // for shapes with non-identity Placement. See GitHub issue #20834.
-    BRepBuilderAPI_Transform mkTrf(shape.getShape(), mat);
-    return makeElementShape(mkTrf, shape, op);
+    return makeElementTransformed(shape, mat, /*copyGeom=*/false, op);
 }
 
 TopoShape& TopoShape::makeElementSlice(
@@ -4924,8 +4990,7 @@ TopoShape& TopoShape::makeElementPrism(const TopoShape& base, const gp_Vec& vec,
     if (base.isNull()) {
         FC_THROWM(NullShapeException, "Null shape");
     }
-    BRepPrimAPI_MakePrism mkPrism(base.getShape(), vec);
-    return makeElementShape(mkPrism, base, op);
+    return runSweep(*this, base, {.kind = SweepSpec::Prism, .vector = vec}, op);
 }
 
 TopoShape& TopoShape::makeElementPrismUntil(
@@ -5180,8 +5245,7 @@ TopoShape& TopoShape::makeElementRevolve(
         }
         base = base.makeElementFace(nullptr, face_maker, nullptr);
     }
-    BRepPrimAPI_MakeRevol mkRevol(base.getShape(), axis, d);
-    return makeElementShape(mkRevol, base, op);
+    return runSweep(*this, base, {.kind = SweepSpec::Revolution, .axis = axis, .angle = d}, op);
 }
 
 TopoShape& TopoShape::makeElementRevolution(

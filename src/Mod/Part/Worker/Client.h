@@ -68,6 +68,11 @@ struct Client
     TopoDS_Shape splitFlat(const Shapes& shapes, double fuzzy, bool keepInputs,
                            std::string& warnings) const;
     TopoDS_Shape revolutionUntil(const Part::RevolutionUntil& params) const;
+    TopoDS_Shape primitive(const Part::PrimitiveSpec& params) const;
+    Shapes transform(const TopoDS_Shape& shape, const std::vector<gp_Trsf>& trsfs, bool copy) const;
+    TopoDS_Shape transform(const TopoDS_Shape& shape, const gp_GTrsf& trsf, bool copySource,
+                           bool copy) const;
+    Result sweep(const TopoDS_Shape& base, const Part::SweepSpec& params) const;
     Result offset(const TopoDS_Shape& source, const Offset& params) const;
     Result chamfer(const TopoDS_Shape& base, const Shapes& edges, const Sizes& sizes,
                    const Chamfer& params) const;

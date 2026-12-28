@@ -33,6 +33,12 @@
 #include <BRep_Tool.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeSphere.hxx>
+#include <gp_VectorWithNullMagnitude.hxx>
+#include <Standard_ConstructionError.hxx>
+#include <Standard_DimensionMismatch.hxx>
+#include <Standard_ProgramError.hxx>
+#include <StdFail_NotDone.hxx>
+#include <typeinfo>
 #include <BRepTools.hxx>
 #include <GProp_GProps.hxx>
 #include <TopExp.hxx>
@@ -686,6 +692,13 @@ TEST_F(Worker, refineJoinsTheOperation)
     EXPECT_EQ(faces(alone.followed.refined->shape), 6);
     EXPECT_FALSE(client.booleanOperation({box, next}, BooleanOp::Fuse, 0).followed.refined);
 
+    gp_Trsf mirror;
+    mirror.SetMirror(gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(1, 0, 0)));
+    const auto swept = joined.sweep(fused.shape, {.kind = Part::SweepSpec::Transform, .transform = mirror});
+    EXPECT_EQ(faces(swept.shape), 10);
+    ASSERT_TRUE(swept.followed.valid && swept.followed.states && swept.followed.refined);
+    EXPECT_EQ(faces(swept.followed.refined->shape), 6);
+
     const auto input = refineRequest(42, fused.shape);
     const auto good = client.exchange(input);
     auto bad = good;
@@ -764,6 +777,143 @@ TEST_F(Worker, invalidResultIsReported)
     ASSERT_TRUE(reply.followed.valid);
     EXPECT_FALSE(*reply.followed.valid);
     EXPECT_FALSE(BRepCheck_Analyzer(reply.shape).IsValid());
+}
+
+TEST_F(Worker, primitivesMatchLocal)
+{
+    using Part::PrimitiveSpec;
+    const TopoDS_Shape path = BRepBuilderAPI_MakeEdge(gp_Pnt(2, 0, 0), gp_Pnt(3, 0, 5));
+    const std::vector<PrimitiveSpec> all {
+        {PrimitiveSpec::Box, {1, 2, 3, 4, 5, 6, 1, 1, 2}},
+        {PrimitiveSpec::Wedge, {0, 0, 0, 2, 2, 10, 10, 10, 8, 8}},
+        {PrimitiveSpec::Cylinder, {2, 5, 1.5}},
+        {PrimitiveSpec::ObliqueCylinder, {2, 5, 1.5, 1, 2, 5}},
+        {PrimitiveSpec::Cone, {1, 2, 5, 1.5}},
+        {PrimitiveSpec::Sphere, {2, -1, 1, 3}},
+        {PrimitiveSpec::Ellipsoid, {1, 2, 3, -1, 1, 3}},
+        {PrimitiveSpec::Torus, {10, 2, -1, 1, 3}},
+        {PrimitiveSpec::RevolvedTorus, {10, 2, -1, 1, 3, 1}},
+        {PrimitiveSpec::Prism, {0, 0, 5, 0, 0, 0, 2, 0, 0, 2, 2, 0, 0, 0, 0}},
+        {PrimitiveSpec::Helix, {1, 3, 2, 5, 1, 1}},
+        {PrimitiveSpec::LongHelix, {1, 3, 2, 0, 0}},
+        {PrimitiveSpec::SpiralHelix, {2, 3, 4, 3, 1, 0}},
+        {PrimitiveSpec::Thread, {1, 0.5, 5, 3}},
+        {PrimitiveSpec::Tube, {1, 0.001, 0, 3, 30}, path},
+        {PrimitiveSpec::Revolution, {0, 2, 3, PrimitiveSpec::Shell}, path},
+    };
+    for (const auto& params : all) {
+        const auto actual = client.primitive(params);
+        const auto expected = Part::Occt::primitive(params);
+        ASSERT_FALSE(actual.IsNull()) << params.kind;
+        EXPECT_EQ(actual.ShapeType(), expected.ShapeType()) << params.kind;
+        NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> a, b;
+        TopExp::MapShapes(actual, a);
+        TopExp::MapShapes(expected, b);
+        EXPECT_EQ(a.Extent(), b.Extent()) << params.kind;
+        GProp_GProps found, wanted;
+        BRepGProp::LinearProperties(actual, found);
+        BRepGProp::LinearProperties(expected, wanted);
+        EXPECT_NEAR(found.Mass(), wanted.Mass(), 1e-7) << params.kind;
+        EXPECT_LT(found.CentreOfMass().Distance(wanted.CentreOfMass()), 1e-7) << params.kind;
+    }
+    expectFailure(Failure::Invalid, [&] { client.primitive({PrimitiveSpec::Kind(99), {1}}); });
+}
+
+TEST_F(Worker, solidErrorsKeepTheOcctType)
+{
+    using Part::PrimitiveSpec;
+    for (const auto& params : {PrimitiveSpec {PrimitiveSpec::Sphere, {-1, -1, 1, 3}},
+                               PrimitiveSpec {PrimitiveSpec::Box, {1, 1, 1, 0, 0, 0, 0, 0, 0}},
+                               PrimitiveSpec {PrimitiveSpec::Box, {std::nan(""), 1, 1}}}) {
+        try {
+            client.primitive(params);
+            FAIL() << "Unexpected success";
+        }
+        catch (const ModelError& error) {
+            EXPECT_EQ(error.code, Failure::Model);
+            EXPECT_EQ(error.type, typeid(Standard_ConstructionError).name());
+        }
+    }
+    // The callers handle the base types of OCCT, so an unknown type keeps its nearest one.
+    for (const auto& [error, type] : std::initializer_list<std::pair<Frame, const char*>> {
+             {modelFailure(1, Standard_DimensionMismatch("a")), typeid(Standard_DomainError).name()},
+             {modelFailure(1, gp_VectorWithNullMagnitude("a")),
+              typeid(gp_VectorWithNullMagnitude).name()},
+             {modelFailure(1, StdFail_NotDone("a")), typeid(StdFail_NotDone).name()},
+             {modelFailure(1, Standard_ProgramError("a")), ""}}) {
+        EXPECT_EQ(error.metadata.at("exception"), type);
+    }
+    EXPECT_THROW(rethrow({typeid(Standard_DomainError).name(), "a"}), Standard_DomainError);
+    EXPECT_THROW(rethrow({"unknown", "a"}), Standard_Failure);
+    // Too few values are a fault of the request, not of the model.
+    expectFailure(Failure::Invalid, [&] { client.primitive({PrimitiveSpec::Box, {1, 1}}); });
+    gp_Trsf endless;
+    endless.SetScaleFactor(HUGE_VAL);
+    EXPECT_THROW(client.transform(box, {endless}, true), ModelError);
+}
+
+TEST_F(Worker, transformsMatchLocal)
+{
+    gp_Trsf mirror, scale, move;
+    mirror.SetMirror(gp_Ax2(gp_Pnt(1, 2, 3), gp_Dir(1, 1, 2)));
+    scale.SetScale(gp_Pnt(1, 2, 3), 1.7);
+    move.SetRotation(gp_Ax1(gp_Pnt(1, 2, 3), gp_Dir(1, 1, 2)), 0.7);
+    gp_GTrsf stretch;
+    stretch.SetValue(2, 2, 3);
+    stretch.SetValue(1, 4, 5);
+    const std::vector trsfs {mirror, scale, move, mirror * scale};
+    auto actual = client.transform(box, trsfs, true);
+    auto expected = Part::Occt::transformed(box, trsfs, true);
+    ASSERT_EQ(actual.size(), trsfs.size());
+    // A reply must contain one shape for each transform.
+    auto input = transformRequest(1, box, trsfs, true);
+    const auto reply = client.exchange(input);
+    EXPECT_EQ(decode(reply, input).extra.front().size(), trsfs.size());
+    input.metadata["transforms"].erase(0);
+    expectFailure(Failure::Invalid, [&] { decode(reply, input); });
+    actual.push_back(client.transform(box, stretch, true, true));
+    expected.push_back(Part::Occt::transformed(box, stretch, true, true));
+    for (std::size_t i = 0; i < actual.size(); ++i) {
+        NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> a, b;
+        TopExp::MapShapes(actual[i], TopAbs_VERTEX, a);
+        TopExp::MapShapes(expected[i], TopAbs_VERTEX, b);
+        ASSERT_EQ(a.Extent(), b.Extent());
+        for (int j = 1; j <= a.Extent(); ++j) {
+            EXPECT_LT(BRep_Tool::Pnt(TopoDS::Vertex(a(j)))
+                          .Distance(BRep_Tool::Pnt(TopoDS::Vertex(b(j)))),
+                      1e-13);
+        }
+        EXPECT_NEAR(volume(actual[i]), volume(expected[i]), 1e-9);
+    }
+}
+
+TEST_F(Worker, sweepsContainTheirSource)
+{
+    const auto face = firstFace(box, edges(box, {1}).front());
+    const auto prism = client.sweep(face, {.kind = Part::SweepSpec::Prism, .vector = {-5, 0, 0}});
+    EXPECT_NEAR(volume(prism.shape), 500, 1e-7);
+    const auto turn = client.sweep(
+        face, {.kind = Part::SweepSpec::Revolution, .axis = gp_Ax1(gp_Pnt(9, -20, 0), gp::DZ()), .angle = 1});
+    gp_Trsf mirror;
+    mirror.SetMirror(gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(1, 0, 0)));
+    const auto copy = client.sweep(box, {.kind = Part::SweepSpec::Transform, .transform = mirror});
+    for (const auto* reply : {&prism, &turn}) {
+        ASSERT_EQ(reply->history.size(), 9);
+        for (const auto& row : reply->history) {
+            EXPECT_TRUE(row.unchanged);
+            EXPECT_EQ(row.generated.size(), 1);
+        }
+    }
+    EXPECT_NEAR(volume(copy.shape), 1000, 1e-7);
+    // A local sweep adds curves to the edges of its source. The next request does not send them.
+    const Part::SweepSpec up {.kind = Part::SweepSpec::Prism, .vector = {0, 0, 1}};
+    const auto size = sweepRequest(1, face, up).geometry.size();
+    Part::Occt::sweep(face, up);
+    EXPECT_EQ(sweepRequest(1, face, up).geometry.size(), size);
+    for (const auto& row : copy.history) {
+        EXPECT_EQ(row.modified.size(), 1);
+        EXPECT_FALSE(row.unchanged);
+    }
 }
 
 TEST_F(Worker, thicknessAndGeneralFuse)

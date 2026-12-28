@@ -33,7 +33,7 @@
 namespace OcctWorker
 {
 enum class Operation { Fillet, Chamfer, Boolean, Offset, Extrusion, Loft, Pipe, Thickness,
-                       Projection, Draft, Defeaturing, UpTo, Refine, Repair };
+                       Projection, Draft, Defeaturing, UpTo, Refine, Repair, Primitive, Transform, Revolution };
 
 // One policy for both Part and PartDesign, fixed when Part is loaded.
 PartExport bool enabled(Operation operation);
@@ -425,13 +425,13 @@ inline bool rebuild(
         publish<RebuildMapper>(result, inputs, client, reply, caller, op, policy);
         return true;
     }
+    catch (const ModelError& error) {
+        rethrow(error);
+    }
     catch (const Error& error) {
         if (error.code == Failure::Limit) {
             Base::Console().warning("The model is too large for the OCCT worker: {}\n", caller);
             return false;
-        }
-        if (error.code == Failure::Model) {
-            throw Standard_Failure(error.what());
         }
         raise(error);
     }
@@ -482,6 +482,11 @@ inline void share(Part::TopoShape& target, const TopoDS_Shape& original, const T
                 builder.UpdateEdge(other, curve, surface, location, tolerance);
             }
             builder.Range(other, surface, location, first, last);
+            // The seam of a full revolution.
+            if (BRep_Tool::HasContinuity(edge, surface, surface, location, location)) {
+                builder.Continuity(other, surface, surface, location, location,
+                                   BRep_Tool::Continuity(edge, surface, surface, location, location));
+            }
         }
     }
 

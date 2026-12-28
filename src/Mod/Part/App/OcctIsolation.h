@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 #pragma once
 
+#include <functional>
 #include <BOPAlgo_Operation.hxx>
 #include <TopTools_ListOfShape.hxx>
 #include <TopoDS_Shape.hxx>
@@ -15,6 +16,10 @@ class PartExport OcctWorkerError: public Base::CADKernelError
 public:
     using CADKernelError::CADKernelError;
 };
+
+/// Update an object at once after a change of a property, which must not throw for a failed worker.
+/// The object stays touched, so the next document recompute reports the failure.
+PartExport void updateNow(const std::function<void()>& recompute);
 
 /// Build a Boolean operation without history in the OCCT worker. A null result is a modelling error.
 /// Return false if the caller must build it: the policy, the inputs or the size exclude the worker.

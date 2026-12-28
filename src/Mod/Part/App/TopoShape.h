@@ -2558,6 +2558,32 @@ public:
         return TopoShape(Tag, Hasher).makeElementTransform(*this, trsf, op, copy);
     }
 
+    /** Make several transformed shapes. Those with new geometry need only one OCCT request.
+     *
+     * @param trsfs: the transformations
+     * @param ops: the string to be encoded into topo naming for each transformation
+     *
+     * @return Return the new shapes. The TopoShape itself is not modified.
+     */
+    std::vector<TopoShape> makeElementTransforms(
+        const std::vector<gp_Trsf>& trsfs,
+        const std::vector<std::string>& ops
+    ) const;
+
+    /** Make a transformed shape with the element names of a modelling operation
+     *
+     * @param copyGeom: whether to copy the geometry if the transformation is only a placement
+     *
+     * @return The original content of this TopoShape is discarded and replaced
+     *         with the new transformed shape.
+     */
+    TopoShape& makeElementTransformed(
+        const TopoShape& source,
+        const gp_Trsf& trsf,
+        bool copyGeom,
+        const char* op = nullptr
+    );
+
     /* Make draft shape
      *
      * @param source: the source shape

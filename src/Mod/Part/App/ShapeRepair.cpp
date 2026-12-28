@@ -180,10 +180,10 @@ RepairResult Part::repair(
             Base::Console().log("OCCT worker: repair completed\n");
             return result;
         }
+        catch (const OcctWorker::ModelError& error) {
+            OcctWorker::rethrow(error);
+        }
         catch (const OcctWorker::Error& error) {
-            if (error.code == OcctWorker::Failure::Model) {
-                throw Standard_Failure(error.what());
-            }
             if (error.code != OcctWorker::Failure::Limit) {
                 OcctWorker::raise(error);
             }

@@ -22,8 +22,6 @@
  *                                                                         *
  ***************************************************************************/
 
-#include <BRepBuilderAPI_GTransform.hxx>
-#include <BRepBuilderAPI_Transform.hxx>
 #include <BRepBuilderAPI_Copy.hxx>
 #include <gp_Pnt.hxx>
 #include <gp_GTrsf.hxx>
@@ -34,6 +32,8 @@
 #include <Base/Exception.h>
 
 #include "FeatureScale.h"
+#include "OcctIsolation.h"
+#include "OcctSolids.h"
 
 using namespace Part;
 
@@ -115,8 +115,13 @@ TopoShape Scale::uniformScale(const TopoShape& source, const double& factor)
         gp_Trsf scaleTransform;
         scaleTransform.SetScale(gp_Pnt(0, 0, 0), factor);
 
-        BRepBuilderAPI_Transform mkTrf(source.getShape(), scaleTransform);
-        transShape = mkTrf.Shape();
+        transShape = transformed(source.getShape(), scaleTransform, false);
+    }
+    catch (const OcctWorkerError&) {
+        throw;
+    }
+    catch (const Base::AbortException&) {
+        throw;
     }
     catch (...) {
         return transTopo;
@@ -152,8 +157,13 @@ TopoShape Scale::nonuniformScale(const TopoShape& source, const Scale::ScalePara
     BRepBuilderAPI_Copy copier(source.getShape());
     TopoShape transTopo;
     try {
-        BRepBuilderAPI_GTransform mkTrf(copier.Shape(), mat, true);
-        transTopo.setShape(mkTrf.Shape());
+        transTopo.setShape(transformed(copier.Shape(), mat, /*copySource=*/false, /*copy=*/true));
+    }
+    catch (const OcctWorkerError&) {
+        throw;
+    }
+    catch (const Base::AbortException&) {
+        throw;
     }
     catch (...) {
         Base::Console().warning("FeatureScale failed on nonuniform scale\n");

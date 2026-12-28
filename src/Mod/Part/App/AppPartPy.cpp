@@ -28,16 +28,8 @@
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakePolygon.hxx>
-#include <BRepBuilderAPI_MakeSolid.hxx>
 #include <BRepFeat_SplitShape.hxx>
 #include <BRepOffsetAPI_Sewing.hxx>
-#include <BRepPrim_Wedge.hxx>
-#include <BRepPrimAPI_MakeBox.hxx>
-#include <BRepPrimAPI_MakeCone.hxx>
-#include <BRepPrimAPI_MakeCylinder.hxx>
-#include <BRepPrimAPI_MakeRevolution.hxx>
-#include <BRepPrimAPI_MakeSphere.hxx>
-#include <BRepPrimAPI_MakeTorus.hxx>
 #include <BRepFill.hxx>
 #include <BRepFill_Filling.hxx>
 #include <BRepLib.hxx>
@@ -92,6 +84,7 @@
 #include "Interface.h"
 #include "modelRefine.h"
 #include "OCCError.h"
+#include "OcctSolids.h"
 #include "PartFeature.h"
 #include "PartPyCXX.h"
 #include "PyException.h"
@@ -458,6 +451,15 @@ public:
         initialize("This is a module working with the ChFi2d framework.");  // register with Python
     }
 };
+
+// Add the optional axis of the primitives in this module to their values.
+static std::vector<double> withAxis(std::vector<double> values, PyObject* pnt, PyObject* dir)
+{
+    const auto p = pnt ? static_cast<Base::VectorPy*>(pnt)->value() : Base::Vector3d(0, 0, 0);
+    const auto d = dir ? static_cast<Base::VectorPy*>(dir)->value() : Base::Vector3d(0, 0, 1);
+    values.insert(values.end(), {p.x, p.y, p.z, d.x, d.y, d.z});
+    return values;
+}
 
 class Module: public Py::ExtensionModule<Module>
 {
@@ -1450,19 +1452,14 @@ private:
         }
 
         try {
-            gp_Pnt p(0, 0, 0);
-            gp_Dir d(0, 0, 1);
-            if (pPnt) {
-                Base::Vector3d pnt = static_cast<Base::VectorPy*>(pPnt)->value();
-                p.SetCoord(pnt.x, pnt.y, pnt.z);
-            }
-            if (pDir) {
-                Base::Vector3d vec = static_cast<Base::VectorPy*>(pDir)->value();
-                d.SetCoord(vec.x, vec.y, vec.z);
-            }
-            BRepPrimAPI_MakeBox mkBox(gp_Ax2(p, d), length, width, height);
-            TopoDS_Shape ResultShape = mkBox.Shape();
-            return Py::asObject(new TopoShapeSolidPy(new TopoShape(ResultShape)));
+            return Py::asObject(new TopoShapeSolidPy(new TopoShape(makePrimitive(
+                {PrimitiveSpec::Box,
+                 withAxis(
+                     {length, width, height},
+                     pPnt,
+                     pDir
+                 )}
+            ))));
         }
         catch (Standard_DomainError&) {
             throw Py::Exception(PartExceptionOCCDomainError, "creation of box failed");
@@ -1515,21 +1512,14 @@ private:
         }
 
         try {
-            gp_Pnt p(0, 0, 0);
-            gp_Dir d(0, 0, 1);
-            if (pPnt) {
-                Base::Vector3d pnt = static_cast<Base::VectorPy*>(pPnt)->value();
-                p.SetCoord(pnt.x, pnt.y, pnt.z);
-            }
-            if (pDir) {
-                Base::Vector3d vec = static_cast<Base::VectorPy*>(pDir)->value();
-                d.SetCoord(vec.x, vec.y, vec.z);
-            }
-            BRepPrim_Wedge
-                mkWedge(gp_Ax2(p, d), xmin, ymin, zmin, z2min, x2min, xmax, ymax, zmax, z2max, x2max);
-            BRepBuilderAPI_MakeSolid mkSolid;
-            mkSolid.Add(mkWedge.Shell());
-            return Py::asObject(new TopoShapeSolidPy(new TopoShape(mkSolid.Solid())));
+            return Py::asObject(new TopoShapeSolidPy(new TopoShape(makePrimitive(
+                {PrimitiveSpec::Wedge,
+                 withAxis(
+                     {xmin, ymin, zmin, z2min, x2min, xmax, ymax, zmax, z2max, x2max},
+                     pPnt,
+                     pDir
+                 )}
+            ))));
         }
         catch (Standard_DomainError&) {
             throw Py::Exception(PartExceptionOCCDomainError, "creation of wedge failed");
@@ -1704,25 +1694,15 @@ private:
         }
 
         try {
-            gp_Pnt p(0, 0, 0);
-            gp_Dir d(0, 0, 1);
-            if (pPnt) {
-                Base::Vector3d pnt = static_cast<Base::VectorPy*>(pPnt)->value();
-                p.SetCoord(pnt.x, pnt.y, pnt.z);
-            }
-            if (pDir) {
-                Base::Vector3d vec = static_cast<Base::VectorPy*>(pDir)->value();
-                d.SetCoord(vec.x, vec.y, vec.z);
-            }
-            BRepPrimAPI_MakeSphere mkSphere(
-                gp_Ax2(p, d),
-                radius,
-                Base::toRadians<double>(angle1),
-                Base::toRadians<double>(angle2),
-                Base::toRadians<double>(angle3)
-            );
-            TopoDS_Shape shape = mkSphere.Shape();
-            return Py::asObject(new TopoShapeSolidPy(new TopoShape(shape)));
+            return Py::asObject(new TopoShapeSolidPy(new TopoShape(makePrimitive(
+                {PrimitiveSpec::Sphere,
+                 withAxis(
+                     {radius, Base::toRadians<double>(angle1), Base::toRadians<double>(angle2),
+                      Base::toRadians<double>(angle3)},
+                     pPnt,
+                     pDir
+                 )}
+            ))));
         }
         catch (Standard_DomainError&) {
             throw Py::Exception(PartExceptionOCCDomainError, "creation of sphere failed");
@@ -1747,19 +1727,14 @@ private:
         }
 
         try {
-            gp_Pnt p(0, 0, 0);
-            gp_Dir d(0, 0, 1);
-            if (pPnt) {
-                Base::Vector3d pnt = static_cast<Base::VectorPy*>(pPnt)->value();
-                p.SetCoord(pnt.x, pnt.y, pnt.z);
-            }
-            if (pDir) {
-                Base::Vector3d vec = static_cast<Base::VectorPy*>(pDir)->value();
-                d.SetCoord(vec.x, vec.y, vec.z);
-            }
-            BRepPrimAPI_MakeCylinder mkCyl(gp_Ax2(p, d), radius, height, Base::toRadians<double>(angle));
-            TopoDS_Shape shape = mkCyl.Shape();
-            return Py::asObject(new TopoShapeSolidPy(new TopoShape(shape)));
+            return Py::asObject(new TopoShapeSolidPy(new TopoShape(makePrimitive(
+                {PrimitiveSpec::Cylinder,
+                 withAxis(
+                     {radius, height, Base::toRadians<double>(angle)},
+                     pPnt,
+                     pDir
+                 )}
+            ))));
         }
         catch (Standard_DomainError&) {
             throw Py::Exception(PartExceptionOCCDomainError, "creation of cylinder failed");
@@ -1785,20 +1760,14 @@ private:
         }
 
         try {
-            gp_Pnt p(0, 0, 0);
-            gp_Dir d(0, 0, 1);
-            if (pPnt) {
-                Base::Vector3d pnt = static_cast<Base::VectorPy*>(pPnt)->value();
-                p.SetCoord(pnt.x, pnt.y, pnt.z);
-            }
-            if (pDir) {
-                Base::Vector3d vec = static_cast<Base::VectorPy*>(pDir)->value();
-                d.SetCoord(vec.x, vec.y, vec.z);
-            }
-            BRepPrimAPI_MakeCone
-                mkCone(gp_Ax2(p, d), radius1, radius2, height, Base::toRadians<double>(angle));
-            TopoDS_Shape shape = mkCone.Shape();
-            return Py::asObject(new TopoShapeSolidPy(new TopoShape(shape)));
+            return Py::asObject(new TopoShapeSolidPy(new TopoShape(makePrimitive(
+                {PrimitiveSpec::Cone,
+                 withAxis(
+                     {radius1, radius2, height, Base::toRadians<double>(angle)},
+                     pPnt,
+                     pDir
+                 )}
+            ))));
         }
         catch (Standard_DomainError&) {
             throw Py::Exception(PartExceptionOCCDomainError, "creation of cone failed");
@@ -1825,26 +1794,15 @@ private:
         }
 
         try {
-            gp_Pnt p(0, 0, 0);
-            gp_Dir d(0, 0, 1);
-            if (pPnt) {
-                Base::Vector3d pnt = static_cast<Base::VectorPy*>(pPnt)->value();
-                p.SetCoord(pnt.x, pnt.y, pnt.z);
-            }
-            if (pDir) {
-                Base::Vector3d vec = static_cast<Base::VectorPy*>(pDir)->value();
-                d.SetCoord(vec.x, vec.y, vec.z);
-            }
-            BRepPrimAPI_MakeTorus mkTorus(
-                gp_Ax2(p, d),
-                radius1,
-                radius2,
-                Base::toRadians<double>(angle1),
-                Base::toRadians<double>(angle2),
-                Base::toRadians<double>(angle)
-            );
-            const TopoDS_Shape& shape = mkTorus.Shape();
-            return Py::asObject(new TopoShapeSolidPy(new TopoShape(shape)));
+            return Py::asObject(new TopoShapeSolidPy(new TopoShape(makePrimitive(
+                {PrimitiveSpec::Torus,
+                 withAxis(
+                     {radius1, radius2, Base::toRadians<double>(angle1),
+                      Base::toRadians<double>(angle2), Base::toRadians<double>(angle)},
+                     pPnt,
+                     pDir
+                 )}
+            ))));
         }
         catch (Standard_DomainError&) {
             throw Py::Exception(PartExceptionOCCDomainError, "creation of torus failed");
@@ -2012,37 +1970,30 @@ private:
         } while (false);
 
         try {
-            gp_Pnt p(0, 0, 0);
-            gp_Dir d(0, 0, 1);
-            if (pPnt) {
-                Base::Vector3d pnt = static_cast<Base::VectorPy*>(pPnt)->value();
-                p.SetCoord(pnt.x, pnt.y, pnt.z);
-            }
-            if (pDir) {
-                Base::Vector3d vec = static_cast<Base::VectorPy*>(pDir)->value();
-                d.SetCoord(vec.x, vec.y, vec.z);
-            }
-
             PyObject* shellType = Base::getTypeAsObject(&Part::TopoShapeShellPy::Type);
             PyObject* faceType = Base::getTypeAsObject(&Part::TopoShapeFacePy::Type);
 
-            BRepPrimAPI_MakeRevolution
-                mkRev(gp_Ax2(p, d), curve, vmin, vmax, Base::toRadians<double>(angle));
+            BRep_Builder builder;
+            TopoDS_Edge generatrix;
+            builder.MakeEdge(generatrix, curve, Precision::Confusion());
+            const auto revolve = [&](PrimitiveSpec::RevolutionPart part) {
+                return new TopoShape(makePrimitive(
+                    {PrimitiveSpec::Revolution,
+                     withAxis({vmin, vmax, Base::toRadians<double>(angle), double(part)}, pPnt, pDir),
+                     generatrix}
+                ));
+            };
             if (type == defaultType) {
-                TopoDS_Shape shape = mkRev.Solid();
-                return Py::asObject(new TopoShapeSolidPy(new TopoShape(shape)));
+                return Py::asObject(new TopoShapeSolidPy(revolve(PrimitiveSpec::Solid)));
             }
             else if (type == shellType) {
-                TopoDS_Shape shape = mkRev.Shell();
-                return Py::asObject(new TopoShapeShellPy(new TopoShape(shape)));
+                return Py::asObject(new TopoShapeShellPy(revolve(PrimitiveSpec::Shell)));
             }
             else if (type == faceType) {
-                TopoDS_Shape shape = mkRev.Face();
-                return Py::asObject(new TopoShapeFacePy(new TopoShape(shape)));
+                return Py::asObject(new TopoShapeFacePy(revolve(PrimitiveSpec::Face)));
             }
             else {
-                TopoDS_Shape shape = mkRev.Shape();
-                return Py::asObject(new TopoShapePy(new TopoShape(shape)));
+                return Py::asObject(new TopoShapePy(revolve(PrimitiveSpec::Any)));
             }
         }
         catch (Standard_DomainError&) {

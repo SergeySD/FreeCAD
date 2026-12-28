@@ -22,7 +22,6 @@
  *                                                                         *
  ***************************************************************************/
 
-#include <BRepBuilderAPI_Transform.hxx>
 #include <BRep_Tool.hxx>
 #include <gp_Ax2.hxx>
 #include <gp_Circ.hxx>
@@ -45,6 +44,7 @@
 
 #include "FeatureMirroring.h"
 #include "DatumFeature.h"
+#include "OcctSolids.h"
 
 
 using namespace Part;
@@ -322,8 +322,7 @@ App::DocumentObjectExecReturn* Mirroring::execute()
                 gp_Trsf trsf;
                 TopoShape::convertTogpTrsf(placement.toMatrix(), trsf);
 
-                BRepBuilderAPI_Transform mkTrf(shape.getShape(), trsf, Standard_True);
-                shape = TopoShape(mkTrf.Shape());
+                shape = TopoShape(transformed(shape.getShape(), trsf, true));
             }
         }
 

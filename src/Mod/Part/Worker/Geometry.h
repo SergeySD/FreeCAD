@@ -12,6 +12,7 @@
 #include <TopoDS_Shape.hxx>
 #include <Mod/Part/App/OcctAlgo.h>
 #include <Mod/Part/App/OcctRepair.h>
+#include <Mod/Part/App/OcctSolids.h>
 
 namespace OcctWorker
 {
@@ -157,6 +158,12 @@ Frame refineRequest(std::uint64_t id, const TopoDS_Shape& source);
 // Join steps of Part::FollowUp to an operation with history.
 void addSteps(Frame& input, int steps);
 
+Frame sweepRequest(std::uint64_t id, const TopoDS_Shape& base, const Part::SweepSpec& params);
+
+// Keep the nearest known OCCT exception type, and throw it again in the client.
+Frame modelFailure(std::uint64_t id, const Standard_Failure& error);
+[[noreturn]] void rethrow(const ModelError& error);
+
 // Plain operations return neither the history nor the inputs.
 Frame hiddenLinesRequest(std::uint64_t id, const TopoDS_Shape& shape,
                          const HLRAlgo_Projector& projector, const Part::HiddenLineOptions& options);
@@ -164,6 +171,12 @@ Frame splitFlatRequest(std::uint64_t id, const Shapes& shapes, double fuzzy, boo
 Frame revolutionUntilRequest(std::uint64_t id, const Part::RevolutionUntil& params);
 Frame repairRequest(std::uint64_t id, Part::Repair kind, const Shapes& shapes,
                     const std::vector<double>& values);
+Frame primitiveRequest(std::uint64_t id, const Part::PrimitiveSpec& params);
+// One result for each transform.
+Frame transformRequest(std::uint64_t id, const TopoDS_Shape& shape, const std::vector<gp_Trsf>& trsfs,
+                       bool copy);
+Frame transformRequest(std::uint64_t id, const TopoDS_Shape& shape, const gp_GTrsf& trsf,
+                       bool copySource, bool copy);
 
 // One pair per selected edge, in millimetres. The second value of a chamfer by angle is in radians.
 using Sizes = std::vector<std::pair<double, double>>;

@@ -97,6 +97,7 @@ set(Part_tests
     parttests/TestLinkArrayPath.py
     parttests/TestLinkArrayPoint.py
     parttests/TestPartMirror.py
+    parttests/TestPrimitiveValues.py
     parttests/TestFaceMakerUnifiedPlanar.py
     parttests/TestFaceMakerUnifiedNonPlanar.py
 )

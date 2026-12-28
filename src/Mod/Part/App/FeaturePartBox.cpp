@@ -22,13 +22,14 @@
  *                                                                         *
  ***************************************************************************/
 
-#include <BRepPrimAPI_MakeBox.hxx>
 #include <Precision.hxx>
 
 
 #include <Base/Reader.h>
 
 #include "FeaturePartBox.h"
+#include "OcctIsolation.h"
+#include "OcctSolids.h"
 
 
 using namespace Part;
@@ -71,8 +72,7 @@ App::DocumentObjectExecReturn* Box::execute()
 
     try {
         // Build a box using the dimension attributes
-        BRepPrimAPI_MakeBox mkBox(L, W, H);
-        TopoDS_Shape ResultShape = mkBox.Shape();
+        TopoDS_Shape ResultShape = makePrimitive({PrimitiveSpec::Box, {L, W, H}});
         this->Shape.setValue(ResultShape, false);
         return Primitive::execute();
     }
@@ -229,8 +229,7 @@ void Box::onChanged(const App::Property* prop)
 {
     if (prop == &Length || prop == &Width || prop == &Height) {
         if (!isRestoring()) {
-            App::DocumentObjectExecReturn* ret = recompute();
-            delete ret;
+            updateNow([this] { delete recompute(); });
         }
     }
     else if (prop == &this->Shape) {

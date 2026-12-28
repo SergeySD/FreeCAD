@@ -24,21 +24,13 @@
 
 #include <limits>
 
-#include <BRepBuilderAPI_GTransform.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakeVertex.hxx>
-#include <BRepBuilderAPI_MakeSolid.hxx>
 #include <BRepBuilderAPI_MakePolygon.hxx>
 #include <BRepGProp.hxx>
-#include <BRepPrim_Cylinder.hxx>
-#include <BRepPrim_Wedge.hxx>
-#include <BRepPrimAPI_MakeCone.hxx>
-#include <BRepPrimAPI_MakeCylinder.hxx>
-#include <BRepPrimAPI_MakeSphere.hxx>
 #include <Geom_Plane.hxx>
 #include <gp_Elips.hxx>
-#include <gp_GTrsf.hxx>
 #include <Precision.hxx>
 #include <Standard_Real.hxx>
 #include <Standard_Version.hxx>
@@ -50,6 +42,8 @@
 #include <Base/Tools.h>
 
 #include "PrimitiveFeature.h"
+#include "OcctIsolation.h"
+#include "OcctSolids.h"
 #include "PartFeaturePy.h"
 
 namespace Part
@@ -368,14 +362,13 @@ App::DocumentObjectExecReturn* Sphere::execute()
         return new App::DocumentObjectExecReturn("Radius of sphere too small");
     }
     try {
-        BRepPrimAPI_MakeSphere mkSphere(
-            Radius.getValue(),
-            Base::toRadians<double>(Angle1.getValue()),
-            Base::toRadians<double>(Angle2.getValue()),
-            Base::toRadians<double>(Angle3.getValue())
-        );
-        TopoDS_Shape ResultShape = mkSphere.Shape();
-        this->Shape.setValue(ResultShape);
+        this->Shape.setValue(makePrimitive({
+            PrimitiveSpec::Sphere,
+            {Radius.getValue(),
+             Base::toRadians<double>(Angle1.getValue()),
+             Base::toRadians<double>(Angle2.getValue()),
+             Base::toRadians<double>(Angle3.getValue())},
+        }));
     }
     catch (Standard_Failure& e) {
 
@@ -437,38 +430,15 @@ App::DocumentObjectExecReturn* Ellipsoid::execute()
     }
 
     try {
-        gp_Pnt pnt(0.0, 0.0, 0.0);
-        gp_Dir dir(0.0, 0.0, 1.0);
-        gp_Ax2 ax2(pnt, dir);
-        BRepPrimAPI_MakeSphere mkSphere(
-            ax2,
-            Radius2.getValue(),
-            Base::toRadians<double>(Angle1.getValue()),
-            Base::toRadians<double>(Angle2.getValue()),
-            Base::toRadians<double>(Angle3.getValue())
-        );
-        Standard_Real scaleX = 1.0;
-        Standard_Real scaleZ = Radius1.getValue() / Radius2.getValue();
-        // issue #1798: A third radius has been introduced. To be backward
-        // compatible if Radius3 is 0.0 (default) it's handled to be the same
-        // as Radius2
-        Standard_Real scaleY = 1.0;
-        if (Radius3.getValue() >= Precision::Confusion()) {
-            scaleY = Radius3.getValue() / Radius2.getValue();
-        }
-        gp_GTrsf mat;
-        mat.SetValue(1, 1, scaleX);
-        mat.SetValue(2, 1, 0.0);
-        mat.SetValue(3, 1, 0.0);
-        mat.SetValue(1, 2, 0.0);
-        mat.SetValue(2, 2, scaleY);
-        mat.SetValue(3, 2, 0.0);
-        mat.SetValue(1, 3, 0.0);
-        mat.SetValue(2, 3, 0.0);
-        mat.SetValue(3, 3, scaleZ);
-        BRepBuilderAPI_GTransform mkTrsf(mkSphere.Shape(), mat);
-        TopoDS_Shape ResultShape = mkTrsf.Shape();
-        this->Shape.setValue(ResultShape);
+        this->Shape.setValue(makePrimitive({
+            PrimitiveSpec::Ellipsoid,
+            {Radius1.getValue(),
+             Radius2.getValue(),
+             Radius3.getValue(),
+             Base::toRadians<double>(Angle1.getValue()),
+             Base::toRadians<double>(Angle2.getValue()),
+             Base::toRadians<double>(Angle3.getValue())},
+        }));
     }
     catch (Standard_Failure& e) {
 
@@ -517,15 +487,16 @@ App::DocumentObjectExecReturn* Cylinder::execute()
         return new App::DocumentObjectExecReturn("Rotation angle of cylinder too small");
     }
     try {
-        BRepPrimAPI_MakeCylinder mkCylr(
-            Radius.getValue(),
-            Height.getValue(),
-            Base::toRadians<double>(Angle.getValue())
-        );
-        // the direction vector for the prism is the height for z and the given angle
-        BRepPrim_Cylinder prim = mkCylr.Cylinder();
-        TopoDS_Shape ResultShape = makePrism(Height.getValue(), prim.BottomFace());
-        this->Shape.setValue(ResultShape);
+        const gp_Vec direction = prismVector(Height.getValue());
+        this->Shape.setValue(makePrimitive({
+            PrimitiveSpec::ObliqueCylinder,
+            {Radius.getValue(),
+             Height.getValue(),
+             Base::toRadians<double>(Angle.getValue()),
+             direction.X(),
+             direction.Y(),
+             direction.Z()},
+        }));
     }
     catch (Standard_Failure& e) {
 
@@ -597,17 +568,17 @@ App::DocumentObjectExecReturn* Prism::execute()
         Base::Matrix4D mat;
         mat.rotZ(Base::toRadians(360.0 / nodes));
 
-        // create polygon
-        BRepBuilderAPI_MakePolygon mkPoly;
+        const gp_Vec direction = prismVector(Height.getValue());
+        PrimitiveSpec params {
+            PrimitiveSpec::Prism,
+            {direction.X(), direction.Y(), direction.Z()},
+        };
         Base::Vector3d v(Circumradius.getValue(), 0, 0);
-        for (long i = 0; i < nodes; i++) {
-            mkPoly.Add(gp_Pnt(v.x, v.y, v.z));
+        for (long i = 0; i <= nodes; i++) {
+            params.values.insert(params.values.end(), {v.x, v.y, v.z});
             v = mat * v;
         }
-        mkPoly.Add(gp_Pnt(v.x, v.y, v.z));
-        BRepBuilderAPI_MakeFace mkFace(mkPoly.Wire());
-        // the direction vector for the prism is the height for z and the given angle
-        this->Shape.setValue(makePrism(Height.getValue(), mkFace.Face()));
+        this->Shape.setValue(makePrimitive(params));
     }
     catch (Standard_Failure& e) {
         return new App::DocumentObjectExecReturn(e.GetMessageString());
@@ -728,22 +699,22 @@ App::DocumentObjectExecReturn* Cone::execute()
         TopoDS_Shape ResultShape;
         if (std::abs(Radius1.getValue() - Radius2.getValue()) < Precision::Confusion()) {
             // Build a cylinder
-            BRepPrimAPI_MakeCylinder mkCylr(
-                Radius1.getValue(),
-                Height.getValue(),
-                Base::toRadians<double>(Angle.getValue())
-            );
-            ResultShape = mkCylr.Shape();
+            ResultShape = makePrimitive({
+                PrimitiveSpec::Cylinder,
+                {Radius1.getValue(),
+                 Height.getValue(),
+                 Base::toRadians<double>(Angle.getValue())},
+            });
         }
         else {
             // Build a cone
-            BRepPrimAPI_MakeCone mkCone(
-                Radius1.getValue(),
-                Radius2.getValue(),
-                Height.getValue(),
-                Base::toRadians<double>(Angle.getValue())
-            );
-            ResultShape = mkCone.Shape();
+            ResultShape = makePrimitive({
+                PrimitiveSpec::Cone,
+                {Radius1.getValue(),
+                 Radius2.getValue(),
+                 Height.getValue(),
+                 Base::toRadians<double>(Angle.getValue())},
+            });
         }
         this->Shape.setValue(ResultShape);
     }
@@ -1084,13 +1055,9 @@ App::DocumentObjectExecReturn* Wedge::execute()
     }
 
     try {
-        gp_Pnt pnt(0.0, 0.0, 0.0);
-        gp_Dir dir(0.0, 0.0, 1.0);
-        BRepPrim_Wedge
-            mkWedge(gp_Ax2(pnt, dir), xmin, ymin, zmin, z2min, x2min, xmax, ymax, zmax, z2max, x2max);
-        BRepBuilderAPI_MakeSolid mkSolid;
-        mkSolid.Add(mkWedge.Shell());
-        this->Shape.setValue(mkSolid.Solid());
+        this->Shape.setValue(makePrimitive(
+            {PrimitiveSpec::Wedge, {xmin, ymin, zmin, z2min, x2min, xmax, ymax, zmax, z2max, x2max}}
+        ));
     }
     catch (Standard_Failure& e) {
         return new App::DocumentObjectExecReturn(e.GetMessageString());
@@ -1104,8 +1071,7 @@ void Wedge::onChanged(const App::Property* prop)
     if (prop == &Xmin || prop == &Ymin || prop == &Zmin || prop == &X2min || prop == &Z2min
         || prop == &Xmax || prop == &Ymax || prop == &Zmax || prop == &X2max || prop == &Z2max) {
         if (!isRestoring()) {
-            App::DocumentObjectExecReturn* ret = recompute();
-            delete ret;
+            updateNow([this] { delete recompute(); });
         }
     }
     Part::Primitive::onChanged(prop);

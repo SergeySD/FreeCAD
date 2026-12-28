@@ -23,6 +23,7 @@ add_executable(Part_tests_run
         LinkArrayPolar.cpp
         ModelRefine.cpp
         OcctFaultHandler.cpp
+        OcctSolids.cpp
         PartFeature.cpp
         PartFeatures.cpp
         PartTestHelpers.cpp
@@ -74,6 +75,10 @@ if(TARGET FreeCADOcctWorker)
     set_tests_properties(OcctFaultHandlerLocal PROPERTIES
         ENVIRONMENT "FREECAD_OCCT_WORKER=off"
         FAIL_REGULAR_EXPRESSION "SKIPPED;FAILED;Running 0 tests")
+
+    add_test(NAME OcctSolidsLocal COMMAND Part_tests_run --gtest_filter=OcctSolids.*)
+    set_tests_properties(OcctSolidsLocal PROPERTIES ENVIRONMENT "FREECAD_OCCT_WORKER=off"
+        FAIL_REGULAR_EXPRESSION "FAILED;Running 0 tests")
 
     add_executable(OcctWorkerFaultFixture OcctWorkerFaultFixture.cpp)
     target_include_directories(OcctWorkerFaultFixture PRIVATE ${CMAKE_SOURCE_DIR}/src/Mod/Part/Worker)

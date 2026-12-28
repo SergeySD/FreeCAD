@@ -464,6 +464,9 @@ App::DocumentObjectExecReturn* FeatureExtrude::buildExtrusion(ExtrudeOptions opt
             }
         }
     }
+    catch (const Base::AbortException&) {
+        throw;
+    }
     catch (const Base::Exception& e) {
         return new App::DocumentObjectExecReturn(e.what());
     }

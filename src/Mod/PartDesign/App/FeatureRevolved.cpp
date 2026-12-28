@@ -727,6 +727,12 @@ TopoShape Revolved::tryGetBaseShape() const
     try {
         base = getBaseTopoShape();
     }
+    catch (const Part::OcctWorkerError&) {
+        throw;
+    }
+    catch (const Base::AbortException&) {
+        throw;
+    }
     catch (const Base::Exception&) {
         // fall back to support (for legacy features)
     }

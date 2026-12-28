@@ -24,18 +24,8 @@
 
 #include <limits>
 
-#include <BRepPrim_Cylinder.hxx>
 #include <Mod/Part/App/FCBRepAlgoAPI_Cut.h>
 #include <Mod/Part/App/FCBRepAlgoAPI_Fuse.h>
-#include <BRepBuilderAPI_GTransform.hxx>
-#include <BRepBuilderAPI_MakeFace.hxx>
-#include <BRepBuilderAPI_MakePolygon.hxx>
-#include <BRepBuilderAPI_MakeSolid.hxx>
-#include <BRepBuilderAPI_Transform.hxx>
-#include <BRepPrimAPI_MakeBox.hxx>
-#include <BRepPrimAPI_MakeCone.hxx>
-#include <BRepPrimAPI_MakeCylinder.hxx>
-#include <BRepPrimAPI_MakeSphere.hxx>
 #include <BRepPrimAPI_MakeTorus.hxx>
 
 #include <App/DocumentObject.h>
@@ -45,6 +35,8 @@
 
 #include "FeaturePrimitive.h"
 #include "FeaturePy.h"
+#include "Mod/Part/App/OcctIsolation.h"
+#include "Mod/Part/App/OcctSolids.h"
 #include "Mod/Part/App/TopoShapeOpCode.h"
 
 using namespace PartDesign;
@@ -155,7 +147,7 @@ App::DocumentObjectExecReturn* FeaturePrimitive::execute(const TopoDS_Shape& pri
 void FeaturePrimitive::onChanged(const App::Property* prop)
 {
     if (prop == &AttachmentOffset) {
-        this->recompute();
+        Part::updateNow([this] { delete recompute(); });
         return;
     }
 
@@ -222,8 +214,7 @@ App::DocumentObjectExecReturn* Box::execute()
 
     try {
         // Build a box using the dimension attributes
-        BRepPrimAPI_MakeBox mkBox(L, W, H);
-        return FeaturePrimitive::execute(mkBox.Shape());
+        return FeaturePrimitive::execute(Part::makePrimitive({Part::PrimitiveSpec::Box, {L, W, H}}));
     }
     catch (Standard_Failure& e) {
         return new App::DocumentObjectExecReturn(e.GetMessageString());
@@ -278,17 +269,16 @@ App::DocumentObjectExecReturn* Cylinder::execute()
         );
     }
     try {
-        BRepPrimAPI_MakeCylinder mkCylr(
-            Radius.getValue(),
-            Height.getValue(),
-            Base::toRadians<double>(Angle.getValue())
-        );
-
-        // the direction vector for the prism is the height for z and the given angle
-        BRepPrim_Cylinder prim = mkCylr.Cylinder();
-        TopoDS_Shape result = makePrism(Height.getValue(), prim.BottomFace());
-
-        return FeaturePrimitive::execute(result);
+        const gp_Vec direction = prismVector(Height.getValue());
+        return FeaturePrimitive::execute(Part::makePrimitive({
+            Part::PrimitiveSpec::ObliqueCylinder,
+            {Radius.getValue(),
+             Height.getValue(),
+             Base::toRadians<double>(Angle.getValue()),
+             direction.X(),
+             direction.Y(),
+             direction.Z()},
+        }));
     }
     catch (Standard_Failure& e) {
         return new App::DocumentObjectExecReturn(e.GetMessageString());
@@ -335,13 +325,13 @@ App::DocumentObjectExecReturn* Sphere::execute()
         );
     }
     try {
-        BRepPrimAPI_MakeSphere mkSphere(
-            Radius.getValue(),
-            Base::toRadians<double>(Angle1.getValue()),
-            Base::toRadians<double>(Angle2.getValue()),
-            Base::toRadians<double>(Angle3.getValue())
-        );
-        return FeaturePrimitive::execute(mkSphere.Shape());
+        return FeaturePrimitive::execute(Part::makePrimitive({
+            Part::PrimitiveSpec::Sphere,
+            {Radius.getValue(),
+             Base::toRadians<double>(Angle1.getValue()),
+             Base::toRadians<double>(Angle2.getValue()),
+             Base::toRadians<double>(Angle3.getValue())},
+        }));
     }
     catch (Standard_Failure& e) {
         return new App::DocumentObjectExecReturn(e.GetMessageString());
@@ -399,21 +389,21 @@ App::DocumentObjectExecReturn* Cone::execute()
     try {
         if (std::abs(Radius1.getValue() - Radius2.getValue()) < Precision::Confusion()) {
             // Build a cylinder
-            BRepPrimAPI_MakeCylinder mkCylr(
-                Radius1.getValue(),
-                Height.getValue(),
-                Base::toRadians<double>(Angle.getValue())
-            );
-            return FeaturePrimitive::execute(mkCylr.Shape());
+            return FeaturePrimitive::execute(Part::makePrimitive({
+                Part::PrimitiveSpec::Cylinder,
+                {Radius1.getValue(),
+                 Height.getValue(),
+                 Base::toRadians<double>(Angle.getValue())},
+            }));
         }
         // Build a cone
-        BRepPrimAPI_MakeCone mkCone(
-            Radius1.getValue(),
-            Radius2.getValue(),
-            Height.getValue(),
-            Base::toRadians<double>(Angle.getValue())
-        );
-        return FeaturePrimitive::execute(mkCone.Shape());
+        return FeaturePrimitive::execute(Part::makePrimitive({
+            Part::PrimitiveSpec::Cone,
+            {Radius1.getValue(),
+             Radius2.getValue(),
+             Height.getValue(),
+             Base::toRadians<double>(Angle.getValue())},
+        }));
     }
     catch (Standard_Failure& e) {
         return new App::DocumentObjectExecReturn(e.GetMessageString());
@@ -483,37 +473,15 @@ App::DocumentObjectExecReturn* Ellipsoid::execute()
     }
 
     try {
-        gp_Pnt pnt(0.0, 0.0, 0.0);
-        gp_Dir dir(0.0, 0.0, 1.0);
-        gp_Ax2 ax2(pnt, dir);
-        BRepPrimAPI_MakeSphere mkSphere(
-            ax2,
-            Radius2.getValue(),
-            Base::toRadians<double>(Angle1.getValue()),
-            Base::toRadians<double>(Angle2.getValue()),
-            Base::toRadians<double>(Angle3.getValue())
-        );
-        Standard_Real scaleX = 1.0;
-        Standard_Real scaleZ = Radius1.getValue() / Radius2.getValue();
-        // issue #1798: A third radius has been introduced. To be backward
-        // compatible if Radius3 is 0.0 (default) it's handled to be the same
-        // as Radius2
-        Standard_Real scaleY = 1.0;
-        if (Radius3.getValue() >= Precision::Confusion()) {
-            scaleY = Radius3.getValue() / Radius2.getValue();
-        }
-        gp_GTrsf mat;
-        mat.SetValue(1, 1, scaleX);
-        mat.SetValue(2, 1, 0.0);
-        mat.SetValue(3, 1, 0.0);
-        mat.SetValue(1, 2, 0.0);
-        mat.SetValue(2, 2, scaleY);
-        mat.SetValue(3, 2, 0.0);
-        mat.SetValue(1, 3, 0.0);
-        mat.SetValue(2, 3, 0.0);
-        mat.SetValue(3, 3, scaleZ);
-        BRepBuilderAPI_GTransform mkTrsf(mkSphere.Shape(), mat);
-        return FeaturePrimitive::execute(mkTrsf.Shape());
+        return FeaturePrimitive::execute(Part::makePrimitive({
+            Part::PrimitiveSpec::Ellipsoid,
+            {Radius1.getValue(),
+             Radius2.getValue(),
+             Radius3.getValue(),
+             Base::toRadians<double>(Angle1.getValue()),
+             Base::toRadians<double>(Angle2.getValue()),
+             Base::toRadians<double>(Angle3.getValue())},
+        }));
     }
     catch (Standard_Failure& e) {
         return new App::DocumentObjectExecReturn(e.GetMessageString());
@@ -681,18 +649,17 @@ App::DocumentObjectExecReturn* Prism::execute()
         Base::Matrix4D mat;
         mat.rotZ(Base::toRadians(360.0 / nodes));
 
-        // create polygon
-        BRepBuilderAPI_MakePolygon mkPoly;
+        const gp_Vec direction = prismVector(Height.getValue());
+        Part::PrimitiveSpec params {
+            Part::PrimitiveSpec::Prism,
+            {direction.X(), direction.Y(), direction.Z()},
+        };
         Base::Vector3d v(Circumradius.getValue(), 0, 0);
-        for (long i = 0; i < nodes; i++) {
-            mkPoly.Add(gp_Pnt(v.x, v.y, v.z));
+        for (long i = 0; i <= nodes; i++) {
+            params.values.insert(params.values.end(), {v.x, v.y, v.z});
             v = mat * v;
         }
-        mkPoly.Add(gp_Pnt(v.x, v.y, v.z));
-        BRepBuilderAPI_MakeFace mkFace(mkPoly.Wire());
-        // the direction vector for the prism is the height for z and the given angle
-        TopoDS_Shape prism = makePrism(Height.getValue(), mkFace.Face());
-        return FeaturePrimitive::execute(prism);
+        return FeaturePrimitive::execute(Part::makePrimitive(params));
     }
     catch (Standard_Failure& e) {
         return new App::DocumentObjectExecReturn(e.GetMessageString());
@@ -788,13 +755,10 @@ App::DocumentObjectExecReturn* Wedge::execute()
     }
 
     try {
-        gp_Pnt pnt(0.0, 0.0, 0.0);
-        gp_Dir dir(0.0, 0.0, 1.0);
-        BRepPrim_Wedge
-            mkWedge(gp_Ax2(pnt, dir), xmin, ymin, zmin, z2min, x2min, xmax, ymax, zmax, z2max, x2max);
-        BRepBuilderAPI_MakeSolid mkSolid;
-        mkSolid.Add(mkWedge.Shell());
-        return FeaturePrimitive::execute(mkSolid.Solid());
+        return FeaturePrimitive::execute(Part::makePrimitive(
+            {Part::PrimitiveSpec::Wedge,
+             {xmin, ymin, zmin, z2min, x2min, xmax, ymax, zmax, z2max, x2max}}
+        ));
     }
     catch (Standard_Failure& e) {
         return new App::DocumentObjectExecReturn(e.GetMessageString());
