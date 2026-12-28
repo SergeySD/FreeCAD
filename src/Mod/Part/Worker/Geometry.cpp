@@ -964,7 +964,7 @@ Frame encodePlain(std::uint64_t id, Json data, const Shapes& shapes)
     BinTools_ShapeSet set;
     // These algorithms work on the mesh. Must be set before the first shape.
     const auto algorithm = data.value("algorithm", std::string());
-    set.SetWithTriangles(algorithm == "polyLines" || algorithm == "write");
+    set.SetWithTriangles(algorithm == "polyLines" || algorithm == "write" || algorithm == "mesh");
     data["shapes"] = plainRefs(set, shapes);
     set.Add(empty);
     return {id, std::move(data), serialize(set)};
@@ -2111,7 +2111,8 @@ try {
         return result;
     }
     if (data.contains("document")) {
-        require(input.metadata.at("algorithm") == "document");
+        const auto& algorithm = input.metadata.at("algorithm");
+        require(algorithm == "document" || algorithm == "mesh");
         Result result;
         result.calls = decodeCalls(data, {});
         result.calls.document = reply.geometry;

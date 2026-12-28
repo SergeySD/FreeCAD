@@ -34,7 +34,7 @@ namespace OcctWorker
 {
 enum class Operation { Fillet, Chamfer, Boolean, Offset, Extrusion, Loft, Pipe, Thickness,
                        Projection, Draft, Defeaturing, UpTo, Refine, Repair, Primitive, Transform, Revolution,
-                       Face, Surface, Import, Export, Script, TechDraw };
+                       Face, Surface, Import, Export, Script, TechDraw, Mesh };
 
 // One policy for both Part and PartDesign, fixed when Part is loaded.
 PartExport bool enabled(Operation operation);

@@ -30,7 +30,6 @@
 
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakePolygon.hxx>
-#include <BRepMesh_IncrementalMesh.hxx>
 #include <BRep_Tool.hxx>
 #include <GeomAPI_PointsToBSpline.hxx>
 #include <Geom_BSplineCurve.hxx>
@@ -63,6 +62,7 @@
 #include <Mod/Mesh/App/Core/Projection.h>
 #include <Mod/Mesh/App/MeshFeature.h>
 #include <Mod/Mesh/Gui/ViewProvider.h>
+#include <Mod/Part/App/OcctCalls.h>
 #include <Mod/Part/App/PartFeature.h>
 
 #include "CurveOnMesh.h"
@@ -494,7 +494,7 @@ Handle(Geom_BSplineCurve) CurveOnMeshHandler::approximateSpline(const std::vecto
 
 void CurveOnMeshHandler::approximateEdge(const TopoDS_Edge& edge, double tolerance)
 {
-    BRepMesh_IncrementalMesh(edge, tolerance);
+    Part::meshShape(edge, tolerance);
     TopLoc_Location loc;
     Handle(Poly_Polygon3D) aPoly = BRep_Tool::Polygon3D(edge, loc);
     if (!aPoly.IsNull()) {

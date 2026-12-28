@@ -745,7 +745,7 @@ PART_ROUTES = {
 TOOL_REFINED = ("DesignPadRefined", "DesignPocketRefined", "DesignGrooveRefined")
 SINGLE_MODES = ("boolean", "pipe", "fillet", "chamfer", "refine", "repair", "primitive", "transform",
                 "revolution", "extrusion", "face", "surface", "import", "export", "script",
-                "techdraw")
+                "techdraw", "mesh")
 # These results have no element names of their own in OFF either.
 UNNAMED = ("OffsetCircle", "DesignHelix", "RefineSplit", "Sew", "Scale", "ScaleXYZ", "MirrorPlaced",
            "Projected", "ProjectedFaces", "ProjectedEdges", "Filling", "FillingSupported", "FillingFree",
@@ -2061,6 +2061,7 @@ def check_policy(case):
                         (("surface",), lambda: Part.makeRuledSurface(face.Edges[0], face.Edges[1])),
                         (("import",), lambda: Part.read("face.brep")),
                         (("export",), lambda: (face.exportStep("face.step"), face)[1]),
+                        (("mesh",), lambda: (face.copy().tessellate(0.1), face)[1]),
                         (("pipe",), lambda: Part.Wire(Part.makeLine(V(), V(0, 0, 5))).makePipe(face.OuterWire)),
                         (("script",), unified),
                         # The cut returns a shell, which FreeCAD repairs.

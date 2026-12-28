@@ -38,7 +38,6 @@
 #include <BRepFilletAPI_MakeChamfer.hxx>
 #include <BRepFilletAPI_MakeFillet.hxx>
 #include <BRepGProp.hxx>
-#include <BRepMesh_IncrementalMesh.hxx>
 #include <BRepTools.hxx>
 #include <Geom_Plane.hxx>
 #include <gp_Ax1.hxx>
@@ -360,7 +359,7 @@ PyObject* TopoShapePy::writeInventor(PyObject* args, PyObject* keywds) const
     }
 
     std::stringstream result;
-    BRepMesh_IncrementalMesh(getTopoShapePtr()->getShape(), dev);
+    meshShape(getTopoShapePtr()->getShape(), dev);
     if (mode == 0) {
         getTopoShapePtr()->exportFaceSet(dev, angle, faceColors, result);
     }

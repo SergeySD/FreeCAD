@@ -27,7 +27,6 @@
 
 # include <sstream>
 # include <BRepLib.hxx>
-# include <BRepMesh_IncrementalMesh.hxx>
 # include <HLRAlgo_Projector.hxx>
 # include <gp_Ax2.hxx>
 # include <gp_Dir.hxx>
@@ -38,6 +37,7 @@
 
 
 #include <Mod/Part/App/OcctAlgo.h>
+#include <Mod/Part/App/OcctCalls.h>
 #include "ProjectionAlgos.h"
 #include "TechDrawExport.h"
 
@@ -112,7 +112,7 @@ string ProjectionAlgos::getSVG(ExtractionType type,
         H_style.insert({"stroke-dasharray", "0.2, 0.1)"});
         H_style.insert({"fill", "none"});
         H_style.insert({"transform", "scale(1, -1)"});
-        BRepMesh_IncrementalMesh(H, tolerance);
+        Part::meshShape(H, tolerance);
         result  << "<g";
         for (const auto& attribute : H_style)
             result << "   " << attribute.first << "=\""
@@ -129,7 +129,7 @@ string ProjectionAlgos::getSVG(ExtractionType type,
         H0_style.insert({"stroke-dasharray", "0.02, 0.1)"});
         H0_style.insert({"fill", "none"});
         H0_style.insert({"transform", "scale(1, -1)"});
-        BRepMesh_IncrementalMesh(HO, tolerance);
+        Part::meshShape(HO, tolerance);
         result  << "<g";
         for (const auto& attribute : H0_style)
             result << "   " << attribute.first << "=\""
@@ -145,7 +145,7 @@ string ProjectionAlgos::getSVG(ExtractionType type,
         V0_style.insert({"stroke-linejoin", "miter"});
         V0_style.insert({"fill", "none"});
         V0_style.insert({"transform", "scale(1, -1)"});
-        BRepMesh_IncrementalMesh(VO, tolerance);
+        Part::meshShape(VO, tolerance);
         result  << "<g";
         for (const auto& attribute : V0_style)
             result << "   " << attribute.first << "=\""
@@ -161,7 +161,7 @@ string ProjectionAlgos::getSVG(ExtractionType type,
         V_style.insert({"stroke-linejoin", "miter"});
         V_style.insert({"fill", "none"});
         V_style.insert({"transform", "scale(1, -1)"});
-        BRepMesh_IncrementalMesh(V, tolerance);
+        Part::meshShape(V, tolerance);
         result  << "<g";
         for (const auto& attribute : V_style)
             result << "   " << attribute.first << "=\""
@@ -177,7 +177,7 @@ string ProjectionAlgos::getSVG(ExtractionType type,
         V1_style.insert({"stroke-linejoin", "miter"});
         V1_style.insert({"fill", "none"});
         V1_style.insert({"transform", "scale(1, -1)"});
-        BRepMesh_IncrementalMesh(V1, tolerance);
+        Part::meshShape(V1, tolerance);
         result  << "<g";
         for (const auto& attribute : V1_style)
             result << "   " << attribute.first << "=\""
@@ -194,7 +194,7 @@ string ProjectionAlgos::getSVG(ExtractionType type,
         H1_style.insert({"stroke-dasharray", "0.09, 0.05)"});
         H1_style.insert({"fill", "none"});
         H1_style.insert({"transform", "scale(1, -1)"});
-        BRepMesh_IncrementalMesh(H1, tolerance);
+        Part::meshShape(H1, tolerance);
         result  << "<g";
         for (const auto& attribute : H1_style)
             result << "   " << attribute.first << "=\""
@@ -215,32 +215,32 @@ string ProjectionAlgos::getDXF(ExtractionType type, double /*scale*/, double tol
 
     if (!H.IsNull() && (type & WithHidden)) {
         //float width = 0.15f/scale;
-        BRepMesh_IncrementalMesh(H, tolerance);
+        Part::meshShape(H, tolerance);
         result  << output.exportEdges(H);
     }
     if (!HO.IsNull() && (type & WithHidden)) {
         //float width = 0.15f/scale;
-        BRepMesh_IncrementalMesh(HO, tolerance);
+        Part::meshShape(HO, tolerance);
         result  << output.exportEdges(HO);
     }
     if (!VO.IsNull()) {
         //float width = 0.35f/scale;
-        BRepMesh_IncrementalMesh(VO, tolerance);
+        Part::meshShape(VO, tolerance);
         result  << output.exportEdges(VO);
     }
     if (!V.IsNull()) {
         //float width = 0.35f/scale;
-        BRepMesh_IncrementalMesh(V, tolerance);
+        Part::meshShape(V, tolerance);
         result  << output.exportEdges(V);
     }
     if (!V1.IsNull() && (type & WithSmooth)) {
         //float width = 0.35f/scale;
-        BRepMesh_IncrementalMesh(V1, tolerance);
+        Part::meshShape(V1, tolerance);
         result  << output.exportEdges(V1);
     }
     if (!H1.IsNull() && (type & WithSmooth) && (type & WithHidden)) {
         //float width = 0.15f/scale;
-        BRepMesh_IncrementalMesh(H1, tolerance);
+        Part::meshShape(H1, tolerance);
         result  << output.exportEdges(H1);
     }
 

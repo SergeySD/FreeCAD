@@ -64,7 +64,6 @@
 #include <BRepLib.hxx>
 #include <BRepLib_FindSurface.hxx>
 #include <BRepLProp_SLProps.hxx>
-#include <BRepMesh_IncrementalMesh.hxx>
 #include <BRepOffsetAPI_MakeOffset.hxx>
 #include <BRepOffsetAPI_MakeOffsetShape.hxx>
 #include <BRepOffsetAPI_MakePipe.hxx>
@@ -974,7 +973,7 @@ void TopoShape::exportFaceSet(
     bool supportFaceColors = (numFaces == colors.size());
 
     std::size_t index = 0;
-    BRepMesh_IncrementalMesh MESH(
+    meshShape(
         this->_Shape,
         dev,
         /*isRelative*/ Standard_False,
@@ -3068,7 +3067,7 @@ void TopoShape::
     }
 
     // get the meshes of all faces and then merge them
-    BRepMesh_IncrementalMesh aMesh(
+    meshShape(
         this->_Shape,
         accuracy,
         /*isRelative*/ Standard_False,

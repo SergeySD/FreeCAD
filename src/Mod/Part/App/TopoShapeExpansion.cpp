@@ -214,6 +214,8 @@ bool enabled(Operation operation)
             return mode == "script";
         case Operation::TechDraw:
             return mode == "techdraw";
+        case Operation::Mesh:
+            return mode == "mesh";
     }
     return false;
 }

@@ -28,7 +28,6 @@
 #include <BRepBndLib.hxx>
 #include <BRepBuilderAPI_MakeVertex.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
-#include <BRepMesh_IncrementalMesh.hxx>
 #include <gp_Trsf.hxx>
 #include <Precision.hxx>
 #include <Poly_Array1OfTriangle.hxx>
@@ -83,6 +82,7 @@
 #include <Gui/ViewParams.h>
 #include <Gui/Utilities.h>
 
+#include <Mod/Part/App/OcctCalls.h>
 #include <Mod/Part/App/ShapeMapHasher.h>
 #include <Mod/Part/App/Tools.h>
 
@@ -1112,7 +1112,7 @@ void ViewProviderPartExt::setupCoinGeometry(
     BRepTools::Clean(shape, Standard_True);
 #endif
 
-    BRepMesh_IncrementalMesh(shape, meshParams);
+    Part::meshShape(shape, meshParams);
 
     // We must reset the location here because the transformation data
     // are set in the placement property
@@ -1566,6 +1566,10 @@ void ViewProviderPartExt::updateVisual()
             "Cannot compute Inventor representation for the shape of "
             << pcObject->getFullName() << ": " << e.GetMessageString()
         );
+        // Do not leave the old geometry with the new shape. The next show tries again.
+        setupCoinGeometry(TopoDS_Shape(), coords, faceset, norm, lineset, nodeset, 0, 0, false);
+        lastRenderedShape = TopoDS_Shape();
+        VisualTouched = true;
     }
     catch (...) {
         FC_ERR("Cannot compute Inventor representation for the shape of " << pcObject->getFullName());

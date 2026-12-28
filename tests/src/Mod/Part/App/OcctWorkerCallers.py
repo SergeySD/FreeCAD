@@ -60,15 +60,17 @@ def write_inputs():
     import Part
 
     V = App.Vector
+    rod = Part.makeCylinder(3, 8, V(5, 5, 12))
     return {name: shape.exportBrepToString() for name, shape in dict(
         box=Part.makeBox(10, 10, 10),
-        rod=Part.makeCylinder(3, 8, V(5, 5, 12)),
+        rod=rod,
         crumb=Part.makeBox(1, 1, 1, V(30, 0, 0)),
         side=Part.makePlane(10, 10),
         shell=Part.makePolygon([V(0, 0, 0), V(5, 0, 0), V(10, 0, 0)]).extrude(V(0, 0, 10)),
         # The hole has the orientation of the outer wire.
         holed=Part.Face([Part.makePolygon([V(-s, -s, 0), V(s, -s, 0), V(s, s, 0), V(-s, s, 0), V(-s, -s, 0)])
                          for s in (3, 1)]),
+        rings=Part.Compound([rod, rod.translated(V(20, 0, 0)), Part.makeTorus(5, 2), Part.makeCircle(4)]),
         crossed=Part.Compound([Part.makeBox(5, 5, 5), Part.makeBox(5, 5, 5, V(3, 3, 3))]),
         triangle=Part.Face(Part.makePolygon([V(3, 3, 10), V(6, 3, 10), V(6, 6, 10), V(3, 3, 10)])),
     ).items()}
@@ -84,8 +86,8 @@ def algorithms(files):
     for name, text in json.loads(Path(files["json"]).read_text()).items():
         inputs[name] = Part.Shape()
         inputs[name].importBrepFromString(text)
-    box, rod, shell, triangle, crumb, side, crossed, holed = (
-        inputs[name] for name in ("box", "rod", "shell", "triangle", "crumb", "side", "crossed", "holed"))
+    box, rod, shell, triangle, crumb, side, crossed, holed, rings = (
+        inputs[name] for name in ("box", "rod", "shell", "triangle", "crumb", "side", "crossed", "holed", "rings"))
     spine = Part.Wire([Part.makeLine((0, 0, 0), (0, 0, 10)),
                        Part.Arc(V(0, 0, 10), V(6 - 18**0.5, 0, 10 + 18**0.5), V(6, 0, 16)).toShape()])
     square = Part.makePolygon([V(-1, -1, 0), V(1, -1, 0), V(1, 1, 0), V(-1, 1, 0), V(-1, -1, 0)])
@@ -446,24 +448,31 @@ def algorithms(files):
         return write
 
     def export_document(kind):
+        shapes = []
+
         def write():
             import Import
 
             doc = App.newDocument("Export")
             try:
                 part = doc.addObject("App::Part", "Assembly")
-                # The copies have no mesh from earlier calls.
-                for name, shape in (("Box", box.copy()), ("Rod", rod.copy())):
+                # The copies have no mesh from earlier calls. The glTF writer needs one. Keep it, so
+                # that a later crash happens in the writer.
+                if len(shapes) < 2:
+                    shapes[:] = box.copy(), rod.copy()
+                    for shape in shapes if kind == "gltf" else ():
+                        try:
+                            shape.tessellate(0.1)
+                        except Exception:
+                            shapes.clear()
+                            raise
+                for name, shape in zip(("Box", "Rod"), shapes):
                     item = doc.addObject("Part::Feature", name)
                     item.Shape = shape
                     part.addObject(item)
                 link = doc.addObject("App::Link", "Copy")
                 link.LinkedObject = part
                 link.Placement.Base.x = 50
-                if kind == "gltf":
-                    # The writer needs the meshes of the shapes.
-                    for item in (doc.Box, doc.Rod):
-                        item.Shape.tessellate(0.1)
                 Import.export([part, link], f"document.{kind}")
             finally:
                 App.closeDocument(doc.Name)
@@ -474,6 +483,17 @@ def algorithms(files):
             return found
         return write
 
+    def tessellate():
+        # Seams, two faces with one mesh, free edges, and a finer mesh in place of the first one.
+        found = []
+        shape = rings.copy()
+        for accuracy in (0.5, 0.05):
+            points, facets = shape.tessellate(accuracy)
+            found.append([[tuple(p) for p in points], facets])
+            found.append([float(x) for x in re.findall(r"-?\d+\.?\d*(?:e-?\d+)?", shape.writeInventor(1, accuracy))])
+        return found
+
+    result["tessellate"] = tessellate
     for kind in ("step", "igs", "stl"):
         result["write " + kind] = export(kind)
     for kind in ("step", "igs", "gltf"):
@@ -866,6 +886,8 @@ def check_cancellation(cancel, files, tools):
             self.recompute = call
 
     for name, call in algorithms(files).items():
+        if name == "tessellate":
+            continue  # A cancelled recompute still shows the finished shapes.
         for after_reply in (False, True):
             message = tools["raised"](lambda: cancel.cancelRecompute(Script(call), after_reply))
             assert "abort" in message.lower(), (name, message)
@@ -920,7 +942,7 @@ def check_faults(folder, tools):
                            ("offsetWire", "offset_wire"), ("repairFace", "validate"),
                            ("checkForBoolean", "boolean_check"), ("repair", "mesh_faces"),
                            ("write", "write "), ("writeDocument", "save document"),
-                           ("splitShape", "split_shape"), ("connectWire", "fix_wire")):
+                           ("splitShape", "split_shape"), ("mesh", "tessellate"), ("connectWire", "fix_wire")):
         with fault("limit", request) as text:
             for name in (name for name in calls if name.startswith(group)):
                 found = calls[name]()
@@ -1062,11 +1084,12 @@ def check_faults(folder, tools):
 MODES = {
     "import": ("file reader",),
     "export": ("file writer",),
+    "mesh": ("mesh",),
     "script": ("pipeShell", "filling", "unify", "featurePrism", "hiddenLines", "chamfer2d", "fillet2d",
                "filletAlgo2d", "anaFillet2d", "fix", "plate", "polyLines", "reshape", "shapeTool", "splitShape"),
     "techdraw": ("extrudeTool", "cylinderTool", "planarFace", "projectFaces", "cleanWires"),
 }
-ROUTES = ("file reader", "file writer", "pipeAlong", "pipeShellAlong", "projectOnto", "offsetFaces",
+ROUTES = ("file reader", "file writer", "mesh", "pipeAlong", "pipeShellAlong", "projectOnto", "offsetFaces",
           "offsetWire", "repairFace", "Boolean check", "pipeShell", "filling", "unify", "featurePrism", "hiddenLines",
           "normalProjection", "cutByHalfSpaces", "extrudeTool", "cylinderTool", "planarFace", "projectFaces",
           "cleanWires", *MODES["script"][5:])

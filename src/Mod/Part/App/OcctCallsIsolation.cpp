@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <BRepMesh_IncrementalMesh.hxx>
 #include <Standard_Failure.hxx>
 #include <TopExp.hxx>
 #include <Base/Console.h>
@@ -31,6 +32,12 @@ using Occt::Triple;
 }
 
 #ifdef FC_USE_OCCT_WORKER
+std::optional<Occt::Reply> sendSlow(
+    const std::string& algorithm,
+    const Occt::Calls& calls,
+    const std::string& caller
+);
+
 // No value means that the model exceeds the limits of the worker protocol. No worker failed on it,
 // so the caller can compute it in this process.
 std::optional<Occt::Reply> send(
@@ -38,7 +45,8 @@ std::optional<Occt::Reply> send(
     const std::string& algorithm,
     const Occt::Calls& calls,
     const std::string& caller,
-    std::string document = {}
+    std::string document = {},
+    bool repeatSlow = false
 )
 {
     try {
@@ -53,8 +61,11 @@ std::optional<Occt::Reply> send(
             Base::Console().warning("The model is too large for the OCCT worker: {}\n", caller);
             return {};
         }
-        OcctWorker::raise(error);
+        if (error.code != OcctWorker::Failure::Timeout || !repeatSlow) {
+            OcctWorker::raise(error);
+        }
     }
+    return sendSlow(algorithm, calls, caller);
 }
 
 void checkModel(const Occt::Reply& reply)
@@ -65,6 +76,26 @@ void checkModel(const Occt::Reply& reply)
 }
 
 // The callers handle OCCT failures, as from the same algorithm in this process.
+std::optional<Occt::Reply> toolReply(const std::function<std::optional<Occt::Reply>()>& request)
+{
+    try {
+        auto reply = request();
+        if (reply) {
+            checkModel(*reply);
+        }
+        return reply;
+    }
+    catch (const Base::AbortException&) {
+        throw OcctWorkerFailure("User aborted");
+    }
+    catch (const OcctWorkerError& error) {
+        throw OcctWorkerFailure(error.what());
+    }
+    catch (const Base::Exception& error) {
+        throw Standard_Failure(error.what());
+    }
+}
+
 std::optional<std::vector<TopoDS_Shape>> tool(
     OcctWorker::Operation operation,
     const char* name,
@@ -76,23 +107,12 @@ std::optional<std::vector<TopoDS_Shape>> tool(
     if (!OcctWorker::enabled(operation)) {
         return {};
     }
-    std::optional<Occt::Reply> reply;
-    try {
-        reply = send(OcctWorker::applicationClient(), algorithm, {{name, std::move(args)}}, name);
-    }
-    catch (const Base::AbortException&) {
-        throw OcctWorkerFailure("User aborted");
-    }
-    catch (const OcctWorkerError& error) {
-        throw OcctWorkerFailure(error.what());
-    }
-    catch (const Base::Exception& error) {
-        throw Standard_Failure(error.what());
-    }
+    auto reply = toolReply([&] {
+        return send(OcctWorker::applicationClient(), algorithm, {{name, std::move(args)}}, name);
+    });
     if (!reply) {
         return {};
     }
-    checkModel(*reply);
     if (reply->shapes.size() != results) {
         throw OcctWorkerFailure("Rejected OCCT worker message");
     }
@@ -121,6 +141,16 @@ struct LongRequest
     std::optional<Base::SequencerLauncher> progress;
     OcctWorker::Client client;
 };
+
+std::optional<Occt::Reply> sendSlow(
+    const std::string& algorithm,
+    const Occt::Calls& calls,
+    const std::string& caller
+)
+{
+    const LongRequest request("Computing mesh...");
+    return send(request.client, algorithm, calls, caller);
+}
 
 // The settings of the readers and writers are global in OCCT. The preferences and scripts change them.
 Occt::Calls fileSettings(bool writer = false)
@@ -545,6 +575,42 @@ TopoDS_Wire Part::joinWire(const TopoDS_Wire& wire, double tolerance)
 {
     probe("shapeTool", [&] { return Occt::Calls {{"joinWire", {wire, tolerance}}}; }, false);
     return Occt::joinWire(wire, tolerance);
+}
+
+void Part::meshShape(const TopoDS_Shape& shape, const IMeshTools_Parameters& parameters)
+{
+    if (shape.IsNull()) {
+        return;
+    }
+#ifdef FC_USE_OCCT_WORKER
+    if (OcctWorker::enabled(OcctWorker::Operation::Mesh)) {
+        if (Occt::isMeshed(shape, parameters)) {
+            return;
+        }
+        const auto reply = toolReply([&] {
+            auto client = OcctWorker::applicationClient();
+            // A cancelled recompute still has to show the shapes that it finished.
+            client.cancelRequested = nullptr;
+            client.largeCancelRequested = nullptr;
+            return send(client, "mesh", Occt::describeMesh(shape, parameters), "mesh", {}, true);
+        });
+        if (reply) {
+            Occt::applyMesh(shape, reply->document);
+            return;
+        }
+    }
+#endif
+    BRepMesh_IncrementalMesh(shape, parameters);
+}
+
+void Part::meshShape(const TopoDS_Shape& shape, double deflection, bool relative, double angle, bool parallel)
+{
+    IMeshTools_Parameters parameters;
+    parameters.Deflection = deflection;
+    parameters.Relative = relative;
+    parameters.Angle = angle;
+    parameters.InParallel = parallel;
+    meshShape(shape, parameters);
 }
 
 void Part::probe(

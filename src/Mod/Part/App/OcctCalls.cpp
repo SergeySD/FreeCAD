@@ -972,6 +972,7 @@ Reply replay(const std::string& algorithm, const Calls& calls, const std::string
         {"tool", replayTool},
         {"write", replayWrite},
         {"shapeTool", replayShapeTool},
+        {"mesh", replayMesh},
         {"splitShape", replaySplit},
         {"pipeShell", replayPipeShell},
         {"filling", replayFilling},

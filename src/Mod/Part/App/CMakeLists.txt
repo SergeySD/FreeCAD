@@ -585,6 +585,7 @@ SET(Part_SRCS
     OcctCalls.cpp
     OcctCalls.h
     OcctCallsIsolation.cpp
+    OcctMesh.cpp
     OcctShapeTools.cpp
     OcctProbes.cpp
     OcctProbes.h

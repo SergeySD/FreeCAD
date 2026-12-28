@@ -75,6 +75,42 @@ class WorkerGuiRecovery(unittest.TestCase):
         wait_for(lambda: abs(sum(e.Length for e in section.getVisibleEdges()) - 2 * length) < 1e-6)
         self.assertTrue(section.isValid())
 
+    def test_display_failure(self):
+        """Without a mesh the view is empty, and the next show draws the shape."""
+        import FreeCAD as App
+        import Part
+        from pivy import coin
+
+        def nodes(item):
+            search = coin.SoSearchAction()
+            search.setType(coin.SoCoordinate3.getClassTypeId())
+            search.setInterest(coin.SoSearchAction.ALL)
+            search.setSearchingAll(True)
+            search.apply(item.ViewObject.RootNode)
+            paths = search.getPaths()
+            return max(paths[i].getTail().point.getNum() for i in range(paths.getLength()))
+
+        helper = Path(os.environ["FCOW_TEST_BIN"], "FreeCADOcctWorker")
+        helper.symlink_to(os.environ["FCOW_REAL_HELPER"])
+        self.addCleanup(helper.unlink, missing_ok=True)
+        log = Path(os.environ["FCOW_TEST_LOG"])
+        doc = App.newDocument("Display")
+        self.addCleanup(App.closeDocument, doc.Name)
+        item = doc.addObject("Part::Feature", "Item")
+        box, rod = Part.makeBox(1, 2, 3), Part.makeCylinder(1, 2)
+        item.Shape = box
+        count = nodes(item)
+        self.assertGreater(count, 8)
+        helper.unlink()
+        item.Shape = rod
+        self.assertLessEqual(nodes(item), 1)  # an unused node has one point
+        self.assertIn("Cannot compute Inventor representation", log.read_text(errors="replace"))
+        helper.symlink_to(os.environ["FCOW_REAL_HELPER"])
+        item.ViewObject.hide()
+        item.ViewObject.show()
+        self.assertGreater(nodes(item), count)
+        item.Shape = box
+        self.assertEqual(nodes(item), count)
 
     def test_hatch_failure(self):
         """A failed hatch face must not stop the paint code of the view."""
@@ -144,7 +180,7 @@ def run(exe):
         proc = subprocess.run([binary, "-P", module.parent, "--log-file", log, "-t", module.stem],
                               cwd=tmp, env=env, text=True, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, timeout=100)
-        if proc.returncode or "OK" not in proc.stdout.splitlines() or "Ran 3 tests" not in proc.stdout:
+        if proc.returncode or "OK" not in proc.stdout.splitlines() or "Ran 4 tests" not in proc.stdout:
             raise RuntimeError(proc.stdout[-3000:] + log.read_text(errors="replace")[-1800:])
 
 

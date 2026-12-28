@@ -11,6 +11,7 @@
 #include <variant>
 #include <vector>
 #include <HLRAlgo_Projector.hxx>
+#include <IMeshTools_Parameters.hxx>
 #include <Message_ProgressRange.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
 #include <TopoDS_Shape.hxx>
@@ -187,6 +188,16 @@ PartExport std::vector<TopoDS_Shape> cleanWires(
     double tolerance
 );
 
+/// The same as BRepMesh_IncrementalMesh: the shape itself gets the mesh.
+PartExport void meshShape(const TopoDS_Shape& shape, const IMeshTools_Parameters& parameters);
+PartExport void meshShape(
+    const TopoDS_Shape& shape,
+    double deflection,
+    bool relative = false,
+    double angle = 0.5,
+    bool parallel = false
+);
+
 /// The algorithms themselves. The worker compiles them too, so that both sides do the same.
 namespace Occt
 {
@@ -289,6 +300,12 @@ TopoDS_Wire connectWire(const TopoDS_Wire& wire, double precision, const TopoDS_
 TopoDS_Wire joinWire(const TopoDS_Wire& wire, double tolerance);
 /// The recorded form of the functions above.
 Reply replayShapeTool(const Calls& calls);
+/// All faces already have a mesh with these parameters.
+bool isMeshed(const TopoDS_Shape& shape, const IMeshTools_Parameters& parameters);
+Calls describeMesh(const TopoDS_Shape& shape, const IMeshTools_Parameters& parameters);
+/// The document of the reply has the new parts of the mesh.
+Reply replayMesh(const Calls& calls);
+void applyMesh(const TopoDS_Shape& shape, const std::string& document);
 }  // namespace Occt
 
 /// Collects the inputs of a Python algorithm class. The Python object keeps its own OCCT object,

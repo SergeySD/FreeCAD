@@ -29,7 +29,6 @@
 #include <TopLoc_Location.hxx>
 #include <TopAbs.hxx>
 
-#include <BRepMesh_IncrementalMesh.hxx>
 #include <BRep_Tool.hxx>
 #include <Poly_Triangulation.hxx>
 #include <Poly_Triangle.hxx>
@@ -48,6 +47,7 @@
 #include <functional>
 
 // Include the TopoShapePy header using the full path
+#include <Mod/Part/App/OcctCalls.h>
 #include <Mod/Part/App/TopoShapePy.h>
 
 namespace py = pybind11;
@@ -86,7 +86,7 @@ std::pair<std::vector<std::array<double, 3>>, std::vector<std::array<int, 3>>> s
 
     // 1️⃣ Tessellation
     auto tess_start = std::chrono::high_resolution_clock::now();
-    BRepMesh_IncrementalMesh(topo_shape, linear_deflection, false, angular_deflection);
+    Part::meshShape(topo_shape, linear_deflection, false, angular_deflection);
     auto tess_end = std::chrono::high_resolution_clock::now();
 
     if (!timer_callback.is_none()) {

@@ -31,7 +31,6 @@
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepIntCurveSurface_Inter.hxx>
 #include <BRepLProp_SLProps.hxx>
-#include <BRepMesh_IncrementalMesh.hxx>
 #include <CSLib.hxx>
 #include <Geom_BSplineSurface.hxx>
 #include <Geom_Line.hxx>
@@ -71,6 +70,7 @@
 #include <Base/Vector3D.h>
 
 #include "Tools.h"
+#include "OcctCalls.h"
 
 #include <TopExp_Explorer.hxx>
 #include <TopoShape.h>
@@ -694,7 +694,7 @@ Handle(Poly_Triangulation) Part::Tools::triangulationOfFace(const TopoDS_Face& f
     TopoDS_Shape shape = mkBuilder.Shape();
     shape.Location(loc);
 
-    BRepMesh_IncrementalMesh(shape, 0.005, false, 0.1, true);
+    meshShape(shape, 0.005, false, 0.1, true);
     return BRep_Tool::Triangulation(TopoDS::Face(shape), loc);
 }
 
@@ -725,7 +725,7 @@ Handle(Poly_Polygon3D) Part::Tools::polygonOfEdge(const TopoDS_Edge& edge, TopLo
     TopLoc_Location inv = loc.Inverted();
     shape.Location(inv);
 
-    BRepMesh_IncrementalMesh(shape, 0.005, false, 0.1, true);
+    meshShape(shape, 0.005, false, 0.1, true);
     TopLoc_Location tmp;
     return BRep_Tool::Polygon3D(TopoDS::Edge(shape), tmp);
 }
