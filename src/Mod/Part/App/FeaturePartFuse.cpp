@@ -31,6 +31,7 @@
 
 
 #include "FeaturePartFuse.h"
+#include "ShapeRepair.h"
 #include "TopoShape.h"
 #include "modelRefine.h"
 #include "TopoShapeOpCode.h"
@@ -48,6 +49,7 @@ using namespace Part;
 
 namespace Part
 {
+extern int checkModelStep();
 extern void throwIfInvalidIfCheckModel(const TopoDS_Shape& shape);
 extern bool getRefineModelParameter();
 }  // namespace Part
@@ -201,6 +203,7 @@ App::DocumentObjectExecReturn* MultiFuse::execute()
             mkFuse.SetTools(shapeTools);
             mkFuse.setAutoFuzzy();
 
+            const FollowUp next(checkModelStep() | (Refine.getValue() ? FollowUp::Refine : 0));
             TopoShape res(0);
 #ifdef FC_USE_OCCT_WORKER
             const bool isolated = OcctWorker::enabled(OcctWorker::Operation::Boolean);
@@ -252,11 +255,23 @@ App::DocumentObjectExecReturn* MultiFuse::execute()
 
             if (this->Refine.getValue()) {
                 try {
-                    TopoDS_Shape oldShape = res.getShape();
-                    BRepBuilderAPI_RefineModel mkRefine(oldShape);
-                    // We just built an element map above for the fuse, don't erase it for a refine.
-                    res.setShape(mkRefine.Shape(), false);
-                    ShapeHistory hist = buildHistory(mkRefine, TopAbs_FACE, res.getShape(), oldShape);
+                    ShapeHistory hist;
+#ifdef FC_USE_OCCT_WORKER
+                    if (const auto refined = OcctWorker::refine(res)) {
+                        ReplyHistory maker(refined->history);
+                        res.setShape(refined->shape, false);
+                        hist = buildHistory(maker, TopAbs_FACE, refined->shape, refined->source);
+                    }
+                    else
+#endif
+                    {
+                        TopoDS_Shape oldShape = res.getShape();
+                        BRepBuilderAPI_RefineModel mkRefine(oldShape);
+                        // We just built an element map above for the fuse, don't erase it for a
+                        // refine.
+                        res.setShape(mkRefine.Shape(), false);
+                        hist = buildHistory(mkRefine, TopAbs_FACE, res.getShape(), oldShape);
+                    }
                     for (auto& jt : history) {
                         jt = joinHistory(jt, hist);
                     }

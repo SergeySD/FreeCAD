@@ -84,6 +84,7 @@
 #include "PartFeature.h"
 #include "PartFeaturePy.h"
 #include "PartPyCXX.h"
+#include "ShapeRepair.h"
 #include "TopoShapePy.h"
 #include "Tools.h"
 
@@ -112,6 +113,7 @@ short Feature::mustExecute() const
 App::DocumentObjectExecReturn* Feature::recompute()
 {
     const bool wasRecomputing = testStatus(App::Recompute);
+    const FollowUp answers;
     try {
         App::DocumentObjectExecReturn* ret = nullptr;
         // A fault that no inner guard catches jumps here, skipping the destructors in between

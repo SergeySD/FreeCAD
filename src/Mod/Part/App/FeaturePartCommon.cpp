@@ -22,6 +22,7 @@
  *                                                                         *
  ***************************************************************************/
 
+#include <optional>
 #include <Mod/Part/App/FCBRepAlgoAPI_Common.h>
 #include <BRepCheck_Analyzer.hxx>
 #include <Standard_Failure.hxx>
@@ -31,6 +32,7 @@
 
 
 #include "FeaturePartCommon.h"
+#include "ShapeRepair.h"
 #include "TopoShapeOpCode.h"
 #include "modelRefine.h"
 
@@ -41,6 +43,7 @@ using namespace Part;
 
 namespace Part
 {
+extern int checkModelStep();
 extern void throwIfInvalidIfCheckModel(const TopoDS_Shape& shape);
 extern bool getRefineModelParameter();
 }  // namespace Part
@@ -137,6 +140,8 @@ App::DocumentObjectExecReturn* MultiCommon::execute()
     }
 
     TopoShape res;
+    const int steps = checkModelStep() | (Refine.getValue() ? FollowUp::Refine : 0);
+    std::optional<FollowUp> next;
 
     if (Behavior.getValue() == CommonOfAllShapes) {
         // special case - if there is only one argument, and it is compound - expand it
@@ -153,11 +158,15 @@ App::DocumentObjectExecReturn* MultiCommon::execute()
 
         // to achieve common of all shapes, we need to do it one shape at a time
         for (const auto& tool : shapes) {
+            if (&tool == &shapes.back()) {
+                next.emplace(steps);
+            }
             res = res.makeElementBoolean(OpCodes::Common, {res, tool});
         }
     }
     else {
         res = TopoShape(0);
+        next.emplace(steps);
         res.makeElementBoolean(OpCodes::Common, shapes);
     }
 

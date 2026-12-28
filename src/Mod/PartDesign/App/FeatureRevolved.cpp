@@ -530,6 +530,7 @@ void Revolved::setResult(const TopoShape& base, const TopoShape& revolved)
     this->AddSubShape.setValue(result);
 
     if (!base.isNull()) {
+        const auto ahead = refineAhead();
         result = makeShape(base, result);
         // store shape before refinement
         this->rawShape = result;

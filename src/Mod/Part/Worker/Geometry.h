@@ -11,9 +11,13 @@
 #include <gp_Pln.hxx>
 #include <TopoDS_Shape.hxx>
 #include <Mod/Part/App/OcctAlgo.h>
+#include <Mod/Part/App/OcctRepair.h>
 
 namespace OcctWorker
 {
+// The message for a repair that leaves nothing.
+constexpr const char* nullShape = "Null shape";
+
 using Shapes = std::vector<TopoDS_Shape>;
 
 struct History
@@ -26,6 +30,27 @@ struct History
     Shapes offsetEdges;
 };
 
+// A refined shape. Without a shape the refinement failed with this error.
+struct Refined
+{
+    TopoDS_Shape source;
+    TopoDS_Shape shape;
+    std::vector<History> history;
+    // Images of intermediate shapes. The element names need them too.
+    Shapes orphans;
+    std::vector<int> states;
+    std::string error;
+};
+
+// The answers to the steps of Part::FollowUp.
+struct Followed
+{
+    std::optional<bool> valid;
+    // A TopAbs_State for each of Occt::bodies().
+    std::optional<std::vector<int>> states;
+    std::optional<Refined> refined;
+};
+
 struct Result
 {
     TopoDS_Shape source;
@@ -36,6 +61,7 @@ struct Result
     std::vector<Shapes> extra;
     // Warnings of OCCT for the user.
     std::string message;
+    Followed followed;
 };
 
 enum class BooleanOp { Cut, Fuse, Common, Section };
@@ -109,7 +135,9 @@ Frame loftRequest(std::uint64_t id, const Shapes& named, const Shapes& profiles,
 Frame pipeShellRequest(std::uint64_t id, const Shapes& named, const TopoDS_Shape& spine,
                        const Shapes& profiles, const PipeShell& params);
 // Sweep a face along a wire with the Frenet mode. The reply has no history.
-Frame pipeRequest(std::uint64_t id, const TopoDS_Shape& spine, const TopoDS_Shape& profile);
+// With a tolerance the worker also applies Occt::finishHelix().
+Frame pipeRequest(std::uint64_t id, const TopoDS_Shape& spine, const TopoDS_Shape& profile,
+                  std::optional<double> finish = {});
 Frame thicknessRequest(std::uint64_t id, const TopoDS_Shape& source, const Shapes& faces,
                        const Offset& params);
 Frame generalFuseRequest(std::uint64_t id, const Shapes& operands, double fuzzy);
@@ -121,12 +149,21 @@ Frame defeaturingRequest(std::uint64_t id, const TopoDS_Shape& source, const Sha
 Frame prismUntilRequest(std::uint64_t id, const Shapes& named, const TopoDS_Shape& base,
                         const TopoDS_Shape& profile, const TopoDS_Shape& support,
                         const TopoDS_Shape& upTo, const gp_Dir& direction, int mode);
+// The named shapes supply the history and must contain the elements of the pieces.
+Frame rebuildRequest(std::uint64_t id, const Shapes& named, const Shapes& pieces, Part::Rebuild kind,
+                     const std::vector<double>& values);
+// The reply has no other result than the refined shape.
+Frame refineRequest(std::uint64_t id, const TopoDS_Shape& source);
+// Join steps of Part::FollowUp to an operation with history.
+void addSteps(Frame& input, int steps);
 
 // Plain operations return neither the history nor the inputs.
 Frame hiddenLinesRequest(std::uint64_t id, const TopoDS_Shape& shape,
                          const HLRAlgo_Projector& projector, const Part::HiddenLineOptions& options);
 Frame splitFlatRequest(std::uint64_t id, const Shapes& shapes, double fuzzy, bool keepInputs);
 Frame revolutionUntilRequest(std::uint64_t id, const Part::RevolutionUntil& params);
+Frame repairRequest(std::uint64_t id, Part::Repair kind, const Shapes& shapes,
+                    const std::vector<double>& values);
 
 // One pair per selected edge, in millimetres. The second value of a chamfer by angle is in radians.
 using Sizes = std::vector<std::pair<double, double>>;

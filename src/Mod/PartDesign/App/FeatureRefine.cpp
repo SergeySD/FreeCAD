@@ -99,6 +99,20 @@ bool FeatureRefine::onlyHaveRefined()
     Shape.setValue(result);
     return true;
 }
+
+Part::FollowUp FeatureRefine::refineAhead(int steps) const
+{
+    using Part::FollowUp;
+    if (steps & FollowUp::RefineSolid && singleSolidRuleMode() != SingleSolidRuleMode::Enforced) {
+        // getSolid() then returns the whole shape.
+        steps ^= FollowUp::RefineSolid | FollowUp::Refine;
+    }
+    if (!Refine.getValue()) {
+        steps &= ~(FollowUp::RefineSolid | FollowUp::Refine);
+    }
+    return FollowUp(steps | FollowUp::Orient);
+}
+
 TopoShape FeatureRefine::refineShapeIfActive(
     const TopoShape& oldShape,
     const RefineErrorPolicy onError

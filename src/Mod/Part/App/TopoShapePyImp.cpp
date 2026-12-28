@@ -96,6 +96,8 @@
 #include <Mod/Part/App/TopoShapeWirePy.h>
 
 #include "OCCError.h"
+#include "OcctIsolation.h"
+#include "ShapeRepair.h"
 #include "PartPyCXX.h"
 #include "ShapeMapHasher.h"
 #include "TopoShapeMapper.h"
@@ -287,6 +289,12 @@ PyObject* TopoShapePy::replaceShape(PyObject* args) const
     catch (const Py::Exception&) {
         return nullptr;
     }
+    catch (const OcctWorkerError&) {
+        throw;
+    }
+    catch (const Base::AbortException&) {
+        throw;
+    }
     catch (...) {
         PyErr_SetString(PartExceptionOCCError, "failed to replace shape");
         return nullptr;
@@ -304,6 +312,12 @@ PyObject* TopoShapePy::removeShape(PyObject* args) const
         return Py::new_reference_to(
             shape2pyshape(getTopoShapePtr()->removeElementShape(getPyShapes(l)))
         );
+    }
+    catch (const OcctWorkerError&) {
+        throw;
+    }
+    catch (const Base::AbortException&) {
+        throw;
     }
     catch (...) {
         PyErr_SetString(PartExceptionOCCError, "failed to remove shape");
@@ -1701,7 +1715,21 @@ PyObject* TopoShapePy::fix(PyObject* args)
     }
 
     try {
-        return Py_BuildValue("O", (getTopoShapePtr()->fix(prec, mintol, maxtol) ? Py_True : Py_False));
+        auto& shape = *getTopoShapePtr();
+        if (shape.isNull()) {
+            Py_RETURN_FALSE;
+        }
+        shape.setShape(
+            repair(Repair::Fix, {shape.getShape()}, {prec, mintol, maxtol}).shape,
+            /*resetElementMap=*/false
+        );
+        return PyBool_FromLong(shape.isValid());
+    }
+    catch (const OcctWorkerError&) {
+        throw;
+    }
+    catch (const Base::AbortException&) {
+        throw;
     }
     catch (...) {
         PyErr_SetString(PyExc_RuntimeError, "check failed, shape may be empty");

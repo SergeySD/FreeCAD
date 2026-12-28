@@ -38,6 +38,9 @@ struct Client
 
     Session* session = nullptr;
 
+    // Steps of Part::FollowUp for each operation with history.
+    int steps = 0;
+
     void checkCancellation() const;
     Frame exchange(const Frame& input) const;
     Result booleanOperation(const Shapes& operands, BooleanOp op, double fuzzy,
@@ -46,7 +49,13 @@ struct Client
     Result loft(const Shapes& named, const Shapes& profiles, const Loft& params) const;
     Result pipeShell(const Shapes& named, const TopoDS_Shape& spine, const Shapes& profiles,
                      const PipeShell& params) const;
-    Result pipe(const TopoDS_Shape& spine, const TopoDS_Shape& profile) const;
+    Result pipe(const TopoDS_Shape& spine, const TopoDS_Shape& profile,
+                std::optional<double> finish = {}) const;
+    Result rebuild(const Shapes& named, const Shapes& pieces, Part::Rebuild kind,
+                   const std::vector<double>& values) const;
+    Result refine(const TopoDS_Shape& source) const;
+    Part::RepairResult repair(Part::Repair kind, const Shapes& shapes,
+                              const std::vector<double>& values) const;
     Result thickness(const TopoDS_Shape& source, const Shapes& faces, const Offset& params) const;
     Result generalFuse(const Shapes& operands, double fuzzy) const;
     Result draft(const TopoDS_Shape& source, const Shapes& faces, const Draft& params) const;
@@ -65,6 +74,6 @@ struct Client
     Result fillet(const TopoDS_Shape& base, const Shapes& edges, const Sizes& radii) const;
 
 private:
-    Result compute(const Frame& input) const;
+    Result compute(Frame input) const;
 };
 }  // namespace OcctWorker

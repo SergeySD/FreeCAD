@@ -110,6 +110,7 @@ App::DocumentObjectExecReturn* FeaturePrimitive::execute(const TopoDS_Shape& pri
         }
         AddSubShape.setValue(primitiveShape);
 
+        const auto ahead = refineAhead(Part::FollowUp::RefineSolid);
         TopoShape boolOp(0);
         try {
             boolOp.makeElementBoolean(

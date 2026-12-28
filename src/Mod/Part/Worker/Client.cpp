@@ -215,8 +215,9 @@ namespace
 std::atomic<std::uint64_t> nextId {1};
 }
 
-Result Client::compute(const Frame& input) const
+Result Client::compute(Frame input) const
 {
+    addSteps(input, steps);
     try {
         auto result = decode(exchange(input), input);
         checkCancellation();
@@ -259,10 +260,32 @@ Result Client::pipeShell(const Shapes& named, const TopoDS_Shape& spine, const S
     return compute(pipeShellRequest(nextId.fetch_add(1), named, spine, profiles, params));
 }
 
-Result Client::pipe(const TopoDS_Shape& spine, const TopoDS_Shape& profile) const
+Result Client::pipe(const TopoDS_Shape& spine, const TopoDS_Shape& profile,
+                    std::optional<double> finish) const
 {
     checkCancellation();
-    return compute(pipeRequest(nextId.fetch_add(1), spine, profile));
+    return compute(pipeRequest(nextId.fetch_add(1), spine, profile, finish));
+}
+
+Result Client::rebuild(const Shapes& named, const Shapes& pieces, Part::Rebuild kind,
+                       const std::vector<double>& values) const
+{
+    checkCancellation();
+    return compute(rebuildRequest(nextId.fetch_add(1), named, pieces, kind, values));
+}
+
+Result Client::refine(const TopoDS_Shape& source) const
+{
+    checkCancellation();
+    return compute(refineRequest(nextId.fetch_add(1), source));
+}
+
+Part::RepairResult Client::repair(Part::Repair kind, const Shapes& shapes,
+                                  const std::vector<double>& values) const
+{
+    checkCancellation();
+    auto reply = compute(repairRequest(nextId.fetch_add(1), kind, shapes, values));
+    return {reply.extra.front().front(), std::move(*reply.followed.states)};
 }
 
 Result Client::thickness(const TopoDS_Shape& source, const Shapes& faces, const Offset& params) const

@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <memory>
+#include <stdexcept>
 #include <boost/crc.hpp>
 #include <sstream>
 #include <BinTools_ShapeSet.hxx>
@@ -28,6 +30,7 @@
 #include <BRepOffsetAPI_ThruSections.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepAlgo_Image.hxx>
+#include <BRepCheck_Analyzer.hxx>
 #include <BRepOffset_MakeOffset.hxx>
 #include <OSD_Parallel.hxx>
 #include <TopoDS_Compound.hxx>
@@ -110,8 +113,8 @@ bool isElement(const TopoDS_Shape& shape)
     return type == TopAbs_VERTEX || type == TopAbs_EDGE || type == TopAbs_FACE;
 }
 
-// A loose maker can add curves to the source edges. That moves the location numbers, but not the
-// shape numbers, and verifyGeometry() still compares the located geometry.
+// A loose maker or a joined refinement can add curves to the source edges. That moves the location
+// numbers, but not the shape numbers, and verifyGeometry() still compares the located geometry.
 bool sameReference(const Json& a, const Json& b, bool loose)
 {
     return a == b
@@ -315,7 +318,8 @@ bool isBoolean(const Json& op)
 bool isLoose(const Json& op)
 {
     return op == "wireOffset" || op == "loft" || op == "pipeShell" || op == "pipe" || op == "thickness"
-        || op == "generalFuse" || op == "draft" || op == "defeaturing" || op == "prismUntil";
+        || op == "generalFuse" || op == "draft" || op == "defeaturing" || op == "prismUntil"
+        || op == "rebuild";
 }
 
 // As FreeCAD does locally, treat a history failure of one source as no history.
@@ -432,6 +436,200 @@ struct NoHistory
 
 using Extra = std::function<std::vector<Shapes>()>;
 
+using Step = Part::FollowUpStep;
+
+// The steps that the client joined to an operation. They can add curves to the shared edges, so
+// they must run before the shape set collects the geometry.
+struct StepResults
+{
+    Json reply = Json::object();
+    TopoDS_Shape target;
+    std::unique_ptr<Part::Occt::RefineMaker> refined;
+    std::string error;
+
+    StepResults(const TopoDS_Shape& source, const TopoDS_Shape& result, int steps)
+    {
+        if (steps & Step::LimitTolerance) {
+            Part::Occt::limitInvalid(source, result);
+        }
+        // Without an answer the client does the step again if it needs it, and reports the failure.
+        const auto optional = [](const auto& step) {
+            try {
+                step();
+            }
+            catch (const Standard_Failure&) {
+            }
+        };
+        if (steps & Step::Check) {
+            optional([&] { reply["valid"] = BRepCheck_Analyzer(result).IsValid(); });
+        }
+        const auto bodies = Part::Occt::bodies(result);
+        std::vector<int> states;
+        if (steps & (Step::Orient | Step::RefineSolid)) {
+            optional([&] { states = Part::Occt::infiniteStates(bodies); });
+        }
+        if (steps & Step::Orient && states.size() == bodies.size()) {
+            reply["states"] = states;
+        }
+        if (steps & Step::Refine) {
+            target = result;
+        }
+        else if (steps & Step::RefineSolid && !states.empty()) {
+            target = bodies.front();
+            if (states.front() == TopAbs_IN) {
+                target.Reverse();
+            }
+        }
+        if (target.IsNull()) {
+            return;
+        }
+        try {
+            refined = std::make_unique<Part::Occt::RefineMaker>(target);
+            if (refined->Shape().IsNull()) {
+                throw Standard_Failure(nullShape);
+            }
+            optional([&] {
+                reply["refine"]["states"]
+                    = Part::Occt::infiniteStates(Part::Occt::bodies(refined->Shape()));
+            });
+        }
+        catch (const Standard_Failure& failure) {
+            refined.reset();
+            error = failure.GetMessageString();
+            error.resize(std::min<std::size_t>(error.size(), 1024));
+        }
+    }
+
+    // The operation succeeded, so it must not fail with its refinement. The client then refines alone.
+    bool dropRefine()
+    {
+        reply.erase("refine");
+        const bool dropped = !target.IsNull();
+        target.Nullify();
+        return dropped;
+    }
+
+    Json encode(BinTools_ShapeSet& set, MetadataBudget& budget) const
+    {
+        Json answers = reply;
+        if (target.IsNull()) {
+            return answers;
+        }
+        auto& data = answers["refine"];
+        data["source"] = reference(set, target);
+        data["error"] = error;
+        if (!refined) {
+            return answers;
+        }
+        const Table sources(target);
+        const Table outputs(refined->Shape());
+        data["shape"] = reference(set, refined->Shape());
+        data["sources"] = sources.encode(set, budget);
+        data["outputs"] = outputs.encode(set, budget);
+        Json rows = Json::array();
+        Json deleted = Json::array();
+        budget.charge(4ULL * sources.items.Extent());
+        for (int i = 1; i <= sources.items.Extent(); ++i) {
+            rows.push_back(outputs.targets(refined->Modified(sources.items(i)), budget, &set));
+            if (refined->IsDeleted(sources.items(i))) {
+                deleted.push_back(i);
+            }
+        }
+        data["modified"] = std::move(rows);
+        data["deleted"] = std::move(deleted);
+        auto& orphans = data["orphans"] = Json::array();
+        for (TopTools_DataMapOfShapeListOfShape::Iterator it(refined->images()); it.More(); it.Next()) {
+            if (!sources.items.Contains(it.Key())) {
+                for (auto& id : outputs.targets(it.Value(), budget, &set)) {
+                    orphans.push_back(std::move(id));
+                }
+            }
+        }
+        return answers;
+    }
+};
+
+Followed decodeSteps(BinTools_ShapeSet& set, const Json& data, const Result& result, int steps)
+{
+    Followed followed;
+    const auto states = [](const Json& value, const TopoDS_Shape& shape) {
+        require(value.is_array() && value.size() == Part::Occt::bodies(shape).size());
+        std::vector<int> found;
+        for (const auto& state : value) {
+            found.push_back(index(state, TopAbs_UNKNOWN, 0));
+        }
+        return found;
+    };
+    if (data.contains("valid")) {
+        require(steps & Step::Check);
+        followed.valid = data.at("valid").get<bool>();
+    }
+    if (data.contains("states")) {
+        require(steps & Step::Orient);
+        followed.states = states(data.at("states"), result.shape);
+    }
+    if (!data.contains("refine")) {
+        return followed;
+    }
+    require(steps & (Step::Refine | Step::RefineSolid));
+    const auto& reply = data.at("refine");
+    auto& refined = followed.refined.emplace();
+    refined.source = resolve(set, reply.at("source"));
+    refined.error = reply.at("error").get<std::string>();
+    require(refined.error.size() <= 1024);
+    if (steps & Step::Refine) {
+        require(refined.source.IsEqual(result.shape));
+    }
+    if (!reply.contains("shape")) {
+        return followed;
+    }
+    refined.shape = resolve(set, reply.at("shape"));
+    if (reply.contains("states")) {
+        refined.states = states(reply.at("states"), refined.shape);
+    }
+    const Table sources(refined.source);
+    const Table outputs(refined.shape);
+    sources.verify(set, reply.at("sources"));
+    outputs.verify(set, reply.at("outputs"));
+    const auto& rows = reply.at("modified");
+    require(rows.is_array() && rows.size() == std::size_t(sources.items.Extent()));
+    for (int i = 1; i <= sources.items.Extent(); ++i) {
+        const auto& source = sources.items(i);
+        refined.history.push_back({source, outputs.targets(rows[i - 1], &set), {},
+                                   outputs.items.Contains(source), false, {}});
+    }
+    for (const auto& id : reply.at("deleted")) {
+        refined.history[index(id, sources.items.Extent()) - 1].deleted = true;
+    }
+    refined.orphans = outputs.targets(reply.at("orphans"), &set);
+    return followed;
+}
+
+// Keep the message of OCCT for the operations that show it in FreeCAD.
+Frame modelFailure(const Frame& input, const Standard_Failure& error)
+{
+    auto reply = failure(input.id, Failure::Model);
+    const auto& op = input.metadata.at("operation");
+    if (op == "repair" || op == "rebuild") {
+        std::string message = error.GetMessageString();
+        message.resize(std::min<std::size_t>(message.size(), 1024));
+        reply.metadata["message"] = message;
+    }
+    return reply;
+}
+
+Frame refineOnly(const Frame& input, const TopoDS_Shape& base, const Table& sources)
+{
+    StepResults steps(base, base, index(input.metadata.at("then"), Step::All));
+    MetadataBudget budget;
+    BinTools_ShapeSet shared;
+    Json reply = {{"status", "OK"}, {"sourceCrc", sourceChecksum(input.geometry)}};
+    reply["base"] = reference(shared, base);
+    reply["sources"] = sources.encode(shared, budget);
+    reply["then"] = steps.encode(shared, budget);
+    return {input.id, std::move(reply), serialize(shared)};
+}
+
 template<class Maker>
 Frame finish(const Frame& input, const TopoDS_Shape& base, const Table& sources, Maker& maker,
              const BRepAlgo_Image* offsetImages = nullptr, const Extra& extra = {})
@@ -440,7 +638,11 @@ Frame finish(const Frame& input, const TopoDS_Shape& base, const Table& sources,
     if (result.IsNull()) {
         return failure(input.id, Failure::Model);
     }
-    try {
+    std::optional<StepResults> steps;
+    if (input.metadata.contains("then")) {
+        steps.emplace(base, result, index(input.metadata.at("then"), Step::All));
+    }
+    const auto write = [&]() -> Frame {
         MetadataBudget budget;
         budget.charge(70ULL * sources.items.Extent());
         Table outputs(result);
@@ -483,7 +685,26 @@ Frame finish(const Frame& input, const TopoDS_Shape& base, const Table& sources,
                 }
             }
         }
+        if (steps) {
+            reply["then"] = steps->encode(shared, budget);
+        }
         return {input.id, std::move(reply), serialize(shared)};
+    };
+    try {
+        try {
+            return write();
+        }
+        catch (const Standard_Failure&) {
+            if (!steps || !steps->dropRefine()) {
+                throw;
+            }
+        }
+        catch (const Error& error) {
+            if (error.code != Failure::Limit || !steps || !steps->dropRefine()) {
+                throw;
+            }
+        }
+        return write();
     }
     catch (const Standard_Failure&) {
         return failure(input.id, Failure::History);
@@ -650,7 +871,7 @@ gp_Dir direction(const Json& value)
 
 bool isPlain(const Json& op)
 {
-    return op == "hiddenLines" || op == "splitFlat" || op == "revolutionUntil";
+    return op == "hiddenLines" || op == "splitFlat" || op == "revolutionUntil" || op == "repair";
 }
 
 Json plainRefs(BinTools_ShapeSet& set, const Shapes& shapes)
@@ -694,6 +915,7 @@ Frame constructPlain(const Frame& input)
     deserialize(input.geometry, set);
     const auto shapes = plainShapes(set, data.at("shapes"));
     Shapes results;
+    std::vector<int> states;
     std::string message;
     OSD_Parallel::SetUseOcctThreads(Standard_True);
     try {
@@ -718,6 +940,14 @@ Frame constructPlain(const Frame& input)
             results = {Part::Occt::splitFlat(shapes, fuzzy, data.at("keepInputs").get<bool>(), message)};
             message.resize(std::min<std::size_t>(message.size(), 1024));
         }
+        else if (op == "repair") {
+            require(!shapes.empty());
+            auto found = Part::Occt::repair(
+                static_cast<Part::Repair>(index(data.at("kind"), int(Part::Repair::ToNurbs), 0)), shapes,
+                data.at("values").get<std::vector<double>>());
+            results = {found.shape};
+            states = std::move(found.states);
+        }
         else {
             require(shapes.size() >= 4);
             Part::RevolutionUntil params {
@@ -727,12 +957,12 @@ Frame constructPlain(const Frame& input)
             results = {Part::Occt::revolutionUntil(params)};
         }
     }
-    catch (const Standard_Failure&) {
-        return failure(input.id, Failure::Model);
+    catch (const Standard_Failure& error) {
+        return modelFailure(input, error);
     }
     return encodePlain(input.id,
                        {{"status", "OK"}, {"sourceCrc", sourceChecksum(input.geometry)},
-                        {"message", message}},
+                        {"message", message}, {"states", states}},
                        results);
 }
 
@@ -934,7 +1164,22 @@ Frame construct(const Frame& input, const TopoDS_Shape& base, const Table& sourc
         require(shapes[0].ShapeType() == TopAbs_WIRE);
         BRepOffsetAPI_MakePipe maker(TopoDS::Wire(shapes[0]), shapes[1], GeomFill_IsFrenet,
                                      Standard_False);
-        const NoHistory history {maker.Shape(), {}};
+        const auto& tolerance = data.at("finish");
+        const NoHistory history {tolerance.is_null() ? maker.Shape()
+                                                     : Part::Occt::finishHelix(maker.Shape(), tolerance),
+                                 {}};
+        return finish(input, base, sources, history);
+    }
+    if (op == "rebuild") {
+        require(base.ShapeType() == TopAbs_COMPOUND);
+        const auto kind = static_cast<Part::Rebuild>(index(data.at("kind"), int(Part::Rebuild::ShellFromWires), 0));
+        const int named = index(data.at("named"), base.NbChildren() - 1, 0);
+        const auto maker = Part::Occt::rebuild(kind, operandsAfter(base, named),
+                                               data.at("values").get<std::vector<double>>());
+        if (maker->Shape().IsNull()) {
+            return modelFailure(input, Standard_Failure(nullShape));
+        }
+        QuietHistory history(*maker);
         return finish(input, base, sources, history);
     }
     if (op == "thickness") {
@@ -1126,10 +1371,11 @@ Frame build(const Frame& input)
         verifyOperands(set, base, data.at("operands"));
     }
     try {
-        return construct(input, base, sources);
+        return data.at("operation") == "refine" ? refineOnly(input, base, sources)
+                                                : construct(input, base, sources);
     }
-    catch (const Standard_Failure&) {
-        return failure(input.id, Failure::Model);
+    catch (const Standard_Failure& error) {
+        return modelFailure(input, error);
     }
 }
 
@@ -1267,10 +1513,44 @@ Frame pipeShellRequest(std::uint64_t id, const Shapes& named, const TopoDS_Shape
     return encodeSource(id, compound(operands), std::move(data));
 }
 
-Frame pipeRequest(std::uint64_t id, const TopoDS_Shape& spine, const TopoDS_Shape& profile)
+Frame pipeRequest(std::uint64_t id, const TopoDS_Shape& spine, const TopoDS_Shape& profile,
+                  std::optional<double> finish)
 {
+    require(!finish || std::isfinite(*finish));
     return encodeSource(id, compound({spine, profile}),
-                        {{"operation", "pipe"}, {"operands", nullptr}});
+                        {{"operation", "pipe"}, {"finish", finish ? Json(*finish) : Json()},
+                         {"operands", nullptr}});
+}
+
+Frame rebuildRequest(std::uint64_t id, const Shapes& named, const Shapes& pieces, Part::Rebuild kind,
+                     const std::vector<double>& values)
+{
+    require(!pieces.empty());
+    auto operands = named;
+    operands.insert(operands.end(), pieces.begin(), pieces.end());
+    return encodeSource(id, compound(operands),
+                        {{"operation", "rebuild"}, {"kind", int(kind)}, {"values", values},
+                         {"named", named.size()}, {"operands", nullptr}});
+}
+
+Frame refineRequest(std::uint64_t id, const TopoDS_Shape& source)
+{
+    return encodeSource(id, source, {{"operation", "refine"}, {"then", int(Step::Refine)}});
+}
+
+void addSteps(Frame& input, int steps)
+{
+    if (steps != 0 && input.metadata.at("operation") != "refine"
+        && !isPlain(input.metadata.at("operation"))) {
+        input.metadata["then"] = steps;
+    }
+}
+
+Frame repairRequest(std::uint64_t id, Part::Repair kind, const Shapes& shapes,
+                    const std::vector<double>& values)
+{
+    require(!shapes.empty());
+    return encodePlain(id, {{"operation", "repair"}, {"kind", int(kind)}, {"values", values}}, shapes);
 }
 
 Frame thicknessRequest(std::uint64_t id, const TopoDS_Shape& source, const Shapes& faces,
@@ -1405,6 +1685,9 @@ Frame execute(const Frame& input)
     catch (const Standard_Failure&) {
         return failure(input.id, Failure::Invalid);
     }
+    catch (const std::out_of_range&) {
+        return failure(input.id, Failure::Invalid);
+    }
     catch (const Error& error) {
         return failure(input.id, error.code);
     }
@@ -1427,6 +1710,9 @@ try {
             const auto& message = data.at("message");
             require(message.is_string() && message.get_ref<const std::string&>().size() <= 1024);
             const auto& op = input.metadata.at("operation");
+            if (op == "repair" || op == "rebuild") {
+                throw Error(Failure::Model, message.get_ref<const std::string&>().c_str());
+            }
             if (op == "chamfer") {
                 throw Error(Failure::Model, "Chamfer construction failed");
             }
@@ -1481,15 +1767,38 @@ try {
         if (op == "revolutionUntil") {
             require(!shapes.front().IsNull());
         }
-        return {{}, {}, {}, {std::move(shapes)}, std::move(message)};
+        Followed followed;
+        if (op == "repair") {
+            followed.states.emplace();
+            for (const auto& state : data.at("states")) {
+                followed.states->push_back(index(state, TopAbs_UNKNOWN, 0));
+            }
+            if (input.metadata.at("kind") == int(Part::Repair::Classify)) {
+                require(followed.states->size() == input.metadata.at("shapes").size());
+            }
+            else if (input.metadata.at("kind") == int(Part::Repair::RemoveInternalWires)) {
+                require(followed.states->size() == 1);
+            }
+        }
+        return {{}, {}, {}, {std::move(shapes)}, std::move(message), std::move(followed)};
     }
-    const bool looseSource = isLoose(input.metadata.at("operation"));
+    const bool looseSource = isLoose(input.metadata.at("operation")) || input.metadata.contains("then");
     require(sameReference(data.at("base"), input.metadata.at("base"), looseSource));
     require(sameReferences(data.at("sources"), input.metadata.at("sources"), looseSource));
     BinTools_ShapeSet set;
     deserialize(reply.geometry, set);
+    if (input.metadata.at("operation") == "refine") {
+        Result result;
+        result.source = result.shape = resolve(set, data.at("base"));
+        Table sources(result.source);
+        verifyGeometry(input, sources);
+        sources.verify(set, data.at("sources"));
+        result.followed = decodeSteps(set, data.at("then"), result, input.metadata.at("then"));
+        require(result.followed.refined.has_value());
+        return result;
+    }
     Result result {resolve(set, data.at("base")), resolve(set, data.at("result")), {}, {},
-                   std::move(message)};
+                   std::move(message), {}};
     if (input.metadata.contains("operands")) {
         // Operand order determines both the cut argument and the FreeCAD tags.
         require(sameReferences(data.at("operands"), input.metadata.at("operands"), looseSource));
@@ -1502,7 +1811,7 @@ try {
     outputs.verify(set, data.at("outputs"));
     const auto& rows = data.at("history");
     require(rows.is_array() && rows.size() == std::size_t(sources.items.Extent()));
-    auto* loose = looseSource ? &set : nullptr;
+    auto* loose = isLoose(input.metadata.at("operation")) ? &set : nullptr;
     for (int i = 1; i <= sources.items.Extent(); ++i) {
         const auto& row = rows[i - 1];
         const auto& source = sources.items(i);
@@ -1561,6 +1870,9 @@ try {
                 shapes.push_back(resolve(set, ref));
             }
         }
+    }
+    if (input.metadata.contains("then")) {
+        result.followed = decodeSteps(set, data.at("then"), result, input.metadata.at("then"));
     }
     return result;
 }

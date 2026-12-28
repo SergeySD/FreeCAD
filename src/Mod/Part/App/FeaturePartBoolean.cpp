@@ -37,6 +37,7 @@
 
 #include "FeaturePartBoolean.h"
 #include "FeaturePartSection.h"
+#include "ShapeRepair.h"
 #include "TopoShapeOpCode.h"
 #include "modelRefine.h"
 
@@ -49,19 +50,20 @@ using namespace Part;
 
 namespace Part
 {
-void throwIfInvalidIfCheckModel(const TopoDS_Shape& shape)
+int checkModelStep()
 {
     Base::Reference<ParameterGrp> hGrp = App::GetApplication()
                                              .GetUserParameter()
                                              .GetGroup("BaseApp")
                                              ->GetGroup("Preferences")
                                              ->GetGroup("Mod/Part/Boolean");
+    return hGrp->GetBool("CheckModel", true) ? FollowUp::Check : FollowUp::None;
+}
 
-    if (hGrp->GetBool("CheckModel", true)) {
-        BRepCheck_Analyzer aChecker(shape);
-        if (!aChecker.IsValid()) {
-            throw Base::RuntimeError("Resulting shape is invalid");
-        }
+void throwIfInvalidIfCheckModel(const TopoDS_Shape& shape)
+{
+    if (checkModelStep() != FollowUp::None && !isValidResult(shape)) {
+        throw Base::RuntimeError("Resulting shape is invalid");
     }
 }
 
@@ -170,6 +172,7 @@ App::DocumentObjectExecReturn* Boolean::execute()
             tolerance.SetTools(tools);
             FCBRepAlgoAPIHelper::setAutoFuzzy(&tolerance);
 
+            const FollowUp next(checkModelStep() | (Refine.getValue() ? FollowUp::Refine : 0));
             TopoShape res(0);
             OcctWorker::boolean(
                 res,

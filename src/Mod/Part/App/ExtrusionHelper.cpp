@@ -27,7 +27,6 @@
 #include <Mod/Part/App/FCBRepAlgoAPI_Cut.h>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
-#include <BRepBuilderAPI_Sewing.hxx>
 #include <BRepGProp.hxx>
 #include <BRepOffsetAPI_MakeOffset.hxx>
 #include <BRepOffsetAPI_ThruSections.hxx>
@@ -43,13 +42,14 @@
 
 #include <Base/Console.h>
 #include <Base/Exception.h>
-#include <BRepClass3d_SolidClassifier.hxx>
 #include <ShapeFix_Wire.hxx>
 
 #include "ExtrusionHelper.h"
 #include "TopoShape.h"
 #include "BRepOffsetAPI_MakeOffsetFix.h"
 #include "OcctFaultHandler.h"
+#include "OcctIsolation.h"
+#include "ShapeRepair.h"
 #include "Geometry.h"
 
 #ifdef FC_USE_OCCT_WORKER
@@ -355,17 +355,19 @@ void ExtrusionHelper::makeDraft(
             }
         }
         else {  // no solid
-            BRepBuilderAPI_Sewing sewer;
-            sewer.SetTolerance(Precision::Confusion());
-            for (TopoDS_Shape& s : shells) {
-                sewer.Add(s);
-            }
-            sewer.Perform();
-            drafts.push_back(sewer.SewedShape());
+            drafts.push_back(
+                sew({shells.begin(), shells.end()}, {.tolerance = Precision::Confusion()})
+            );
         }
     }
     catch (Standard_Failure& e) {
         throw Base::RuntimeError(e.GetMessageString());
+    }
+    catch (const OcctWorkerError&) {
+        throw;
+    }
+    catch (const Base::AbortException&) {
+        throw;
     }
     catch (const Base::Exception& e) {
         throw Base::RuntimeError(e.what());

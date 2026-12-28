@@ -271,6 +271,7 @@ App::DocumentObjectExecReturn* Boolean::execute()
         }
         shapes.push_back(shape);
     }
+    const auto ahead = refineAhead();
     TopoShape result(baseTopShape);
 
     if (!tools.empty()) {

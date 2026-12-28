@@ -51,10 +51,8 @@
 #include <BRepBuilderAPI_GTransform.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
-#include <BRepBuilderAPI_MakeSolid.hxx>
 #include <BRepBuilderAPI_MakeVertex.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
-#include <BRepBuilderAPI_NurbsConvert.hxx>
 #include <BRepBuilderAPI_Sewing.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepCheck_Analyzer.hxx>
@@ -78,7 +76,6 @@
 #include <BRepPrimAPI_MakeRevol.hxx>
 #include <BRepPrimAPI_MakeTorus.hxx>
 #include <BRepTools.hxx>
-#include <BRepTools_ReShape.hxx>
 #include <BRepTools_ShapeSet.hxx>
 #include <BRepTools_WireExplorer.hxx>
 #include <BSplCLib.hxx>
@@ -127,8 +124,6 @@
 #include <ShapeAnalysis_FreeBoundsProperties.hxx>
 #include <ShapeExtend_Explorer.hxx>
 #include <ShapeFix_Shape.hxx>
-#include <ShapeUpgrade_RemoveInternalWires.hxx>
-#include <ShapeUpgrade_ShellSewing.hxx>
 #include <Standard_Failure.hxx>
 #include <Standard_Version.hxx>
 #include <STEPControl_Reader.hxx>
@@ -182,6 +177,7 @@
 #include "modelRefine.h"
 #include "PartPyCXX.h"
 #include "ProgressIndicator.h"
+#include "ShapeRepair.h"
 #include "Tools.h"
 #include "TopoShape.h"
 #include "TopoShapeCompoundPy.h"
@@ -2846,21 +2842,7 @@ TopoDS_Shape TopoShape::makeOffsetShape(
     sewTool.Add(res);
     sewTool.Perform();  // Perform Sewing
 
-    TopoDS_Shape outputShape = sewTool.SewedShape();
-    if ((outputShape.ShapeType() == TopAbs_SHELL) && (outputShape.Closed())) {
-        BRepBuilderAPI_MakeSolid solidMaker(TopoDS::Shell(outputShape));
-        if (solidMaker.IsDone()) {
-            TopoDS_Solid temp = solidMaker.Solid();
-            // contrary to the occ docs the return value OrientCloseSolid doesn't
-            // indicate whether the shell was open or not. It returns true with an
-            // open shell and we end up with an invalid solid.
-            if (BRepLib::OrientClosedSolid(temp)) {
-                outputShape = temp;
-            }
-        }
-    }
-
-    return outputShape;
+    return Occt::solidFromClosedShell(sewTool.SewedShape());
 }
 
 TopoDS_Shape TopoShape::makeOffset2D(
@@ -3357,8 +3339,7 @@ TopoDS_Shape TopoShape::toNurbs() const
         throw Standard_Failure("Cannot convert null shape to NURBS");
     }
 
-    BRepBuilderAPI_NurbsConvert mkNurbs(this->_Shape);
-    return mkNurbs.Shape();
+    return repair(Repair::ToNurbs, {this->_Shape}).shape;
 }
 
 TopoDS_Shape TopoShape::replaceShape(const std::vector<std::pair<TopoDS_Shape, TopoDS_Shape>>& s) const
@@ -3382,11 +3363,7 @@ TopoDS_Shape TopoShape::removeShape(const std::vector<TopoDS_Shape>& s) const
 
 void TopoShape::sewShape(double tolerance)
 {
-    BRepBuilderAPI_Sewing sew(tolerance);
-    sew.Load(this->_Shape);
-    sew.Perform();
-
-    this->_Shape = sew.SewedShape();
+    this->_Shape = sew({this->_Shape}, {.tolerance = tolerance, .load = true});
 }
 
 bool TopoShape::fix()
@@ -3448,52 +3425,17 @@ bool TopoShape::fix(double precision, double mintol, double maxtol)
         return false;
     }
 
-    TopAbs_ShapeEnum type = this->_Shape.ShapeType();
-
-    ShapeFix_Shape fix(this->_Shape);
-    fix.SetPrecision(precision);
-    fix.SetMinTolerance(mintol);
-    fix.SetMaxTolerance(maxtol);
-
-    fix.Perform();
-
-    if (type == TopAbs_SOLID) {
-        // fix.FixEdgeTool();
-        fix.FixWireTool()->Perform();
-        fix.FixFaceTool()->Perform();
-        fix.FixShellTool()->Perform();
-        fix.FixSolidTool()->Perform();
-        this->_Shape = fix.FixSolidTool()->Shape();
-    }
-    else if (type == TopAbs_SHELL) {
-        fix.FixWireTool()->Perform();
-        fix.FixFaceTool()->Perform();
-        fix.FixShellTool()->Perform();
-        this->_Shape = fix.FixShellTool()->Shape();
-    }
-    else if (type == TopAbs_FACE) {
-        fix.FixWireTool()->Perform();
-        fix.FixFaceTool()->Perform();
-        this->_Shape = fix.Shape();
-    }
-    else if (type == TopAbs_WIRE) {
-        fix.FixWireTool()->Perform();
-        this->_Shape = fix.Shape();
-    }
-    else {
-        this->_Shape = fix.Shape();
-    }
+    // The filling needs the edges of its boundary itself, not copies of them.
+    this->_Shape = Occt::repair(Repair::Fix, {this->_Shape}, {precision, mintol, maxtol}).shape;
 
     return isValid();
 }
 
 bool TopoShape::removeInternalWires(double minArea)
 {
-    ShapeUpgrade_RemoveInternalWires fix(this->_Shape);
-    fix.MinArea() = minArea;
-    bool ok = fix.Perform() ? true : false;
-    this->_Shape = fix.GetResult();
-    return ok;
+    const auto result = repair(Repair::RemoveInternalWires, {this->_Shape}, {minArea});
+    this->_Shape = result.shape;
+    return result.states.front() != 0;
 }
 
 TopoDS_Shape TopoShape::removeSplitter() const
@@ -3502,96 +3444,7 @@ TopoDS_Shape TopoShape::removeSplitter() const
         throw Standard_Failure("Cannot remove splitter from empty shape");
     }
 
-    if (_Shape.ShapeType() == TopAbs_SOLID) {
-        const TopoDS_Solid& solid = TopoDS::Solid(_Shape);
-        BRepBuilderAPI_MakeSolid mkSolid;
-        TopExp_Explorer it;
-        for (it.Init(solid, TopAbs_SHELL); it.More(); it.Next()) {
-            const TopoDS_Shell& currentShell = TopoDS::Shell(it.Current());
-            ModelRefine::FaceUniter uniter(currentShell);
-            if (uniter.process()) {
-                if (uniter.isModified()) {
-                    const TopoDS_Shell& newShell = uniter.getShell();
-                    mkSolid.Add(newShell);
-                }
-                else {
-                    mkSolid.Add(currentShell);
-                }
-            }
-            else {
-                throw Standard_Failure("Removing splitter failed");
-                return _Shape;
-            }
-        }
-        return mkSolid.Solid();
-    }
-    else if (_Shape.ShapeType() == TopAbs_SHELL) {
-        const TopoDS_Shell& shell = TopoDS::Shell(_Shape);
-        ModelRefine::FaceUniter uniter(shell);
-        if (uniter.process()) {
-            return uniter.getShell();
-        }
-        else {
-            throw Standard_Failure("Removing splitter failed");
-        }
-    }
-    else if (_Shape.ShapeType() == TopAbs_COMPOUND) {
-        BRep_Builder builder;
-        TopoDS_Compound comp;
-        builder.MakeCompound(comp);
-
-        TopExp_Explorer xp;
-        // solids
-        for (xp.Init(_Shape, TopAbs_SOLID); xp.More(); xp.Next()) {
-            const TopoDS_Solid& solid = TopoDS::Solid(xp.Current());
-            BRepTools_ReShape reshape;
-            TopExp_Explorer it;
-            for (it.Init(solid, TopAbs_SHELL); it.More(); it.Next()) {
-                const TopoDS_Shell& currentShell = TopoDS::Shell(it.Current());
-                ModelRefine::FaceUniter uniter(currentShell);
-                if (uniter.process()) {
-                    if (uniter.isModified()) {
-                        const TopoDS_Shell& newShell = uniter.getShell();
-                        reshape.Replace(currentShell, newShell);
-                    }
-                }
-            }
-            builder.Add(comp, reshape.Apply(solid));
-        }
-        // free shells
-        for (xp.Init(_Shape, TopAbs_SHELL, TopAbs_SOLID); xp.More(); xp.Next()) {
-            const TopoDS_Shell& shell = TopoDS::Shell(xp.Current());
-            ModelRefine::FaceUniter uniter(shell);
-            if (uniter.process()) {
-                builder.Add(comp, uniter.getShell());
-            }
-        }
-        // the rest
-        for (xp.Init(_Shape, TopAbs_FACE, TopAbs_SHELL); xp.More(); xp.Next()) {
-            if (!xp.Current().IsNull()) {
-                builder.Add(comp, xp.Current());
-            }
-        }
-        for (xp.Init(_Shape, TopAbs_WIRE, TopAbs_FACE); xp.More(); xp.Next()) {
-            if (!xp.Current().IsNull()) {
-                builder.Add(comp, xp.Current());
-            }
-        }
-        for (xp.Init(_Shape, TopAbs_EDGE, TopAbs_WIRE); xp.More(); xp.Next()) {
-            if (!xp.Current().IsNull()) {
-                builder.Add(comp, xp.Current());
-            }
-        }
-        for (xp.Init(_Shape, TopAbs_VERTEX, TopAbs_EDGE); xp.More(); xp.Next()) {
-            if (!xp.Current().IsNull()) {
-                builder.Add(comp, xp.Current());
-            }
-        }
-
-        return TopoDS_Shape(std::move(comp));
-    }
-
-    return _Shape;
+    return repair(Repair::RemoveSplitter, {_Shape}).shape;
 }
 
 void TopoShape::getDomains(std::vector<Domain>& domains) const
@@ -4117,12 +3970,7 @@ TopoDS_Shape TopoShape::makeShell(const TopoDS_Shape& input) const
             }
         }
 
-        shape = shell;
-        BRepCheck_Analyzer check(shell);
-        if (!check.IsValid()) {
-            ShapeUpgrade_ShellSewing sewShell;
-            shape = sewShell.ApplySewing(shell);
-        }
+        shape = sewInvalidShell(shell);
 
         if (shape.IsNull()) {
             return input;

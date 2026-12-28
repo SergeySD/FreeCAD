@@ -69,12 +69,29 @@
 #include <TopTools_DataMapOfIntegerListOfShape.hxx>
 #include <TopTools_DataMapOfIntegerShape.hxx>
 
-#include <Base/Console.h>
-
 #include "modelRefine.h"
+
+// The OCCT worker compiles this file without FreeCAD.
+#ifdef FCOW_BUILD
+# include <iostream>
+#else
+# include <Base/Console.h>
+#endif
 
 
 using namespace ModelRefine;
+
+namespace
+{
+void report(const std::string& message)
+{
+#ifdef FCOW_BUILD
+    std::cerr << message;
+#else
+    Base::Console().message("{}", message);
+#endif
+}
+}  // namespace
 
 
 void ModelRefine::getFaceEdges(const TopoDS_Face& face, EdgeVectorType& edges)
@@ -1049,12 +1066,12 @@ bool FaceTypedBSpline::isEqual(const TopoDS_Face& faceOne, const TopoDS_Face& fa
         else {
             stream << "FaceTypedBSpline::isEqual: Unknown OCC Error" << std::endl;
         }
-        Base::Console().message("{}", stream.str());
+        report(stream.str());
     }
     catch (...) {
         std::ostringstream stream;
         stream << "FaceTypedBSpline::isEqual: Unknown Error" << std::endl;
-        Base::Console().message("{}", stream.str());
+        report(stream.str());
     }
 
     return false;
@@ -1157,13 +1174,10 @@ std::vector<FaceVectorType> FaceTypedBSpline::splitEqual(const FaceVectorType& f
     }
     catch (Standard_Failure& e) {
         auto* exStr = e.GetMessageString();
-        Base::Console().message(
-            "FaceTypedBSpline::splitEqual: OCC Error: {}\n",
-            exStr ? exStr : "Unknown"
-        );
+        report(std::string("FaceTypedBSpline::splitEqual: OCC Error: ") + (exStr ? exStr : "Unknown") + "\n");
     }
     catch (...) {
-        Base::Console().message("FaceTypedBSpline::splitEqual: Unknown Error\n");
+        report("FaceTypedBSpline::splitEqual: Unknown Error\n");
     }
     return {};
 }

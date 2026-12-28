@@ -24,15 +24,12 @@
 
 #include <limits>
 
-#include <BRepAlgo.hxx>
 #include <BRepFilletAPI_MakeChamfer.hxx>
 #include <TopExp.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Edge.hxx>
 #include <TopTools_IndexedDataMapOfShapeListOfShape.hxx>
 #include <TopTools_ListOfShape.hxx>
-#include <ShapeFix_Shape.hxx>
-#include <ShapeFix_ShapeTolerance.hxx>
 #include <Standard_Version.hxx>
 
 
@@ -174,6 +171,7 @@ App::DocumentObjectExecReturn* Chamfer::execute()
     if (static_cast<Part::ChamferType>(chamferType) == Part::ChamferType::distanceAngle) {
         size2 = angle;
     }
+    const auto ahead = refineAhead(Part::FollowUp::Refine | Part::FollowUp::LimitTolerance);
     try {
         TopoShape shape(0);
         const auto type = static_cast<Part::ChamferType>(chamferType);
@@ -200,16 +198,8 @@ App::DocumentObjectExecReturn* Chamfer::execute()
             );
         }
 
-        TopTools_ListOfShape aLarg;
-        aLarg.Append(TopShape.getShape());
-        if (!BRepAlgo::IsValid(aLarg, shape.getShape(), Standard_False, Standard_False)) {
-            ShapeFix_ShapeTolerance aSFT;
-            aSFT.LimitTolerance(
-                shape.getShape(),
-                Precision::Confusion(),
-                Precision::Confusion(),
-                TopAbs_SHAPE
-            );
+        if (!isolated || !ahead.includes(Part::FollowUp::LimitTolerance)) {
+            Part::Occt::limitInvalid(TopShape.getShape(), shape.getShape());
         }
 
         const TopoShape candidate = shape;

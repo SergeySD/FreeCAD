@@ -809,6 +809,7 @@ App::DocumentObjectExecReturn* FeatureExtrude::buildExtrusion(ExtrudeOptions opt
             prism.Tag = -this->getID();
 
             // Let's call algorithm computing a fuse operation:
+            const auto ahead = refineAhead();
             TopoShape result(0, getDocument()->getStringHasher());
             try {
                 result.makeElementBoolean(

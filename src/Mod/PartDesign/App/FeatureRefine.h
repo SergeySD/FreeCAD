@@ -24,6 +24,7 @@
 
 #pragma once
 
+#include <Mod/Part/App/ShapeRepair.h>
 #include "Feature.h"
 
 /// Base class of all features that can be refined PartDesign
@@ -63,6 +64,10 @@ protected:
      * computation is necessary.
      */
     bool onlyHaveRefined();
+
+    /// Join the refinement and the search for the orientation to the next operation. Keep the return
+    /// value until the feature has its final shape. RefineSolid is for callers that refine getSolid().
+    Part::FollowUp refineAhead(int steps = Part::FollowUp::Refine) const;
     TopoShape refineShapeIfActive(
         const TopoShape& oldShape,
         const RefineErrorPolicy onError = RefineErrorPolicy::Warn

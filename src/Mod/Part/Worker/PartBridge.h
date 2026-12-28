@@ -13,6 +13,7 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QThread>
+#include <algorithm>
 #include <cstring>
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
@@ -20,6 +21,7 @@
 #include <Geom2d_Curve.hxx>
 #include <Geom_Surface.hxx>
 #include <NCollection_IndexedMap.hxx>
+#include <Standard_Failure.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
@@ -31,12 +33,18 @@
 namespace OcctWorker
 {
 enum class Operation { Fillet, Chamfer, Boolean, Offset, Extrusion, Loft, Pipe, Thickness,
-                       Projection, Draft, Defeaturing, UpTo };
+                       Projection, Draft, Defeaturing, UpTo, Refine, Repair };
 
 // One policy for both Part and PartDesign, fixed when Part is loaded.
 PartExport bool enabled(Operation operation);
 
 PartExport Session* applicationSession();
+
+// The Part::FollowUp scope of this thread: the steps for the next request, and where its answers go.
+PartExport int followUpSteps();
+PartExport void remember(const Result& reply);
+// Take the joined refinement of this shape or request it. The source becomes the decoded copy.
+PartExport std::optional<Refined> refine(Part::TopoShape& source);
 
 // Work in the background does not block the user, and TechDraw expects long runs there.
 constexpr int backgroundTimeoutMs = 600000;
@@ -46,6 +54,11 @@ inline Client applicationClient()
     const QDir home(QString::fromStdString(App::Application::getHomePath()));
     Client client {home.filePath(QStringLiteral("bin/FreeCADOcctWorker"))};
     client.session = applicationSession();
+    client.steps = followUpSteps();
+    if (client.steps & (Part::FollowUpStep::Refine | Part::FollowUpStep::RefineSolid)) {
+        // Two requests would have 30 s each. The watchdog of the worker ends one after 60 s.
+        client.timeoutMs = 55000;
+    }
     const auto* app = QCoreApplication::instance();
     if (app && QThread::currentThread() != app->thread()) {
         // The progress bar belongs to another operation.
@@ -89,6 +102,37 @@ private:
 
     const std::vector<OcctWorker::History>& rows;
     NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> indices;
+};
+
+// MapperSewing and MapperFill define only one of the two functions. The other one repeats the last
+// result, and the element names of saved documents depend on that.
+class RebuildMapper final: public Part::TopoShape::Mapper
+{
+public:
+    explicit RebuildMapper(const std::vector<OcctWorker::History>& history)
+        : rows(history)
+        , fill(std::ranges::any_of(history, [](const auto& row) { return !row.generated.empty(); }))
+    {}
+
+    const OcctWorker::Shapes& modified(const TopoDS_Shape& source) const override
+    {
+        if (!fill) {
+            _res = rows.modified(source);
+        }
+        return _res;
+    }
+
+    const OcctWorker::Shapes& generated(const TopoDS_Shape& source) const override
+    {
+        if (fill) {
+            _res = rows.generated(source);
+        }
+        return _res;
+    }
+
+private:
+    HistoryMapper rows;
+    bool fill;
 };
 
 // Do not repeat an operation that may have killed the child in FreeCAD.
@@ -136,6 +180,7 @@ inline void dressUp(
         candidate.makeShapeWithElementMap(reply.shape, history, {source}, op);
         Base::Console().log("OCCT worker: {} reply received\n", caller);
         client.checkCancellation();
+        remember(reply);
         result = candidate;
     }
     catch (const Error& error) {
@@ -172,6 +217,7 @@ inline void rebind(std::vector<Part::TopoShape>& inputs, const Result& reply)
 }
 
 // Rebind each input to its decoded copy, then write the named shape to result.
+template<class Mapper = HistoryMapper>
 inline void publish(
     Part::TopoShape& result,
     std::vector<Part::TopoShape>& inputs,
@@ -183,11 +229,12 @@ inline void publish(
 )
 {
     rebind(inputs, reply);
-    const HistoryMapper history(reply.history);
+    const Mapper history(reply.history);
     Part::TopoShape candidate(result.Tag, result.Hasher);
     candidate.makeShapeWithElementMap(reply.shape, history, inputs, op, policy);
     Base::Console().log("OCCT worker: {} reply received\n", caller);
     client.checkCancellation();
+    remember(reply);
     result = candidate;
 }
 
@@ -340,16 +387,52 @@ inline Result pipeShell(
     }
 }
 
-inline TopoDS_Shape pipe(const TopoDS_Shape& spine, const TopoDS_Shape& profile, const char* caller)
+// With a tolerance the result is ready for a Boolean, as Occt::finishHelix() leaves it.
+inline TopoDS_Shape pipe(
+    const TopoDS_Shape& spine,
+    const TopoDS_Shape& profile,
+    const char* caller,
+    std::optional<double> finish = {}
+)
 {
     try {
         const auto client = applicationClient();
-        const auto reply = client.pipe(spine, profile);
+        const auto reply = client.pipe(spine, profile, finish);
         Base::Console().log("OCCT worker: {} reply received\n", caller);
         client.checkCancellation();
         return reply.shape;
     }
     catch (const Error& error) {
+        raise(error);
+    }
+}
+
+// The named inputs contain the elements of the pieces.
+inline bool rebuild(
+    Part::TopoShape& result,
+    std::vector<Part::TopoShape>& inputs,
+    const Shapes& pieces,
+    Part::Rebuild kind,
+    const std::vector<double>& values,
+    const char* caller,
+    const char* op,
+    Part::ElementMapPolicy policy = Part::ElementMapPolicy::Propagate
+)
+{
+    try {
+        const auto client = applicationClient();
+        const auto reply = client.rebuild(plainShapes(inputs), pieces, kind, values);
+        publish<RebuildMapper>(result, inputs, client, reply, caller, op, policy);
+        return true;
+    }
+    catch (const Error& error) {
+        if (error.code == Failure::Limit) {
+            Base::Console().warning("The model is too large for the OCCT worker: {}\n", caller);
+            return false;
+        }
+        if (error.code == Failure::Model) {
+            throw Standard_Failure(error.what());
+        }
         raise(error);
     }
 }
@@ -434,6 +517,7 @@ void single(
         if (!reply.message.empty()) {
             Base::Console().error("{}\n", reply.message);
         }
+        remember(reply);
         result = candidate;
     }
     catch (const Error& error) {

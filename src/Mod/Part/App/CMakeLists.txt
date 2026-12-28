@@ -575,6 +575,10 @@ SET(Part_SRCS
     OcctAlgo.h
     OcctIsolation.cpp
     OcctIsolation.h
+    OcctRepair.cpp
+    OcctRepair.h
+    ShapeRepair.cpp
+    ShapeRepair.h
     ShapeAnalysis_FreeBoundsFix.cpp
     ShapeAnalysis_FreeBoundsFix.h
     BSplineCurveBiArcs.cpp
@@ -667,7 +671,7 @@ target_link_libraries(Part ${Part_LIBS})
 if(TARGET OcctWorkerClient)
     target_link_libraries(Part OcctWorkerClient)
     set_property(SOURCE AppPart.cpp CrossSection.cpp ExtrusionHelper.cpp FeatureChamfer.cpp FeatureFillet.cpp
-        FeaturePartBoolean.cpp FeaturePartFuse.cpp OcctIsolation.cpp TopoShapeExpansion.cpp
+        FeaturePartBoolean.cpp FeaturePartFuse.cpp OcctIsolation.cpp ShapeRepair.cpp TopoShapeExpansion.cpp
         APPEND PROPERTY COMPILE_DEFINITIONS FC_USE_OCCT_WORKER)
     add_dependencies(Part FreeCADOcctWorker)
 endif()

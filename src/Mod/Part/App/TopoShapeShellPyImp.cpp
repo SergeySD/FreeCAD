@@ -23,7 +23,6 @@
  ***************************************************************************/
 
 #include <BRep_Builder.hxx>
-#include <BRepCheck_Analyzer.hxx>
 #include <BRepGProp.hxx>
 #include <BRepPrimAPI_MakeHalfSpace.hxx>
 #include <GProp_GProps.hxx>
@@ -31,7 +30,6 @@
 #include <TopoDS.hxx>
 #include <TopoDS_Shell.hxx>
 #include <ShapeAnalysis_Shell.hxx>
-#include <ShapeUpgrade_ShellSewing.hxx>
 
 
 #include <Base/GeometryPyCXX.h>
@@ -39,6 +37,7 @@
 
 #include "OCCError.h"
 #include "PartPyCXX.h"
+#include "ShapeRepair.h"
 #include "Tools.h"
 #include "TopoShapeCompoundPy.h"
 #include "TopoShapeCompoundPy.h"
@@ -112,11 +111,10 @@ PyObject* TopoShapeShellPy::add(PyObject* args)
         const auto& sh = shape.getShape();
         if (!sh.IsNull()) {
             builder.Add(shell, sh);
-            BRepCheck_Analyzer check(shell);
             getTopoShapePtr()->mapSubElement(shape);
-            if (!check.IsValid()) {
-                ShapeUpgrade_ShellSewing sewShell;
-                getTopoShapePtr()->setShape(sewShell.ApplySewing(shell));
+            const auto sewn = sewInvalidShell(shell);
+            if (!sewn.IsEqual(shell)) {
+                getTopoShapePtr()->setShape(sewn);
             }
         }
         else {

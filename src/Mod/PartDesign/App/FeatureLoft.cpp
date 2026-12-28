@@ -22,8 +22,6 @@
  *                                                                         *
  ***************************************************************************/
 
-#include <BRepBuilderAPI_Sewing.hxx>
-#include <BRepClass3d_SolidClassifier.hxx>
 #include <TopoDS.hxx>
 #include <Precision.hxx>
 
@@ -341,19 +339,16 @@ App::DocumentObjectExecReturn* Loft::execute()
         }
 
         if (!front.isNull() || !back.isNull()) {
-            BRepBuilderAPI_Sewing sewer;
-            sewer.SetTolerance(Precision::Confusion());
+            std::vector<TopoDS_Shape> pieces;
             if (!front.isNull()) {
-                sewer.Add(front.getShape());
+                pieces.push_back(front.getShape());
             }
             if (!back.isNull()) {
-                sewer.Add(back.getShape());
+                pieces.push_back(back.getShape());
             }
             for (auto& s : shells) {
-                sewer.Add(s.getShape());
+                pieces.push_back(s.getShape());
             }
-
-            sewer.Perform();
 
             if (!front.isNull()) {
                 shells.push_back(front);
@@ -362,10 +357,12 @@ App::DocumentObjectExecReturn* Loft::execute()
                 shells.push_back(back);
             }
             // equivalent of the removed: result = result.makeElementShape(sewer,shells);
-            result = result.makeShapeWithElementMap(
-                sewer.SewedShape(),
-                Part::MapperSewing(sewer),
+            const Part::FollowUp orientation(Part::FollowUp::Orient);
+            Part::sewNamed(
+                result,
                 shells,
+                pieces,
+                {.tolerance = Precision::Confusion()},
                 Part::OpCodes::Sewing
             );
         }
@@ -380,9 +377,7 @@ App::DocumentObjectExecReturn* Loft::execute()
         for (auto& s : shapes) {
             // build the solid
             s = s.makeElementSolid();
-            BRepClass3d_SolidClassifier SC(s.getShape());
-            SC.PerformInfinitePoint(Precision::Confusion());
-            if (SC.State() == TopAbs_IN) {
+            if (Part::isInsideOut(s.getShape())) {
                 s.setShape(s.getShape().Reversed(), false);
             }
         }
@@ -412,6 +407,7 @@ App::DocumentObjectExecReturn* Loft::execute()
         }
 
         result.Tag = -getID();
+        const auto ahead = refineAhead();
         TopoShape boolOp(0, getDocument()->getStringHasher());
         try {
             boolOp.makeElementBoolean(

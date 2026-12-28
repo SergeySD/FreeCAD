@@ -40,7 +40,6 @@
 #include <BRepAlgoAPI_Defeaturing.hxx>
 #include <BRepBndLib.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
-#include <BRepCheck_Analyzer.hxx>
 #include <BRepFill.hxx>
 #include <BRepFill_Generator.hxx>
 #include <BRepTools.hxx>
@@ -83,7 +82,6 @@
 #include <ShapeAnalysis_FreeBounds.hxx>
 #include <ShapeBuild_ReShape.hxx>
 #include <ShapeConstruct_Curve.hxx>
-#include <ShapeUpgrade_ShellSewing.hxx>
 #include <TopTools_HSequenceOfShape.hxx>
 #include <ShapeFix_Shape.hxx>
 #include <ShapeFix_ShapeTolerance.hxx>
@@ -108,6 +106,7 @@
 #include "BRepOffsetAPI_MakeOffsetFix.h"
 #include "ProgressIndicator.h"
 #include "ShapeAnalysis_FreeBoundsFix.h"
+#include "ShapeRepair.h"
 
 #include <App/ElementMap.h>
 #include <App/ElementNamingUtils.h>
@@ -193,6 +192,10 @@ bool enabled(Operation operation)
             return mode == "defeaturing";
         case Operation::UpTo:
             return mode == "upto";
+        case Operation::Refine:
+            return mode == "refine";
+        case Operation::Repair:
+            return mode == "repair";
     }
     return false;
 }
@@ -2786,32 +2789,14 @@ TopoShape& TopoShape::makeElementOffset(
 
     // still had to sew. not using the passed in parameter for sew.
     // Sew has it's own default tolerance. Opinions?
-    BRepBuilderAPI_Sewing sewTool;
-    sewTool.Add(shape.getShape());
-    sewTool.Add(perimeterCompound.getShape());
-    sewTool.Add(res.getShape());
-    sewTool.Perform();  // Perform Sewing
-
-    TopoDS_Shape outputShape = sewTool.SewedShape();
-    if ((outputShape.ShapeType() == TopAbs_SHELL) && (outputShape.Closed())) {
-        BRepBuilderAPI_MakeSolid solidMaker(TopoDS::Shell(outputShape));
-        if (solidMaker.IsDone()) {
-            TopoDS_Solid temp = solidMaker.Solid();
-            // contrary to the occ docs the return value OrientCloseSolid doesn't
-            // indicate whether the shell was open or not. It returns true with an
-            // open shell and we end up with an invalid solid.
-            if (BRepLib::OrientClosedSolid(temp)) {
-                outputShape = temp;
-            }
-        }
-    }
-
-    shapes.clear();
-    shapes.push_back(shape);
-    shapes.push_back(res);
-    shapes.push_back(perimeterCompound);
     TopoShape candidate(Tag, Hasher);
-    candidate.makeShapeWithElementMap(outputShape, MapperSewing(sewTool), shapes, op);
+    sewNamed(
+        candidate,
+        {shape, res, perimeterCompound},
+        {shape.getShape(), perimeterCompound.getShape(), res.getShape()},
+        {.solid = true},
+        op
+    );
 #ifdef FC_USE_OCCT_WORKER
     if (isolated && Base::Sequencer().wasCanceled()) {
         throw Base::AbortException("User aborted");
@@ -4225,9 +4210,9 @@ TopoShape& TopoShape::makeElementSolid(const TopoShape& shape, const char* op)
 
         makeElementShape(mkSolid, shape, op);
 
-        TopoDS_Solid solid = TopoDS::Solid(_Shape);
-        BRepLib::OrientClosedSolid(solid);
-        setShape(solid, false);
+        if (isInsideOut(_Shape)) {
+            setShape(_Shape.Reversed(), false);
+        }
     }
     else if (count == 1) {
         BRepBuilderAPI_MakeSolid mkSolid(compsolid);
@@ -5466,6 +5451,25 @@ TopoShape& TopoShape::makeElementRefine(const TopoShape& shape, const char* op, 
     }
     bool closed = shape.isClosed();
     try {
+#ifdef FC_USE_OCCT_WORKER
+        FollowUp scope;  // Keep the orientations of the reply
+        TopoShape source(shape);
+        if (const auto reply = OcctWorker::refine(source)) {
+            const auto& refined = *reply;
+            GenericShapeMapper mapper;
+            for (const auto& row : refined.history) {
+                mapper.insert(MappingStatus::Modified, row.source, row.modified);
+            }
+            // Only the targets of these images matter. No element has the whole source as its key.
+            mapper.insert(MappingStatus::Modified, source.getShape(), refined.orphans);
+            mapper.init(source, refined.shape);
+            TopoShape candidate(Tag, Hasher);
+            candidate.makeShapeWithElementMap(refined.shape, mapper, {source}, op);
+            candidate.fixSolidOrientation();
+            *this = candidate.isClosed() == closed ? candidate : shape;
+            return *this;
+        }
+#endif
         MyRefineMaker mkRefine(shape.getShape());
         GenericShapeMapper mapper;
         mkRefine.populate(mapper);
@@ -6275,13 +6279,8 @@ TopoShape& TopoShape::makeElementShell(bool silent, const char* op, ElementMapPo
             elementMap = tmp.elementMap();
         }
 
-        shape = shell;
-        BRepCheck_Analyzer check(shell);
-        if (!check.IsValid()) {
-            ShapeUpgrade_ShellSewing sewShell;
-            shape = sewShell.ApplySewing(shell);
-            // TODO confirm the above won't change OCCT topological naming
-        }
+        // TODO confirm the sewing won't change OCCT topological naming
+        shape = sewInvalidShell(shell);
 
         if (shape.IsNull()) {
             if (silent) {
@@ -6325,6 +6324,27 @@ TopoShape& TopoShape::makeElementShellFromWires(
     ElementMapPolicy elementMapPolicy
 )
 {
+#ifdef FC_USE_OCCT_WORKER
+    if (!wires.empty() && OcctWorker::enabled(OcctWorker::Operation::Repair)) {
+        std::vector<TopoDS_Shape> profiles;
+        for (auto& w : wires) {
+            if (w.shapeType(silent) == TopAbs_WIRE) {
+                profiles.push_back(w.getShape());
+            }
+        }
+        if (!profiles.empty()) {
+            std::vector<TopoShape> inputs;
+            std::ranges::copy_if(wires, std::back_inserter(inputs), [](const auto& w) {
+                return !w.isNull();
+            });
+            if (OcctWorker::rebuild(
+                    *this, inputs, profiles, Rebuild::ShellFromWires, {}, "shell", op, elementMapPolicy)) {
+                Base::Console().log("OCCT worker: shell completed\n");
+                return *this;
+            }
+        }
+    }
+#endif
     BRepFill_Generator maker;
     for (auto& w : wires) {
         if (w.shapeType(silent) == TopAbs_WIRE) {
@@ -6343,59 +6363,65 @@ TopoShape& TopoShape::makeElementShellFromWires(
     return *this;
 }
 
+namespace
+{
+void collectSolids(const TopoDS_Shape& shape, std::vector<TopoDS_Shape>& solids)
+{
+    if (shape.ShapeType() == TopAbs_SOLID) {
+        solids.push_back(shape);
+    }
+    else if (shape.ShapeType() == TopAbs_COMPOUND || shape.ShapeType() == TopAbs_COMPSOLID) {
+        for (TopoDS_Iterator it(shape); it.More(); it.Next()) {
+            collectSolids(it.Value(), solids);
+        }
+    }
+}
+
+// Reverse the solids whose infinite point is inside. The states follow the order of collectSolids().
+TopoDS_Shape turnOutward(const TopoDS_Shape& shape, std::vector<int>::const_iterator& state)
+{
+    if (shape.ShapeType() == TopAbs_SOLID) {
+        return *state++ == TopAbs_IN ? shape.Reversed() : shape;
+    }
+    if (shape.ShapeType() != TopAbs_COMPOUND && shape.ShapeType() != TopAbs_COMPSOLID) {
+        return shape;
+    }
+    BRep_Builder builder;
+    TopoDS_Shape result;
+    if (shape.ShapeType() == TopAbs_COMPOUND) {
+        builder.MakeCompound(TopoDS::Compound(result));
+    }
+    else {
+        builder.MakeCompSolid(TopoDS::CompSolid(result));
+    }
+    bool touched = false;
+    for (TopoDS_Iterator it(shape); it.More(); it.Next()) {
+        const auto child = turnOutward(it.Value(), state);
+        touched = touched || !child.IsEqual(it.Value());
+        builder.Add(result, child);
+    }
+    return touched ? result : shape;
+}
+}  // namespace
+
 bool TopoShape::fixSolidOrientation()
 {
     if (isNull()) {
         return false;
     }
-
-    if (shapeType() == TopAbs_SOLID) {
-        TopoDS_Solid solid = TopoDS::Solid(_Shape);
-        BRepLib::OrientClosedSolid(solid);
-        if (solid.IsEqual(_Shape)) {
-            return false;
-        }
-        setShape(solid, false);
-        return true;
+    std::vector<TopoDS_Shape> solids;
+    collectSolids(_Shape, solids);
+    if (solids.empty()) {
+        return false;
     }
-
-    if (shapeType() == TopAbs_COMPOUND || shapeType() == TopAbs_COMPSOLID) {
-        auto shapes = getSubTopoShapes();
-        bool touched = false;
-        for (auto& s : shapes) {
-            if (s.fixSolidOrientation()) {
-                touched = true;
-            }
-        }
-        if (!touched) {
-            return false;
-        }
-
-        BRep_Builder builder;
-        if (shapeType() == TopAbs_COMPOUND) {
-            TopoDS_Compound comp;
-            builder.MakeCompound(comp);
-            for (auto& s : shapes) {
-                if (!s.isNull()) {
-                    builder.Add(comp, s.getShape());
-                }
-            }
-            setShape(comp, false);
-        }
-        else {
-            TopoDS_CompSolid comp;
-            builder.MakeCompSolid(comp);
-            for (auto& s : shapes) {
-                if (!s.isNull()) {
-                    builder.Add(comp, s.getShape());
-                }
-            }
-            setShape(comp, false);
-        }
-        return true;
+    const auto states = infiniteStates(solids);
+    auto state = states.begin();
+    const auto oriented = turnOutward(_Shape, state);
+    if (oriented.IsEqual(_Shape)) {
+        return false;
     }
-
-    return false;
+    setShape(oriented, false);
+    return true;
 }
 
 #if OCC_VERSION_HEX < 0x070903
@@ -6550,10 +6576,9 @@ TopoShape& TopoShape::makeElementBoolean(
         else {
             mapSubElement(shapes, op);
         }
-        BRepCheck_Analyzer check(shell);
-        if (!check.IsValid()) {
-            ShapeUpgrade_ShellSewing sewShell;
-            setShape(sewShell.ApplySewing(shell), false);
+        const auto sewn = sewInvalidShell(shell);
+        if (!sewn.IsEqual(shell)) {
+            setShape(sewn, false);
             // TODO: confirm the above won't change OCCT topological naming
             if (elementMapPolicy == ElementMapPolicy::Drop) {
                 dropElementNaming();

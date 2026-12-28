@@ -97,6 +97,7 @@ int TopoShapeSolidPy::PyInit(PyObject* args, PyObject* /*kwd*/)
         PyErr_SetString(PartExceptionOCCError, errmsg.str().c_str());
         return -1;
     }
+    _PY_CATCH(return (-1))
 
     return 0;
 }

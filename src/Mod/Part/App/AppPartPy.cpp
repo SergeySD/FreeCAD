@@ -29,7 +29,6 @@
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakePolygon.hxx>
 #include <BRepBuilderAPI_MakeSolid.hxx>
-#include <BRepCheck_Analyzer.hxx>
 #include <BRepFeat_SplitShape.hxx>
 #include <BRepOffsetAPI_Sewing.hxx>
 #include <BRepPrim_Wedge.hxx>
@@ -58,7 +57,6 @@
 #include <Precision.hxx>
 #include <ShapeFix.hxx>
 #include <ShapeBuild_ReShape.hxx>
-#include <ShapeUpgrade_ShellSewing.hxx>
 #include <Standard_DomainError.hxx>
 #include <Standard_Version.hxx>
 #include <TopExp_Explorer.hxx>
@@ -97,6 +95,7 @@
 #include "PartFeature.h"
 #include "PartPyCXX.h"
 #include "PyException.h"
+#include "ShapeRepair.h"
 #include "Tools.h"
 #include "TopoShapeCompoundPy.h"
 #include "TopoShapePy.h"
@@ -405,9 +404,14 @@ private:
         }
 
         TopoDS_Shape sh = static_cast<TopoShapePy*>(shape)->getTopoShapePtr()->getShape();
-        Handle(ShapeBuild_ReShape) reshape = new ShapeBuild_ReShape();
-        TopoShape res = ShapeFix::RemoveSmallEdges(sh, tol, reshape);
-        return Py::asObject(res.getPyObject());
+        return Part::pyWrapCppExceptions(
+            [&]() {
+                TopoShape res = repair(Repair::RemoveSmallEdges, {sh}, {tol}).shape;
+                return Py::asObject(res.getPyObject());
+            },
+            Part::PartExceptionOCCError,
+            true
+        );
     }
     Py::Object fixVertexPosition(const Py::Tuple& args)
     {

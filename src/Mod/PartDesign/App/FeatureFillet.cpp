@@ -24,7 +24,6 @@
 
 #include <limits>
 
-#include <BRepAlgo.hxx>
 #include <BRepFilletAPI_MakeFillet.hxx>
 #include <BRep_Tool.hxx>
 #include <Geom_Circle.hxx>
@@ -32,8 +31,6 @@
 #include <TopoDS_Edge.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopTools_ListOfShape.hxx>
-#include <ShapeFix_Shape.hxx>
-#include <ShapeFix_ShapeTolerance.hxx>
 
 #include <Base/Console.h>
 #include <Base/Exception.h>
@@ -91,6 +88,7 @@ App::DocumentObjectExecReturn* Fillet::execute()
 #else
     constexpr bool isolated = false;
 #endif
+    const auto ahead = refineAhead(Part::FollowUp::Refine | Part::FollowUp::LimitTolerance);
 
     try {
         if (!reuse) {
@@ -128,16 +126,8 @@ App::DocumentObjectExecReturn* Fillet::execute()
                 );
             }
 
-            TopTools_ListOfShape aLarg;
-            aLarg.Append(baseShape.getShape());
-            if (!BRepAlgo::IsValid(aLarg, candidate.getShape(), Standard_False, Standard_False)) {
-                ShapeFix_ShapeTolerance aSFT;
-                aSFT.LimitTolerance(
-                    candidate.getShape(),
-                    Precision::Confusion(),
-                    Precision::Confusion(),
-                    TopAbs_SHAPE
-                );
+            if (!isolated || !ahead.includes(Part::FollowUp::LimitTolerance)) {
+                Part::Occt::limitInvalid(baseShape.getShape(), candidate.getShape());
             }
         }
 

@@ -22,10 +22,11 @@
  *                                                                         *
  ***************************************************************************/
 
-#include <BRepBuilderAPI_Sewing.hxx>
 #include <Precision.hxx>
 #include <TopoDS.hxx>
 
+
+#include <Mod/Part/App/ShapeRepair.h>
 
 #include "FeatureSewing.h"
 
@@ -67,7 +68,7 @@ App::DocumentObjectExecReturn* Sewing::execute()
     bool opt4 = Nonmanifold.getValue();
 
     try {
-        BRepBuilderAPI_Sewing builder(atol, opt1, opt2, opt3, opt4);
+        std::vector<TopoDS_Shape> pieces;
 
         std::vector<App::PropertyLinkSubList::SubSet> subset = ShapeList.getSubListValues();
         for (const auto& it : subset) {
@@ -80,7 +81,7 @@ App::DocumentObjectExecReturn* Sewing::execute()
                 // we want only the subshape which is linked
                 for (const auto& jt : it.second) {
                     TopoDS_Shape sub = ts.getSubShape(jt.c_str());
-                    builder.Add(sub);
+                    pieces.push_back(sub);
                 }
             }
             else {
@@ -88,9 +89,14 @@ App::DocumentObjectExecReturn* Sewing::execute()
             }
         }
 
-        builder.Perform();  // Perform Sewing
-
-        TopoDS_Shape aShape = builder.SewedShape();  // Get Shape
+        TopoDS_Shape aShape = Part::sew(
+            pieces,
+            {.tolerance = atol,
+             .sew = opt1,
+             .analysis = opt2,
+             .cutting = opt3,
+             .nonManifold = opt4}
+        );
         if (aShape.IsNull()) {
             return new App::DocumentObjectExecReturn("Resulting shape is null");
         }

@@ -68,6 +68,7 @@ App::DocumentObjectExecReturn* Defeaturing::execute()
     this->positionByBaseFeature();
 
     try {
+        const auto ahead = refineAhead();
         Part::TopoShape res(0);
         res.makeElementDefeaturing(baseShape, faces);
         if (res.isNull()) {

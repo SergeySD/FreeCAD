@@ -3630,4 +3630,29 @@ TEST_F(TopoShapeExpansionTest, makeElementOffset2D)
     ));
 }
 
+TEST_F(TopoShapeExpansionTest, fixSolidOrientationInNestedCompounds)
+{
+    BRep_Builder builder;
+    TopoDS_Compound inner, outer;
+    builder.MakeCompound(inner);
+    builder.MakeCompound(outer);
+    const auto cube = [](double x) { return BRepPrimAPI_MakeBox(gp_Pnt(x, 0, 0), 1, 1, 1).Shape(); };
+    builder.Add(inner, cube(2));
+    builder.Add(inner, cube(4).Reversed());
+    builder.Add(outer, cube(0));
+    // A face has no state, so it must not move the states of the solids.
+    builder.Add(outer, TopExp_Explorer(cube(6), TopAbs_FACE).Current());
+    builder.Add(outer, inner);
+
+    TopoShape shape(outer);
+    EXPECT_TRUE(shape.fixSolidOrientation());
+    int solids = 0;
+    for (TopExp_Explorer it(shape.getShape(), TopAbs_SOLID); it.More(); it.Next()) {
+        ++solids;
+        EXPECT_NEAR(PartTestHelpers::getVolume(it.Current()), 1.0, 1e-9);
+    }
+    EXPECT_EQ(solids, 3);
+    EXPECT_FALSE(shape.fixSolidOrientation());
+}
+
 // NOLINTEND(readability-magic-numbers,cppcoreguidelines-avoid-magic-numbers)

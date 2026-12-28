@@ -26,10 +26,7 @@
 #include <Mod/Part/App/FCBRepAlgoAPI_Cut.h>
 #include <Mod/Part/App/FCBRepAlgoAPI_Fuse.h>
 #include <BRepBndLib.hxx>
-#include <BRepBuilderAPI_Sewing.hxx>
-#include <BRepBuilderAPI_MakeSolid.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
-#include <BRepClass3d_SolidClassifier.hxx>
 #include <BRepOffsetAPI_MakePipeShell.hxx>
 #include <gp_Ax2.hxx>
 #include <Law_Function.hxx>
@@ -484,10 +481,9 @@ App::DocumentObjectExecReturn* Pipe::execute()
         Part::TopoShape result(0, getDocument()->getStringHasher());
 
         if (!frontwires.empty() || !backwires.empty()) {
-            BRepBuilderAPI_Sewing sewer;
-            sewer.SetTolerance(Precision::Confusion());
+            std::vector<TopoDS_Shape> pieces;
             for (auto& s : shells) {
-                sewer.Add(s.getShape());
+                pieces.push_back(s.getShape());
             }
 
             Part::TopoShape frontface, backface;
@@ -508,7 +504,7 @@ App::DocumentObjectExecReturn* Pipe::execute()
                 else {
                     frontface.makeElementFace(frontwires);
                 }
-                sewer.Add(frontface.getShape());
+                pieces.push_back(frontface.getShape());
             }
 
             if (!backwires.empty() && backwires.front().hasSubShape(TopAbs_EDGE)) {
@@ -534,18 +530,18 @@ App::DocumentObjectExecReturn* Pipe::execute()
                 else {
                     backface.makeElementFace(backwires, Part::OpCodes::Sewing);
                 }
-                sewer.Add(backface.getShape());
+                pieces.push_back(backface.getShape());
             }
 
-            sewer.Perform();
-            result = result
-                         .makeShapeWithElementMap(
-                             sewer.SewedShape(),
-                             Part::MapperSewing(sewer),
-                             shells,
-                             Part::OpCodes::Sewing
-                         )
-                         .makeElementSolid();
+            const Part::FollowUp orientation(Part::FollowUp::Orient);
+            Part::sewNamed(
+                result,
+                shells,
+                pieces,
+                {.tolerance = Precision::Confusion()},
+                Part::OpCodes::Sewing
+            );
+            result = result.makeElementSolid();
         }
         else {
             // shells are already closed - add them directly
@@ -566,9 +562,7 @@ App::DocumentObjectExecReturn* Pipe::execute()
         for (auto& s : shapes) {
             // build the solid
             s = s.makeElementSolid();
-            BRepClass3d_SolidClassifier SC(s.getShape());
-            SC.PerformInfinitePoint(Precision::Confusion());
-            if (SC.State() == TopAbs_IN) {
+            if (Part::isInsideOut(s.getShape())) {
                 s.setShape(s.getShape().Reversed(), false);
             }
         }
@@ -608,6 +602,7 @@ App::DocumentObjectExecReturn* Pipe::execute()
             return App::DocumentObject::StdReturn;
         }
 
+        const auto ahead = refineAhead(Part::FollowUp::RefineSolid);
         Part::TopoShape boolOp(0, getDocument()->getStringHasher());
 
         result.Tag = -getID();  // invert tag to differentiate the pre-boolean pipe

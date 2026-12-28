@@ -33,11 +33,8 @@
 #include <Mod/Part/App/FCBRepAlgoAPI_Fuse.h>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
-#include <BRepBuilderAPI_MakeSolid.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
-#include <BRepBuilderAPI_Sewing.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
-#include <BRepClass3d_SolidClassifier.hxx>
 #include <BRepOffsetAPI_MakePipeShell.hxx>
 #include <BRepPrimAPI_MakeRevol.hxx>
 #include <BRepAdaptor_Curve.hxx>
@@ -2082,6 +2079,7 @@ App::DocumentObjectExecReturn* Hole::execute()
 
         // First try cutting with compound which will be faster as it is done in
         // parallel
+        const auto ahead = refineAhead(Part::FollowUp::RefineSolid);
         bool retry = true;
         const char* maker = getBooleanMaker();
         try {
@@ -2113,6 +2111,8 @@ App::DocumentObjectExecReturn* Hole::execute()
         }
 
         if (retry) {
+            // Only the last cut needs the refinement.
+            const Part::FollowUp plain(Part::FollowUp::Orient);
             int i = 0;
             for (auto& hole : holes) {
                 ++i;
@@ -2536,30 +2536,13 @@ TopoDS_Shape Hole::makeThread(const gp_Vec& xDir, const gp_Vec& zDir, double len
     TopoDS_Shape back = Part::FaceMakerCheese::makeFace(backwires);
 
     // sew the shell and end faces
-    BRepBuilderAPI_Sewing sewer;
-    sewer.SetTolerance(Precision::Confusion());
-    sewer.Add(front);
-    sewer.Add(back);
-    sewer.Add(shell);
-    sewer.Perform();
-
-    // make the closed off shell into a solid
-    BRepBuilderAPI_MakeSolid mkSolid;
-    mkSolid.Add(TopoDS::Shell(sewer.SewedShape()));
-    if (!mkSolid.IsDone()) {
-        throw Base::CADKernelError(QT_TRANSLATE_NOOP("Exception", "Error: Result is not a solid"));
-    }
-    TopoDS_Shape result = mkSolid.Shape();
-
-    // check if the algorithm has confused the inside and outside of the solid
-    BRepClass3d_SolidClassifier SC(result);
-    SC.PerformInfinitePoint(Precision::Confusion());
-    if (SC.State() == TopAbs_IN) {
-        result.Reverse();
-    }
-
-    // we are done
-    return result;
+    // and make the closed off shell into a solid
+    return Part::repair(
+               Part::Repair::SewSolid,
+               {front, back, shell},
+               Part::Occt::sewingValues({.tolerance = Precision::Confusion()})
+    )
+        .shape;
 }
 
 void Hole::addCutType(const CutDimensionSet& dimensions)

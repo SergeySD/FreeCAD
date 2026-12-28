@@ -10,10 +10,14 @@
 #include <limits>
 #include <sstream>
 #include <thread>
+#include <set>
+#include <TopoDS_Solid.hxx>
+#include <BRepBuilderAPI_Sewing.hxx>
 #include <BRep_Builder.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepFilletAPI_MakeChamfer.hxx>
 #include <BRepFilletAPI_MakeFillet.hxx>
+#include <BRepBuilderAPI_Copy.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBndLib.hxx>
@@ -605,6 +609,161 @@ TEST_F(Worker, plainOperations)
     expectFailure(Failure::Invalid, [&] { decode(empty, revolution); });
     bad.metadata["shapes"].push_back(nullptr);
     expectFailure(Failure::Invalid, [&] { decode(bad, input); });
+}
+
+TEST_F(Worker, repairReturnsShapeAndStates)
+{
+    using Part::Repair;
+    const auto inside = box.Reversed();
+    const auto states = client.repair(Repair::Classify, {box, inside}, {}).states;
+    EXPECT_EQ(states, (std::vector<int> {TopAbs_OUT, TopAbs_IN}));
+
+    Shapes faces;
+    for (TopExp_Explorer it(box, TopAbs_FACE); it.More(); it.Next()) {
+        faces.push_back(it.Current());
+    }
+    const auto values = Part::Occt::sewingValues({});
+    const auto solid = client.repair(Repair::SewSolid, faces, values).shape;
+    EXPECT_NEAR(volume(solid), 1000, 1e-7);
+    EXPECT_EQ(client.repair(Repair::Sew, faces, values).shape.ShapeType(), TopAbs_SHELL);
+
+    TopExp_Explorer shell(box, TopAbs_SHELL);
+    const auto valid = client.repair(Repair::SewShell, {shell.Current()}, {});
+    EXPECT_TRUE(valid.shape.IsNull() && valid.states.empty());
+
+    // FreeCAD shows this message.
+    try {
+        client.repair(Repair::SewSolid, {faces[0]}, values);
+        FAIL();
+    }
+    catch (const Error& error) {
+        EXPECT_EQ(error.code, Failure::Model);
+        EXPECT_STREQ(error.what(), "TopoDS::Shell");
+    }
+    // A missing value or shape is a defect of the request, not of the model.
+    expectFailure(Failure::Invalid, [&] { client.repair(Repair::Fix, {box}, {1}); });
+    expectFailure(Failure::Invalid, [&] { client.repair(Repair::Sew, {box}, {}); });
+    expectFailure(Failure::Invalid, [&] { client.repair(static_cast<Repair>(99), {box}, {}); });
+
+    const auto input = repairRequest(41, Repair::Classify, {box}, {});
+    auto bad = client.exchange(input);
+    bad.metadata["states"].push_back(0);
+    expectFailure(Failure::Invalid, [&] { decode(bad, input); });
+    bad.metadata["states"] = {TopAbs_UNKNOWN + 1};
+    expectFailure(Failure::Invalid, [&] { decode(bad, input); });
+}
+
+TEST_F(Worker, refineJoinsTheOperation)
+{
+    const auto next = BRepPrimAPI_MakeBox(gp_Pnt(10, 0, 0), 10, 10, 10).Shape();
+    const auto faces = [](const TopoDS_Shape& shape) {
+        NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> found;
+        TopExp::MapShapes(shape, TopAbs_FACE, found);
+        return found.Extent();
+    };
+    auto joined = client;
+    joined.steps = Part::FollowUpStep::Refine | Part::FollowUpStep::Orient | Part::FollowUpStep::Check;
+    const auto fused = joined.booleanOperation({box, next}, BooleanOp::Fuse, 0);
+    EXPECT_EQ(faces(fused.shape), 10);
+    ASSERT_TRUE(fused.followed.valid && fused.followed.states && fused.followed.refined);
+    EXPECT_TRUE(*fused.followed.valid);
+    const auto& refined = *fused.followed.refined;
+    EXPECT_TRUE(refined.source.IsEqual(fused.shape));
+    EXPECT_EQ(faces(refined.shape), 6);
+    EXPECT_NEAR(std::abs(volume(refined.shape)), 2000, 1e-6);
+
+    // The same as in FreeCAD, also for the images of intermediate shapes.
+    Part::Occt::RefineMaker local(fused.shape);
+    EXPECT_EQ(faces(local.Shape()), 6);
+    for (const auto& row : refined.history) {
+        EXPECT_EQ(row.modified.size(), std::size_t(local.Modified(row.source).Extent()));
+        EXPECT_EQ(row.deleted, bool(local.IsDeleted(row.source)));
+    }
+
+    const auto alone = client.refine(fused.shape);
+    EXPECT_FALSE(alone.source.IsPartner(fused.shape));
+    ASSERT_TRUE(alone.followed.refined);
+    EXPECT_EQ(faces(alone.followed.refined->shape), 6);
+    EXPECT_FALSE(client.booleanOperation({box, next}, BooleanOp::Fuse, 0).followed.refined);
+
+    const auto input = refineRequest(42, fused.shape);
+    const auto good = client.exchange(input);
+    auto bad = good;
+    bad.metadata["then"].erase("refine");
+    expectFailure(Failure::Invalid, [&] { decode(bad, input); });
+    bad = good;
+    bad.metadata["then"]["refine"]["modified"].erase(0);
+    expectFailure(Failure::Invalid, [&] { decode(bad, input); });
+    bad = good;
+    bad.metadata["then"]["refine"]["deleted"] = {100000};
+    expectFailure(Failure::Invalid, [&] { decode(bad, input); });
+}
+
+TEST_F(Worker, rebuildKeepsHistory)
+{
+    Shapes faces;
+    for (TopExp_Explorer it(box, TopAbs_FACE); it.More(); it.Next()) {
+        faces.push_back(BRepBuilderAPI_Copy(it.Current()).Shape());
+    }
+    const auto sewn = client.rebuild(faces, faces, Part::Rebuild::Sew,
+                                     Part::Occt::sewingValues({.solid = true}));
+    EXPECT_NEAR(volume(sewn.shape), 1000, 1e-7);
+    int modified = 0;
+    for (const auto& row : sewn.history) {
+        modified += !row.modified.empty();
+    }
+    EXPECT_GT(modified, 0);
+}
+
+// Each option must reach the same argument as in FreeCAD.
+TEST_F(Worker, sewingOptions)
+{
+    const auto plate = [](const gp_Pnt& corner, const gp_Dir& normal) {
+        return BRepBuilderAPI_MakeFace(gp_Pln(gp_Ax3(corner, normal, gp::DY())), 0, 10, 0, 10).Shape();
+    };
+    // Three faces at one edge, and one face with a gap.
+    const Shapes faces {plate(gp::Origin(), gp::DZ()), plate(gp::Origin(), gp::DX()),
+                        plate(gp::Origin(), gp_Dir(1, 0, 1)), plate(gp_Pnt(0, 10.01, 0), gp::DZ())};
+    const auto edges = [](const TopoDS_Shape& shape) {
+        NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> found;
+        TopExp::MapShapes(shape, TopAbs_EDGE, found);
+        return found.Extent();
+    };
+    std::set<int> results;
+    for (const auto& params : {Part::Sewing {}, Part::Sewing {.nonManifold = true},
+                               Part::Sewing {.tolerance = 0.1, .nonManifold = true},
+                               Part::Sewing {.cutting = false}}) {
+        BRepBuilderAPI_Sewing sewing(params.tolerance, params.sew, params.analysis, params.cutting,
+                                     params.nonManifold);
+        for (const auto& face : faces) {
+            sewing.Add(face);
+        }
+        sewing.Perform();
+        const int expected = edges(sewing.SewedShape());
+        results.insert(expected);
+        const auto reply = client.rebuild(faces, faces, Part::Rebuild::Sew,
+                                          Part::Occt::sewingValues(params));
+        EXPECT_EQ(edges(reply.shape), expected);
+    }
+    EXPECT_GE(results.size(), 3u);
+}
+
+TEST_F(Worker, invalidResultIsReported)
+{
+    // The boundary crosses itself.
+    BRepBuilderAPI_MakePolygon bow;
+    for (const auto& corner : {gp_Pnt(0, 0, 0), gp_Pnt(10, 10, 0), gp_Pnt(10, 0, 0), gp_Pnt(0, 10, 0)}) {
+        bow.Add(corner);
+    }
+    bow.Close();
+    const TopoDS_Shape crossed = BRepBuilderAPI_MakeFace(gp_Pln(), bow.Wire()).Shape();
+    auto joined = client;
+    joined.steps = Part::FollowUpStep::Check;
+    const auto reply = joined.rebuild({crossed}, {crossed}, Part::Rebuild::Sew,
+                                      Part::Occt::sewingValues({.load = true}));
+    ASSERT_TRUE(reply.followed.valid);
+    EXPECT_FALSE(*reply.followed.valid);
+    EXPECT_FALSE(BRepCheck_Analyzer(reply.shape).IsValid());
 }
 
 TEST_F(Worker, thicknessAndGeneralFuse)

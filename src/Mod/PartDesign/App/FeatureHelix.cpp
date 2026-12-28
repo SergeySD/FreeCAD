@@ -28,14 +28,10 @@
 #include <Mod/Part/App/FCBRepAlgoAPI_Cut.h>
 #include <Mod/Part/App/FCBRepAlgoAPI_Fuse.h>
 #include <BRepBndLib.hxx>
-#include <BRepBuilderAPI_MakeSolid.hxx>
-#include <BRepBuilderAPI_Sewing.hxx>
-#include <BRepClass3d_SolidClassifier.hxx>
 #include <BRepOffsetAPI_MakePipe.hxx>
 #include <BRepOffsetAPI_MakePipeShell.hxx>
 #include <BRepPrimAPI_MakeRevol.hxx>
 #include <ShapeFix_ShapeTolerance.hxx>
-#include <ShapeFix_Solid.hxx>
 #include <Precision.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Face.hxx>
@@ -385,9 +381,17 @@ App::DocumentObjectExecReturn* Helix::execute()
         // pieces increasing a tiny bit of extra tolerance to the path fixes this. This will in any
         // case be less than the tolerance lower limit below, but sufficient to avoid the bug
 
+        const double tolerance = Precision::Confusion() * size * Tolerance.getValue();
+        bool finished = false;
 #ifdef FC_USE_OCCT_WORKER
         if (OcctWorker::enabled(OcctWorker::Operation::Pipe)) {
-            result = OcctWorker::pipe(path, face, "helix");
+            finished = OcctWorker::enabled(OcctWorker::Operation::Repair);
+            result = OcctWorker::pipe(
+                path,
+                face,
+                "helix",
+                finished ? std::optional(tolerance) : std::nullopt
+            );
             Base::Console().log("OCCT worker: helix completed\n");
         }
         else
@@ -398,23 +402,8 @@ App::DocumentObjectExecReturn* Helix::execute()
             result = mkPS.Shape();
         }
 
-        BRepClass3d_SolidClassifier SC(result);
-        SC.PerformInfinitePoint(Precision::Confusion());
-        if (SC.State() == TopAbs_IN) {
-            result.Reverse();
-        }
-
-        fix.LimitTolerance(
-            result,
-            Precision::Confusion() * size * Tolerance.getValue()
-        );  // significant precision reduction due to helical approximation - needed to allow fusion
-            // to succeed
-
-        // try to auto-fix possible invalid result
-        ShapeFix_Solid fixer;
-        fixer.Init(TopoDS::Solid(result));
-        if (fixer.Perform()) {
-            result = fixer.Solid();
+        if (!finished) {
+            result = Part::Occt::finishHelix(result, tolerance);
         }
 
         AddSubShape.setValue(result);
@@ -440,6 +429,7 @@ App::DocumentObjectExecReturn* Helix::execute()
             return App::DocumentObject::StdReturn;
         }
 
+        const auto ahead = refineAhead(Part::FollowUp::RefineSolid);
         Part::TopoShape boolOp(0, getDocument()->getStringHasher());
         boolOp.makeElementBoolean(getBooleanMaker(), {base, result});
 
