@@ -720,6 +720,17 @@ to solids as another one. Loose edges next to solids are still skipped.
 
 This patch depends only on the release branch. Test: `FreeCADCmd -t TestImportApp`.
 
+## 35. patch/draft-wpproxy
+
+Double-clicking a working plane proxy in a reopened document could fail before Draft
+registered `Draft_SelectPlane` ([issue #7](https://github.com/SergeySD/freecad-crashes/issues/7)).
+When the command is missing, the view provider uses the same working plane alignment
+as the command, selecting the proxy if the selection is empty. The current workbench
+stays active.
+
+This patch depends only on the release branch. Run `FreeCAD -t drafttests.test_creation`
+in the GUI to check the plane position, orientation and selection cleanup.
+
 ## Sanitizer build
 
 `build/asan` in `FreeCAD-mine` (ASan and UBSan). Configure it with the preset

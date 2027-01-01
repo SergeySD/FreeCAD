@@ -33,3 +33,4 @@ patch/quit-failed-save
 patch/workbench-regression-tests
 patch/occt-worker-geometry
 patch/iges-loose-faces
+patch/draft-wpproxy
