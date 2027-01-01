@@ -88,7 +88,16 @@ class ViewProviderWorkingPlaneProxy:
         return []
 
     def doubleClicked(self, vobj):
-        Gui.runCommand("Draft_SelectPlane")
+        if "Draft_SelectPlane" in Gui.listCommands():
+            Gui.runCommand("Draft_SelectPlane")
+        else:
+            # A document can restore proxies before Draft registers its commands.
+            import WorkingPlane
+
+            if not Gui.Selection.hasSelection():
+                Gui.Selection.addSelection(vobj.Object)
+            if WorkingPlane.get_working_plane().align_to_selection():
+                Gui.Selection.clearSelection()
         return True
 
     def setupContextMenu(self, vobj, menu):

@@ -37,6 +37,8 @@
 import math
 import os
 import tempfile
+import unittest
+from unittest.mock import patch
 
 import FreeCAD as App
 import Draft
@@ -358,6 +360,25 @@ class DraftCreation(test_base.DraftTestCaseDoc):
         _msg("  placement={}".format(placement))
         obj = Draft.make_working_plane_proxy(placement)
         self.assertTrue(obj, "'{}' failed".format(operation))
+
+    @unittest.skipUnless(App.GuiUp, "Requires the GUI")
+    def test_workingplaneproxy_double_click_before_draft(self):
+        """Apply a proxy before the Draft commands are registered."""
+        import FreeCADGui as Gui
+        import WorkingPlane
+
+        placement = App.Placement(Vector(10, 20, 30), App.Rotation(Vector(1, 0, 0), 45))
+        obj = Draft.make_working_plane_proxy(placement)
+        self.doc.recompute()
+        Gui.Selection.clearSelection()
+        self.addCleanup(Gui.Selection.clearSelection)
+        Gui.Selection.addSelection(obj)
+        with patch.object(Gui, "listCommands", return_value=[]):
+            self.assertTrue(obj.ViewObject.Proxy.doubleClicked(obj.ViewObject))
+        actual = WorkingPlane.get_working_plane(update=False).get_placement()
+        self.assertTrue(actual.Base.isEqual(placement.Base, 1e-6))
+        self.assertTrue(actual.Rotation.isSame(placement.Rotation, 1e-6))
+        self.assertFalse(Gui.Selection.hasSelection())
 
     def test_hatch(self):
         """Create a hatch."""
