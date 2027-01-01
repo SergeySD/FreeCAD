@@ -285,59 +285,32 @@ void ImportOCAF::createShape(
 
     if (!aShape.IsNull() && aShape.ShapeType() == TopAbs_COMPOUND) {
         TopExp_Explorer xp;
-        int ctSolids = 0, ctShells = 0, ctFaces = 0, ctVertices = 0, ctEdges = 0;
+        int ctSolids = 0, ctShells = 0;
         std::vector<App::DocumentObject*> localValue;
         App::Part* pcPart = nullptr;
 
+        // Only collect top-level geometry of each kind. In particular, the edges
+        // of a face must not also become independent members of the compound.
+        BRep_Builder builder;
+        TopoDS_Compound comp;
+        builder.MakeCompound(comp);
+        auto append = [&](TopAbs_ShapeEnum type, TopAbs_ShapeEnum parent) {
+            for (TopExp_Explorer it(aShape, type, parent); it.More(); it.Next()) {
+                builder.Add(comp, it.Current());
+            }
+        };
+        auto appendLooseGeometry = [&] {
+            append(TopAbs_FACE, TopAbs_SHELL);
+            append(TopAbs_WIRE, TopAbs_FACE);
+            append(TopAbs_EDGE, TopAbs_WIRE);
+            append(TopAbs_VERTEX, TopAbs_EDGE);
+        };
+
         if (mergeShape) {
-
-            // We should do that only if there is more than a single shape inside
-            // Computing Compounds takes time
-            // We must keep track of the Color. If there is more than 1 Color into
-            // a STEP Compound then the Merge can't be done and we cancel the operation
-
-            BRep_Builder builder;
-            TopoDS_Compound comp;
-            builder.MakeCompound(comp);
-
-            for (xp.Init(aShape, TopAbs_SOLID); xp.More(); xp.Next(), ctSolids++) {
-                const TopoDS_Shape& sh = xp.Current();
-                if (!sh.IsNull()) {
-                    builder.Add(comp, sh);
-                }
-            }
-
-            for (xp.Init(aShape, TopAbs_SHELL, TopAbs_SOLID); xp.More(); xp.Next(), ctShells++) {
-                const TopoDS_Shape& sh = xp.Current();
-                if (!sh.IsNull()) {
-                    builder.Add(comp, sh);
-                }
-            }
-
-            for (xp.Init(aShape, TopAbs_FACE, TopAbs_SHELL); xp.More(); xp.Next(), ctFaces++) {
-                const TopoDS_Shape& sh = xp.Current();
-                if (!sh.IsNull()) {
-                    builder.Add(comp, sh);
-                }
-            }
-
-            for (xp.Init(aShape, TopAbs_EDGE); xp.More(); xp.Next(), ctEdges++) {
-                const TopoDS_Shape& sh = xp.Current();
-                if (!sh.IsNull()) {
-                    builder.Add(comp, sh);
-                }
-            }
-
-            for (xp.Init(aShape, TopAbs_VERTEX); xp.More(); xp.Next(), ctVertices++) {
-                const TopoDS_Shape& sh = xp.Current();
-                if (!sh.IsNull()) {
-                    builder.Add(comp, sh);
-                }
-            }
-
-            // Ok we got a Compound which is computed
-            // Just need to add it to a Part::Feature and push it to lValue
-            if (!comp.IsNull() && (ctSolids || ctShells || ctFaces || ctEdges || ctVertices)) {
+            append(TopAbs_SOLID, TopAbs_SHAPE);
+            append(TopAbs_SHELL, TopAbs_SOLID);
+            appendLooseGeometry();
+            if (TopoDS_Iterator(comp).More()) {
                 Part::Feature* part = doc->addObject<Part::Feature>();
                 // Let's allocate the relative placement of the Compound from the STEP file
                 tryPlacementFromLoc(part, loc);
@@ -370,14 +343,9 @@ void ImportOCAF::createShape(
                 return;
             }
 
-            BRep_Builder builder;
-            TopoDS_Compound faces;
-            builder.MakeCompound(faces);
-            for (xp.Init(aShape, TopAbs_FACE, TopAbs_SHELL); xp.More(); xp.Next(), ctFaces++) {
-                builder.Add(faces, xp.Current());
-            }
-            if (ctFaces > 0) {
-                createShape(faces, loc, name, localValue);
+            appendLooseGeometry();
+            if (TopoDS_Iterator(comp).More()) {
+                createShape(comp, loc, name, localValue);
             }
         }
 
