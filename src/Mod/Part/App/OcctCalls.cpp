@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <map>
+#include <sstream>
 #include <utility>
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepAlgo_NormalProjection.hxx>
@@ -34,6 +35,7 @@
 #include <Precision.hxx>
 #include <STEPControl_Controller.hxx>
 #include <STEPControl_Reader.hxx>
+#include <StepData_StepModel.hxx>
 #include <ShapeAnalysis.hxx>
 #include <ShapeExtend_WireData.hxx>
 #include <ShapeFix_Shape.hxx>
@@ -383,6 +385,29 @@ Reply withMessages(Read&& read)
     }
     Message::DefaultMessenger()->RemovePrinter(collector);
     return reply;
+}
+
+Reply replayStepSummary(const Calls& calls)
+{
+    STEPControl_Controller::Init();
+    configureReaders(calls);
+    const auto& path = std::get<std::string>(calls.back().args.at(0));
+    STEPControl_Reader reader;
+    if (reader.ReadFile(path.c_str()) != IFSelect_RetDone) {
+        return {};
+    }
+
+    const auto model = reader.StepModel();
+    std::ostringstream out;
+    out << "dump of step header:\n";
+    model->DumpHeader(out);
+    for (int index = 1; index <= model->NbEntities(); ++index) {
+        const auto entity = model->Entity(index);
+        out << "label entity " << index << ':';
+        model->PrintLabel(entity, out);
+        out << ';' << entity->DynamicType()->Name() << '\n';
+    }
+    return {.document = std::move(out).str()};
 }
 
 Reply replayRead(const Calls& calls)
@@ -968,6 +993,7 @@ Reply replay(const std::string& algorithm, const Calls& calls, const std::string
 {
     static const std::map<std::string, Reply (*)(const Calls&)> algorithms {
         {"read", replayRead},
+        {"stepSummary", replayStepSummary},
         {"document", replayDocument},
         {"tool", replayTool},
         {"write", replayWrite},

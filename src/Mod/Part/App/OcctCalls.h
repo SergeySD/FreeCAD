@@ -50,6 +50,8 @@ PartExport std::optional<std::vector<TopoDS_Shape>> readFile(
     FileKind kind,
     bool oneShape
 );
+/// Dump the STEP header and entity labels without transferring the geometry.
+PartExport std::optional<std::string> stepSummary(const std::string& path);
 /// Read a file with its names, colours and assembly structure. The result is an XCAF document in
 /// the binary format of OCCT, and it is empty if OCCT cannot read the file. No value means that the
 /// caller must read the file here. A failure is the same as for readFile().

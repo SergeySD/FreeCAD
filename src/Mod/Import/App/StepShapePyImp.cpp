@@ -23,6 +23,9 @@
  ***************************************************************************/
 
 
+#include <Standard_Failure.hxx>
+#include <Base/Exception.h>
+
 // clang-format off
 // inclusion of the generated files (generated out of StepShapePy.xml)
 #include "StepShapePy.h"
@@ -48,8 +51,20 @@ int StepShapePy::PyInit(PyObject* args, PyObject* /*kwd*/)
 {
     char* fileName;
     if (PyArg_ParseTuple(args, "s", &fileName)) {
-        getStepShapePtr()->read(fileName);
-        return 0;
+        try {
+            getStepShapePtr()->read(fileName);
+            return 0;
+        }
+        catch (const Base::Exception& e) {
+            e.setPyException();
+        }
+        catch (const Standard_Failure& e) {
+            PyErr_SetString(PyExc_RuntimeError, e.GetMessageString());
+        }
+        catch (const std::exception& e) {
+            PyErr_SetString(PyExc_RuntimeError, e.what());
+        }
+        return -1;
     }
 
     PyErr_SetString(PyExc_TypeError, "StepShape needs a file name\n");

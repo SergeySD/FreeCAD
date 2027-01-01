@@ -5,11 +5,14 @@ OcctWorkerIntegration.py runs this in each of its cases and supplies its helper 
 """
 import contextlib
 import hashlib
+import io
 import json
 import os
 import re
 import shlex
+import tempfile
 import traceback
+import zipfile
 from pathlib import Path
 
 
@@ -894,6 +897,50 @@ def check_cancellation(cancel, files, tools):
         call()
 
 
+def check_mesh_retry(cancel, install, real):
+    """A display retry after the normal deadline must ignore the previous cancellation."""
+    import Part
+
+    box = Part.makeBox(1, 2, 3)
+
+    class Display:
+        def recompute(self):
+            self.triangles = box.tessellate(0.1)[1]
+
+    display = Display()
+    # Only the longer retry gets FCOW_LONG_REQUEST. Block the initial process
+    # until the real client deadline kills it, then let the real worker mesh.
+    marker = Path("mesh-attempts")
+    record = shlex.quote(str(marker.resolve()))
+    install(real, f'echo "${{FCOW_LONG_REQUEST:-0}}" >> {record}\n'
+                  'if [ -z "$FCOW_LONG_REQUEST" ]; then exec /bin/sleep 60; fi\n')
+    try:
+        cancel.cancelRecompute(display, False)
+        assert marker.read_text().splitlines() == ["0", "1"]
+        assert len(display.triangles) == 12
+    finally:
+        install(real)
+
+
+def check_step_summary(path):
+    """Capture the diagnostic text written directly to native stdout."""
+    import Import
+
+    with tempfile.TemporaryFile() as output:
+        saved = os.dup(1)
+        try:
+            os.dup2(output.fileno(), 1)
+            Import.StepShape(path)
+        finally:
+            os.dup2(saved, 1)
+            os.close(saved)
+        output.seek(0)
+        text = output.read().decode(errors="replace")
+    assert text.count("dump of step header:") == 1
+    assert "FILE_SCHEMA(" in text
+    assert re.search(r"label entity \d+:#\d+;StepShape_AdvancedFace", text)
+
+
 def check_faults(folder, tools):
     """Fail one kind of request at a time, so that each operation is reached and fails on its own."""
     import FreeCAD as App
@@ -906,9 +953,9 @@ def check_faults(folder, tools):
     fixture = shlex.quote(str(Path(os.environ["FCOW_FAULT_FIXTURE"]).with_name("OcctWorkerCallFixture")))
     log = Path("test.log")
 
-    def install(command):
+    def install(command, prelude=""):
         helper.unlink(missing_ok=True)
-        helper.write_text(f'#!/bin/sh\nexec {command} "$@"\n')
+        helper.write_text(f'#!/bin/sh\n{prelude}exec {command} "$@"\n')
         helper.chmod(0o700)
 
     @contextlib.contextmanager
@@ -932,7 +979,9 @@ def check_faults(folder, tools):
     expected = {name: call() for name, call in calls.items()}
 
     # Above the limit FreeCAD computes itself. The later requests of an object need its earlier steps.
-    for request, group in (("read", "read"), ("pipeShell", "pipe_shell"), ("solid", "pipe_shell"),
+    for request, group in (("read", "read"), ("result", "fillets_2d"),
+                           ("numberOfResults", "fillets_2d"), ("result", "chamfer_2d"),
+                           ("pipeShell", "pipe_shell"), ("solid", "pipe_shell"),
                            ("filling", "filling"), ("error", "filling"), ("unify", "unify"),
                            ("featurePrism", "feature_prism"), ("curves", "feature_prism"),
                            ("centerCurve", "feature_prism"), ("hiddenLines", "hidden_lines"),
@@ -970,6 +1019,19 @@ def check_faults(folder, tools):
     calls["hidden_lines"]()
     text = log.read_text(errors="replace")[start:]
     assert text.count("hiddenLines reply received") == 8, text
+
+    cancel = tools["load_module"]("OcctWorkerCancel", os.environ["FCOW_CANCEL"])
+    check_mesh_retry(cancel, install, real)
+
+    # The diagnostic reader must not run a full geometry transfer first.
+    import Import
+
+    with fault("crash", "read"):
+        check_step_summary(files["step"])
+    with fault("limit", "stepSummary"):
+        assert "size limit" in raised(lambda: Import.StepShape(files["step"]))
+    with fault("crash", "stepSummary"):
+        assert "exited abnormally" in raised(lambda: Import.StepShape(files["step"]))
 
     doc = App.newDocument("Insert")
     for kind in ("step", "iges"):
@@ -1028,6 +1090,40 @@ def check_faults(folder, tools):
     with fault("crash", "section"):
         assert "exited abnormally" in raised(lambda: sketch.addExternal("Rod", "", False, True))
         assert not sketch.ExternalGeometry and len(sketch.ExternalGeo) == 2
+    # The first addition reverses the existing projection and changes the side
+    # of a distance constraint. The second addition needs the worker for a helix.
+    import Sketcher
+
+    reference = doc.addObject("Part::Feature", "ReferenceLine")
+    reference.Shape = Part.makeLine((0, 0, 0), (10, 0, 0))
+    mixed = doc.addObject("Part::Feature", "MixedEdges")
+    mixed.Shape = Part.Compound([Part.makeLine((0, 2, 0), (4, 2, 0)), doc.Curve.Shape.Edges[0]])
+    batch = doc.addObject("Sketcher::SketchObject", "Batch")
+    batch.addExternal(reference.Name, "Edge1")
+    circle = batch.addGeometry(Part.Circle(V(5, 5, 0), V(0, 0, 1), 2), False)
+    batch.addConstraint(Sketcher.Constraint("Distance", circle, 3, -3, 5.0))
+    batch.recompute()
+
+    def state():
+        # Orientation is persisted separately from the unsigned distance value.
+        with zipfile.ZipFile(io.BytesIO(batch.dumpPropertyContent("Constraints"))) as archive:
+            constraints = archive.read("Persistence.xml")
+        line = batch.ExternalGeo[2]
+        return (batch.ExternalGeometry, batch.ExternalTypes, len(batch.ExternalGeo),
+                tuple(line.StartPoint), tuple(line.EndPoint), constraints)
+
+    previous = state()
+    reference.Shape = Part.makeLine((10, 0, 0), (0, 0, 0))
+    with fault("crash", "normalProjection") as text:
+        raised(lambda: batch.addExternal(mixed.Name, "", False, False))
+        assert "exited abnormally" in text()
+        assert state() == previous
+    batch.addExternal(mixed.Name, "", False, False)
+    current = state()
+    assert current[2] >= previous[2] + 2
+    assert current[3:5] == previous[3:5][::-1]
+    assert current[5] != previous[5]
+
     # The failed intersection must not stay in the type of an existing link.
     sketch.addExternal("Rod", "Face1", False, False)
     types = sketch.ExternalTypes

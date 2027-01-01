@@ -1156,6 +1156,7 @@ public:
     void changeConstraintAfterDeletingGeo(Constraint* constr, const int deletedGeoId) const;
 
 private:
+    int addExternalElement(App::DocumentObject*, const char*, bool defining, bool intersection);
     /// As getGeometry, but warns instead of quietly returning nullptr when @p geoId cannot be
     /// resolved, so that a constraint left without an orientation is traceable.
     const Part::Geometry* getGeometryOrWarn(int geoId) const;

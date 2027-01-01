@@ -32,12 +32,6 @@ using Occt::Triple;
 }
 
 #ifdef FC_USE_OCCT_WORKER
-std::optional<Occt::Reply> sendSlow(
-    const std::string& algorithm,
-    const Occt::Calls& calls,
-    const std::string& caller
-);
-
 // No value means that the model exceeds the limits of the worker protocol. No worker failed on it,
 // so the caller can compute it in this process.
 std::optional<Occt::Reply> send(
@@ -65,7 +59,10 @@ std::optional<Occt::Reply> send(
             OcctWorker::raise(error);
         }
     }
-    return sendSlow(algorithm, calls, caller);
+    // Keep the display request's cancellation policy on the longer retry.
+    auto retry = client;
+    retry.timeoutMs = OcctWorker::backgroundTimeoutMs;
+    return send(retry, algorithm, calls, caller);
 }
 
 void checkModel(const Occt::Reply& reply)
@@ -141,16 +138,6 @@ struct LongRequest
     std::optional<Base::SequencerLauncher> progress;
     OcctWorker::Client client;
 };
-
-std::optional<Occt::Reply> sendSlow(
-    const std::string& algorithm,
-    const Occt::Calls& calls,
-    const std::string& caller
-)
-{
-    const LongRequest request("Computing mesh...");
-    return send(request.client, algorithm, calls, caller);
-}
 
 // The settings of the readers and writers are global in OCCT. The preferences and scripts change them.
 Occt::Calls fileSettings(bool writer = false)
@@ -229,6 +216,34 @@ std::optional<std::vector<TopoDS_Shape>> Part::readFile(const std::string& path,
     }
 #endif
     return Occt::readFile(path, kind, oneShape);
+}
+
+std::optional<std::string> Part::stepSummary(const std::string& path)
+{
+    std::optional<Occt::Reply> reply;
+#ifdef FC_USE_OCCT_WORKER
+    if (OcctWorker::enabled(OcctWorker::Operation::Import)) {
+        auto calls = fileSettings();
+        calls.push_back({"stepSummary", {std::filesystem::absolute(path).string()}});
+        reply = sendFile("stepSummary", calls);
+        if (!reply) {
+            // Reopening a large STEP file here would defeat process isolation.
+            throw OcctWorkerError("STEP summary exceeds the OCCT worker size limit");
+        }
+    }
+    else
+#endif
+    {
+        // Keep the original UTF-8 filename, including on Windows without a worker.
+        reply = Occt::replay("stepSummary", {{"stepSummary", {path}}});
+        if (reply->error) {
+            std::rethrow_exception(reply->error);
+        }
+    }
+    if (reply->document.empty()) {
+        return {};
+    }
+    return std::move(reply->document);
 }
 
 std::optional<std::string> Part::readDocument([[maybe_unused]] const DocumentFile& file)
@@ -714,6 +729,13 @@ std::optional<Occt::Reply> OcctRecorder::ask(
                 throw OcctWorkerError("Rejected OCCT worker message");
             }
             replies.push_back({count, std::move(call), *reply});
+            return reply;
+        }
+        // A previous Perform may have run only in the worker. Replay the whole
+        // 2D operation locally on a size limit, including its recorded inputs.
+        if (algorithm.ends_with("2d")) {
+            auto reply = Occt::replay(algorithm, request);
+            checkModel(reply);
             return reply;
         }
         // Too large. The Python object computes from now on.

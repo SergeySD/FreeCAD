@@ -801,10 +801,31 @@ int SketchObject::addExternal(App::DocumentObject* Obj, const char* SubName, boo
             }
             found.push_back(idx);
         }
-        for (int idx : found) {
-            element += std::to_string(idx);
-            addExternal(Obj, element.c_str(), defining, intersection);
-            element.resize(elementNameSize);
+        if (found.empty()) {
+            return -1;
+        }
+        // A later projection can fail even after every intersection passed above.
+        // Restore the whole group, including constraints reoriented by earlier additions.
+        const std::unique_ptr<App::Property> links(ExternalGeometry.Copy());
+        const std::unique_ptr<App::Property> types(ExternalTypes.Copy());
+        const std::unique_ptr<App::Property> geometry(ExternalGeo.Copy());
+        const std::unique_ptr<App::Property> constraints(Constraints.Copy());
+        try {
+            for (int idx : found) {
+                element += std::to_string(idx);
+                addExternalElement(Obj, element.c_str(), defining, intersection);
+                element.resize(elementNameSize);
+            }
+        }
+        catch (const Part::OcctWorkerError& e) {
+            ExternalGeometry.Paste(*links);
+            ExternalTypes.Paste(*types);
+            ExternalGeo.Paste(*geometry);
+            Constraints.Paste(*constraints);
+            acceptGeometry();
+            solverNeedsUpdate = true;
+            Base::Console().error("{}\n", e.what());
+            return -1;
         }
         if (ExternalGeometry.getSize() == geometryCount) {
             return -1;
@@ -812,6 +833,19 @@ int SketchObject::addExternal(App::DocumentObject* Obj, const char* SubName, boo
         return geometryCount;
     }
 
+    try {
+        return addExternalElement(Obj, SubName, defining, intersection);
+    }
+    catch (const Part::OcctWorkerError& e) {
+        Base::Console().error("{}\n", e.what());
+        return -1;
+    }
+}
+
+int SketchObject::addExternalElement(
+    App::DocumentObject* Obj, const char* SubName, bool defining, bool intersection
+)
+{
     // get the actual lists of the externals
     std::vector<long> Types = ExternalTypes.getValues();
     std::vector<DocumentObject*> Objects = ExternalGeometry.getValues();
@@ -863,13 +897,14 @@ int SketchObject::addExternal(App::DocumentObject* Obj, const char* SubName, boo
         ExternalToAdd ext {Obj, std::string(SubName), defining, intersection};
         rebuildExternalGeometry(ext);
     }
+    catch (const Part::OcctWorkerError&) {
+        ExternalGeometry.setValues(originalObjects, originalSubElements);
+        ExternalTypes.setValues(originalTypes);
+        throw;
+    }
     catch (const Base::Exception& e) {
         Base::Console().error("{}\n", e.what());
-        // revert to original values
         ExternalGeometry.setValues(originalObjects, originalSubElements);
-        if (dynamic_cast<const Part::OcctWorkerError*>(&e)) {
-            ExternalTypes.setValues(originalTypes);
-        }
         return -1;
     }
 

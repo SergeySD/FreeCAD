@@ -22,19 +22,11 @@
  *                                                                         *
  ***************************************************************************/
 
+#include <iostream>
 #include <sstream>
-
 
 #include <Base/Exception.h>
 #include <Base/FileInfo.h>
-
-#include <Interface_Static.hxx>
-#include <Message_Messenger.hxx>
-#include <Message_PrinterOStream.hxx>
-#include <STEPControl_Reader.hxx>
-#include <Standard_Version.hxx>
-#include <StepData_StepModel.hxx>
-#include <TColStd_HSequenceOfTransient.hxx>
 
 #include <Mod/Part/App/OcctCalls.h>
 #include "StepShape.h"
@@ -48,8 +40,6 @@ StepShape::~StepShape() = default;
 
 int StepShape::read(const char* fileName)
 {
-    STEPControl_Reader aReader;
-
     Base::FileInfo fi(fileName);
 
     if (!fi.exists()) {
@@ -58,31 +48,10 @@ int StepShape::read(const char* fileName)
         throw Base::FileException(str.str().c_str());
     }
 
-    // Read the file in the OCCT worker first, because a damaged one can crash OCCT.
-    if (!Part::readFile(fileName, Part::FileKind::Step, false)) {
+    const auto summary = Part::stepSummary(fileName);
+    if (!summary) {
         throw Base::FileException("Cannot open STEP file");
     }
-    if (aReader.ReadFile((Standard_CString)fileName) != IFSelect_RetDone) {
-        throw Base::FileException("Cannot open STEP file");
-    }
-
-
-    Handle(TColStd_HSequenceOfTransient) list = aReader.GiveList();
-
-    // Use method StepData_StepModel::NextNumberForLabel to find its rank with the following:
-    // Standard_CString label = "#...";
-    Handle(StepData_StepModel) model = aReader.StepModel();
-
-
-    std::cout << "dump of step header:" << std::endl;
-    model->DumpHeader(std::cout);
-
-    for (int nent = 1; nent <= model->NbEntities(); nent++) {
-        Handle(Standard_Transient) entity = model->Entity(nent);
-        std::cout << "label entity " << nent << ":";
-        model->PrintLabel(entity, std::cout);
-        std::cout << ";" << entity->DynamicType()->Name() << std::endl;
-    }
-
+    std::cout << *summary << std::flush;
     return 0;
 }

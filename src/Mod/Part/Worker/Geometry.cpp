@@ -2112,7 +2112,7 @@ try {
     }
     if (data.contains("document")) {
         const auto& algorithm = input.metadata.at("algorithm");
-        require(algorithm == "document" || algorithm == "mesh");
+        require(algorithm == "document" || algorithm == "mesh" || algorithm == "stepSummary");
         Result result;
         result.calls = decodeCalls(data, {});
         result.calls.document = reply.geometry;
