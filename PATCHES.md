@@ -745,6 +745,21 @@ stays active.
 This patch depends only on the release branch. Run `FreeCAD -t drafttests.test_creation`
 in the GUI to check the plane position, orientation and selection cleanup.
 
+## 36. patch/techdraw-export-unopened
+
+**Intent.** Issue #33798. PDF export of a page that was never opened in a tab crashed, and its SVG
+had no template. Only `showMDIViewPage()` filled the page scene.
+
+**Implementation.** `ViewProviderPage::populateScene()` holds the scene calls of `showMDIViewPage()`.
+`PagePrinter::preRenderSetUp()` (PDF and print) and `saveSVG()` call it when the page has no tab.
+The export and `setTemplateMarkers()` also accept a page without a template.
+
+This patch depends only on the release branch. `ViewProviderPage.cpp` and `.h` have CRLF line
+endings. Upstream PR #33152 changes `postRenderCleanUp()` too, so a conflict is possible there.
+
+**Tests.** `FreeCAD -t TestTechDrawGui` (GUI), class `DrawPageExportTest`. Printing to a printer
+and "print all pages" are not tested.
+
 ## Sanitizer build
 
 `build/asan` in `FreeCAD-mine` (ASan and UBSan). Configure it with the preset
