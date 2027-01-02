@@ -454,3 +454,41 @@ class SketcherGuiTestCases(unittest.TestCase):
         self.assertEqual(before_kind, "axis", detail)
         self.assertIsNotNone(text_coin, detail)
         self.assertEqual(kind, "target_constraint", detail)
+
+    def preselection_kind_at(self, point):
+        coin_point = tuple(int(value) for value in self.view.getPointOnViewport(point))
+        return self.classify_preselection(
+            SketcherGui.getActiveSketchPreselection(coin_point), "Constraint0"
+        )
+
+    def testGeometryOnHiddenLayerIsNotPreselected(self):
+        # Issue #34751
+        hidden_line = self.sketch.addGeometry(
+            Part.LineSegment(FreeCAD.Vector(80, 100, 0), FreeCAD.Vector(130, 100, 0)), False
+        )
+        self.sketch.addGeometry(
+            Part.LineSegment(FreeCAD.Vector(80, 130, 0), FreeCAD.Vector(130, 130, 0)), False
+        )
+        self.doc.recompute()
+        self.pump_gui_events()
+        self.configure_view_state(self.view)
+
+        edge_point = FreeCAD.Vector(105, 100, 0)
+        vertex_point = FreeCAD.Vector(130, 100, 0)
+        visible_edge_point = FreeCAD.Vector(105, 130, 0)
+        self.assertEqual(self.preselection_kind_at(edge_point), "edge")
+        self.assertEqual(self.preselection_kind_at(vertex_point), "vertex")
+
+        layers = self.sketch.ViewObject.VisualLayerList
+        hidden_layer = next(i for i, layer in enumerate(layers) if not layer["Visible"])
+        geometry = self.sketch.Geometry
+        geometry[hidden_line].setExtension(
+            SketcherGui.ViewProviderSketchGeometryExtension(hidden_layer)
+        )
+        self.sketch.Geometry = geometry
+        self.doc.recompute()
+        self.pump_gui_events()
+
+        self.assertEqual(self.preselection_kind_at(edge_point), "none")
+        self.assertEqual(self.preselection_kind_at(vertex_point), "none")
+        self.assertEqual(self.preselection_kind_at(visible_edge_point), "edge")
