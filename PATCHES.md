@@ -113,8 +113,22 @@ uses the context rebind above).
 
 **Tests.** `build/relWithDebInfo/tests/MacDisplayRecovery_Tests_run` (5 tests).
 Manual: sleep and wake with the lid closed and the external monitor connected.
-Results: Qt 6.11.3 2 of 2 wakes good, Qt 6.12.1 1 of 1 good. A sleep longer than
-1 h is not tested. Qt 6.12.1 without this patch is not tested.
+Earlier runs with the patch passed twice on Qt 6.11.3 and once on Qt 6.12.1.
+
+**2027-01-01 comparison** ([issue #6](https://github.com/SergeySD/freecad-crashes/issues/6)).
+All three cycles used FreeCAD Mine `dbe53a58ed`, Qt 6.12.1 and macOS 27.3.1 with
+the lid closed. Qt removed and restored the DELL P3225QE on each wake.
+
+- A1 without the patch (5 min 20 s elapsed including DarkWake) froze the main
+  window. Buttons responded and resizing scaled the stale image. Qt logged no
+  drawable reset for the main window.
+- B1 (28 s) and B2 (1 min 53 s elapsed including DarkWake) both passed with
+  the patch in the same session. On each wake the Qt OpenGL trace showed the
+  main context switching to an offscreen surface and rebinding the same QNSView.
+  Neither cycle produced the separate FreeCAD "Reattached" message.
+
+Keep the patch. Sleep durations differed. The planned comparison still includes
+two short cycles on A, one on B and a sleep over one hour per build.
 
 ---
 
