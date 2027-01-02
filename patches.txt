@@ -37,3 +37,4 @@ patch/draft-wpproxy
 patch/techdraw-export-unopened
 patch/sketcher-hidden-layer-pick
 patch/revolve-spline-on-axis
+patch/qt-file-dialog-cancel

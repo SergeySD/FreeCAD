@@ -794,6 +794,20 @@ This patch depends only on the release branch. Remove it when OCCT holds the cur
 **Tests.** `Part_tests_run --gtest_filter='*SplineEndingOnAxis*'`, with `FREECAD_OCCT_WORKER` set to
 `all` and to `off`. No automatic test covers the revolve up to a face.
 
+## 39. patch/qt-file-dialog-cancel
+
+**Intent.** [Crash log issue #8](https://github.com/SergeySD/freecad-crashes/issues/8).
+Cancelling Save As or Merge Document logged a developer error about an empty filter.
+
+**Implementation.** Qt returns an empty string on cancellation of a single-file dialog.
+Appending it to a QStringList leaves one entry. In `FileDialogInternal::nativeFileDialog()`,
+remove empty paths before checking for cancellation. Keep the diagnostic for an unknown
+filter when a file was selected. This patch depends only on the release branch.
+
+**Tests.** Run `Gui_tests_run --gtest_filter='FileDialog.*'`. With Qt-backed dialogs,
+cancel Save As, Merge Document and Open Document and check the log for filter errors.
+Save a document and merge it into a new document to verify accepted selections.
+
 ## Sanitizer build
 
 `build/asan` in `FreeCAD-mine` (ASan and UBSan). Configure it with the preset
