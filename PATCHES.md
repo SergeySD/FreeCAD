@@ -775,6 +775,25 @@ This patch depends only on the release branch. Remove it when upstream fixes the
 tests of `TestCoincidentCommandGui` fail on macOS without this patch too: message boxes have an
 empty title there. Box selection of hidden geometry is not tested.
 
+## 38. patch/revolve-spline-on-axis
+
+**Intent.** Issue #35391. On macOS a revolve gave an empty shape when a B-spline or Bezier edge has
+both ends on the axis. A revolve up to a face gave a valid solid with a wrong volume.
+
+**Cause.** `BRepSweep_Rotation::IsInvariant` in OCCT (8.0.2, and master of 2026-12-10) keeps a
+reference to `aC.BSpline()->Poles()`. If the edge has a location, `BSpline()` returns a temporary
+copy, so the poles are freed before the loop reads them. The edge then counts as lying on the axis.
+
+**Implementation.** `bakeSplinesOnRevolveAxis()` in `TopoShapeExpansion.cpp` removes the locations
+of the profile with `ShapeUpgrade_RemoveLocations`, only when such an edge exists.
+`makeElementRevolve()` and `makeElementRevolution()` call it. The level must be `TopAbs_COMPOUND`:
+the default keeps the location of a compound, and a sketch with more than one wire is a compound.
+
+This patch depends only on the release branch. Remove it when OCCT holds the curve handle.
+
+**Tests.** `Part_tests_run --gtest_filter='*SplineEndingOnAxis*'`, with `FREECAD_OCCT_WORKER` set to
+`all` and to `off`. No automatic test covers the revolve up to a face.
+
 ## Sanitizer build
 
 `build/asan` in `FreeCAD-mine` (ASan and UBSan). Configure it with the preset
