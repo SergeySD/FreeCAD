@@ -253,6 +253,10 @@ struct GeometryScreenPreselector
 
         for (int layerIndex = 0; layerIndex < geometryLayerParameters.getCoinLayerCount();
              ++layerIndex) {
+            if (!isLayerVisible(layerIndex)) {
+                continue;
+            }
+
             for (int subLayerIndex = 0; subLayerIndex < geometryLayerParameters.getSubLayerCount();
                  ++subLayerIndex) {
                 if (static_cast<int>(editModeScenegraphNodes.CurvesCoordinate.size()) <= layerIndex
@@ -349,6 +353,14 @@ struct GeometryScreenPreselector
     }
 
 private:
+    // Coin picking skips hidden layers through the switchboard, so the screen search must do the same.
+    // Points and curves of a layer always share the same state.
+    bool isLayerVisible(int layerIndex) const
+    {
+        const SoMFBool& enable = editModeScenegraphNodes.PointsGroup->enable;
+        return layerIndex < enable.getNum() && enable[layerIndex];
+    }
+
     bool detectPointDiskPreselection(
         int pointIndex,
         int layerIndex,
@@ -358,7 +370,7 @@ private:
         SketcherGui::EditModeCoinManager::PreselectionResult& result
     )
     {
-        if (!coinMapping.isValidPointId(pointIndex, layerIndex)
+        if (!isLayerVisible(layerIndex) || !coinMapping.isValidPointId(pointIndex, layerIndex)
             || static_cast<int>(editModeScenegraphNodes.PointsCoordinate.size()) <= layerIndex) {
             return false;
         }
