@@ -31,6 +31,7 @@
 #include <BRep_Tool.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
 #include <GeomAPI_PointsToBSpline.hxx>
+#include <GeomConvert.hxx>
 #include <Geom2d_Curve.hxx>
 #include <Geom_BezierCurve.hxx>
 #include <Geom_BezierSurface.hxx>
@@ -2969,6 +2970,61 @@ TEST_F(TopoShapeExpansionTest, makeElementSolid)
             "Vertex7;:C1;:H:4,V", "Vertex7;:H,V", "Vertex8;:C1;:H:4,V", "Vertex8;:H,V",
         }
     ));
+}
+
+// Issue #35391
+TEST_F(TopoShapeExpansionTest, makeElementRevolveSplineEndingOnAxisWithLocation)
+{
+    // Arrange
+    const gp_Pnt top {0, 25, 0};
+    const gp_Pnt bottom {0, 0, 0};
+    TColgp_Array1OfPnt poles(1, 4);
+    poles.SetValue(1, top);
+    poles.SetValue(2, gp_Pnt(12, 26, 0));
+    poles.SetValue(3, gp_Pnt(10, 0, 0));
+    poles.SetValue(4, bottom);
+    const Handle(Geom_Curve) bezier = new Geom_BezierCurve(poles);
+    const Handle(Geom_Curve) bspline = GeomConvert::CurveToBSplineCurve(bezier);
+    gp_Trsf rotation;
+    rotation.SetRotation(gp_Ax1(gp_Pnt(0, 0, 0), gp_Dir(1, 0, 0)), std::numbers::pi / 2);
+
+    for (const auto& curve : {bezier, bspline}) {
+        BRepBuilderAPI_MakeWire wire(
+            BRepBuilderAPI_MakeEdge(curve).Edge(),
+            BRepBuilderAPI_MakeEdge(bottom, top).Edge()
+        );
+        const TopoShape plain {wire.Wire(), 1L};
+        // A sketch placement gives its edges a location like this one.
+        const TopoShape located {wire.Wire().Moved(TopLoc_Location(rotation)), 1L};
+        const char* faceMaker = "Part::FaceMakerBullseye";
+        // A sketch with more than one wire is a compound.
+        TopoDS_Compound compound;
+        BRep_Builder builder;
+        builder.MakeCompound(compound);
+        builder.Add(compound, wire.Wire());
+        const TopoShape locatedCompound {compound.Moved(TopLoc_Location(rotation)), 1L};
+        // Act
+        TopoShape compoundResult;
+        compoundResult.makeElementRevolve(
+            locatedCompound,
+            gp_Ax1(bottom, gp_Dir(0, 0, 1)),
+            std::numbers::pi,
+            faceMaker
+        );
+        TopoShape expected;
+        expected.makeElementRevolve(plain, gp_Ax1(bottom, gp_Dir(0, 1, 0)), std::numbers::pi, faceMaker);
+        TopoShape result;
+        result.makeElementRevolve(located, gp_Ax1(bottom, gp_Dir(0, 0, 1)), std::numbers::pi, faceMaker);
+        // Assert
+        EXPECT_EQ(result.countSubShapes(TopAbs_FACE), 3);
+        EXPECT_TRUE(result.isValid());
+        EXPECT_GT(std::abs(getVolume(expected.getShape())), 1.0);
+        EXPECT_NEAR(getVolume(result.getShape()), getVolume(expected.getShape()), 1e-6);
+        EXPECT_FALSE(elementMap(expected).empty());
+        EXPECT_EQ(elementMap(result), elementMap(expected));
+        EXPECT_EQ(compoundResult.countSubShapes(TopAbs_FACE), 3);
+        EXPECT_NEAR(getVolume(compoundResult.getShape()), getVolume(expected.getShape()), 1e-6);
+    }
 }
 
 TEST_F(TopoShapeExpansionTest, makeElementRevolve)

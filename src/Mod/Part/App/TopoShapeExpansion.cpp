@@ -82,6 +82,10 @@
 #include <TopTools_HSequenceOfShape.hxx>
 #include <ShapeFix_Shape.hxx>
 #include <ShapeFix_ShapeTolerance.hxx>
+#include <ShapeUpgrade_RemoveLocations.hxx>
+#include <TopExp.hxx>
+#include <TopExp_Explorer.hxx>
+#include <gp_Lin.hxx>
 #include <gp_Pln.hxx>
 
 #include <boost/algorithm/string/predicate.hpp>
@@ -4865,6 +4869,36 @@ TopoShape& TopoShape::makeElementPrismUntil(
     return *this;
 }
 
+// OCCT 8.0 reads freed poles of a spline edge that has a location and both ends on the axis
+// (BRepSweep_Rotation::IsInvariant). On macOS it then drops the edge, so bake the locations in.
+static TopoDS_Shape bakeSplinesOnRevolveAxis(const TopoDS_Shape& shape, const gp_Ax1& axis)
+{
+    const gp_Lin line(axis);
+    const auto isOnAxis = [&line](const TopoDS_Vertex& vertex) {
+        return !vertex.IsNull()
+            && line.Distance(BRep_Tool::Pnt(vertex)) <= BRep_Tool::Tolerance(vertex);
+    };
+    for (TopExp_Explorer xp(shape, TopAbs_EDGE); xp.More(); xp.Next()) {
+        const TopoDS_Edge& edge = TopoDS::Edge(xp.Current());
+        TopoDS_Vertex first;
+        TopoDS_Vertex last;
+        TopExp::Vertices(edge, first, last);
+        if (!isOnAxis(first) || !isOnAxis(last)) {
+            continue;
+        }
+        const BRepAdaptor_Curve curve(edge);
+        const bool isSpline = curve.GetType() == GeomAbs_BSplineCurve
+            || curve.GetType() == GeomAbs_BezierCurve;
+        if (isSpline && curve.Trsf().Form() != gp_Identity) {
+            ShapeUpgrade_RemoveLocations remover;
+            remover.SetRemoveLevel(TopAbs_COMPOUND);
+            remover.Remove(shape);
+            return remover.GetResult();
+        }
+    }
+    return shape;
+}
+
 TopoShape& TopoShape::makeElementRevolve(
     const TopoShape& _base,
     const gp_Ax1& axis,
@@ -4881,6 +4915,8 @@ TopoShape& TopoShape::makeElementRevolve(
     if (base.isNull()) {
         FC_THROWM(NullShapeException, "Null shape");
     }
+    // The sub-shape order does not change, so the element map stays valid.
+    base.setShape(bakeSplinesOnRevolveAxis(base.getShape(), axis), false);
     if (face_maker && !base.hasSubShape(TopAbs_FACE)) {
         if (!base.hasSubShape(TopAbs_WIRE)) {
             base = base.makeElementWires();
@@ -4893,7 +4929,7 @@ TopoShape& TopoShape::makeElementRevolve(
 
 TopoShape& TopoShape::makeElementRevolution(
     const TopoShape& _base,
-    const TopoDS_Shape& profile,
+    const TopoDS_Shape& _profile,
     const gp_Ax1& axis,
     const TopoDS_Face& supportface,
     const TopoDS_Face& uptoface,
@@ -4913,6 +4949,7 @@ TopoShape& TopoShape::makeElementRevolution(
     if (base.isNull()) {
         FC_THROWM(NullShapeException, "Null shape");
     }
+    const TopoDS_Shape profile = bakeSplinesOnRevolveAxis(_profile, axis);
     if (face_maker && !base.hasSubShape(TopAbs_FACE)) {
         if (!base.hasSubShape(TopAbs_WIRE)) {
             base = base.makeElementWires();
