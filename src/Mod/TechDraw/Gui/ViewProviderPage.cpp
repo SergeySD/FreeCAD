@@ -298,10 +298,7 @@ bool ViewProviderPage::showMDIViewPage()
     if (m_mdiView.isNull()) {
         // if our tab has been closed, or if this is first time
         createMDIViewPage();
-        m_graphicsScene->addChildrenToPage();
-        m_graphicsScene->updateTemplate(true);
-        m_graphicsScene->redrawAllViews();
-        m_graphicsScene->fixOrphans(true);
+        populateScene();
 
         m_mdiView->viewAll();
         m_mdiView->showMaximized();
@@ -321,6 +318,14 @@ bool ViewProviderPage::showMDIViewPage()
     Visibility.setValue(true);
 
     return true;
+}
+
+void ViewProviderPage::populateScene()
+{
+    m_graphicsScene->addChildrenToPage();
+    m_graphicsScene->updateTemplate(true);
+    m_graphicsScene->redrawAllViews();
+    m_graphicsScene->fixOrphans(true);
 }
 
 void ViewProviderPage::createMDIViewPage()
@@ -467,6 +472,9 @@ void ViewProviderPage::setTemplateMarkers(bool state) const
 {
     App::DocumentObject* templateFeat = nullptr;
     templateFeat = getDrawPage()->Template.getValue();
+    if (!templateFeat) {
+        return;
+    }
     Gui::Document* guiDoc = Gui::Application::Instance->getDocument(templateFeat->getDocument());
     Gui::ViewProvider* vp = guiDoc->getViewProvider(templateFeat);
     auto* vpt = freecad_cast<ViewProviderTemplate*>(vp);

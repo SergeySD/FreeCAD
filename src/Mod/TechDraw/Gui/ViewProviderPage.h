@@ -118,6 +118,8 @@ public:
     void unsetEdit(int ModNum) override;
     MDIViewPage* getMDIViewPage() const;
     bool showMDIViewPage();
+    /// Fill the scene with the template and views of the page. Does not need an open tab.
+    void populateScene();
     void removeMDIView();
     void switchToMdiViewPage();
 
