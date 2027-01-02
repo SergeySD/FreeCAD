@@ -438,6 +438,8 @@ QStringList FileDialogInternal::nativeFileDialog(
             options
         );
     }
+    // A cancelled single-file open or save appends one empty string to the list.
+    selected.removeAll(QString());
     selectedFilterIndex = qtFilterList.indexOf(selectedQtFilter);
     if (selectedFilterIndex < 0 && selected.isEmpty()) {
         // No files selected means the user cancelled, and a missing/incorrect filter can be
