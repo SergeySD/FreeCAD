@@ -760,6 +760,21 @@ endings. Upstream PR #33152 changes `postRenderCleanUp()` too, so a conflict is 
 **Tests.** `FreeCAD -t TestTechDrawGui` (GUI), class `DrawPageExportTest`. Printing to a printer
 and "print all pages" are not tested.
 
+## 37. patch/sketcher-hidden-layer-pick
+
+**Intent.** Issue #34751, a regression from upstream PR #30412. A click in sketch edit mode could
+select geometry on a hidden layer.
+
+**Implementation.** `GeometryScreenPreselector` in `EditModeCoinManager.cpp` searches points and
+curves in screen space and did not read the layer visibility. It now skips each layer that is off
+in the `PointsGroup` switchboard, as Coin picking does. The file has CRLF line endings.
+
+This patch depends only on the release branch. Remove it when upstream fixes the issue.
+
+**Tests.** `FreeCAD -t TestSketcherGui` (GUI), `testGeometryOnHiddenLayerIsNotPreselected`. Three
+tests of `TestCoincidentCommandGui` fail on macOS without this patch too: message boxes have an
+empty title there. Box selection of hidden geometry is not tested.
+
 ## Sanitizer build
 
 `build/asan` in `FreeCAD-mine` (ASan and UBSan). Configure it with the preset

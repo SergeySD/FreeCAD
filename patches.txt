@@ -35,3 +35,4 @@ patch/occt-worker-geometry
 patch/iges-loose-faces
 patch/draft-wpproxy
 patch/techdraw-export-unopened
+patch/sketcher-hidden-layer-pick
